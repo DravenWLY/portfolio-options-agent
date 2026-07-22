@@ -16,9 +16,13 @@ source, provider, or schema; those keep their normal contract and review path.
 
 Standing terms:
 
-- One analytical attempt per target. Re-running after an infrastructure
-  failure (wrapper crash, container failure) is permitted and is not a second
-  attempt. A gate-driven drop is a result, not a reason to retry.
+- One analytical attempt per target. After any wrapper crash, container
+  failure, timeout, or ambiguous exit, query the saved artifact and check for
+  `agent_summary.tool_run_artifact` with schema `p36_tool_run_freeze_v1`.
+  Re-running is permitted only after that readback confirms no frozen marker
+  exists. If the marker exists, generation completed: reconcile the archive
+  metadata and never regenerate that review. A gate-driven drop is a result,
+  not a reason to retry.
 - Every run archives to `reports/<run-folder>/` with full parity:
   `run-metadata.json`, `agent-team-report.md`, and `agent-team-artifact.json`.
 - Every run tears down what it started and leaves pre-existing listeners alone.
@@ -350,6 +354,30 @@ authorization; this runbook does not provide a request body or invoke a live
 generation.
 
 ## Metadata-Only Archive
+
+Use the repository-owned wrapper at
+`backend/scripts/manual/p36_t7_generation_wrapper.py`. Supply its private user
+and thread references through a temporary in-container target JSON file via
+`--target-file`; never place those references in a command, transcript, log,
+or archive. The target file also supplies the archive path and the allowlisted
+safe run metadata. Delete it during teardown.
+
+The wrapper makes one generation POST and then performs frozen database
+readback regardless of whether that POST returned or raised. The frozen P36
+artifact marker, not the wrapper exception state, determines whether generation
+occurred and whether another attempt is forbidden. It atomically replaces the
+single `run-metadata.json` record and removes a provisional
+`run-metadata-resolved.json` if present. A frozen marker with missing archive
+files yields `reconcile_archive_no_regeneration`; it never licenses another
+generation.
+
+Before replacing `run-metadata.json`, the wrapper protects any completed record
+whose frozen marker is true. A same-run reconciliation may replace that record,
+but a different run id is refused: the existing file and sibling metadata files
+remain untouched, `archive_write_refused=true` is reported only in process, and
+the wrapper exits with code `2`. An unreadable legacy metadata file is replaced;
+that explicit compatibility decision is pinned by an offline test. Never infer
+run success from the attempted write when this refusal is reported.
 
 After an authorized run, archive only operational metadata outside private
 artifacts: UTC start/end time, task/run label, git revision, image tag or digest,

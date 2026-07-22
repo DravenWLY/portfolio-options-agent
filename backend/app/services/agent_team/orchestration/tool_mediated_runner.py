@@ -1266,26 +1266,61 @@ def _k3_frozen_symbol(role_results: tuple[ToolResult, ...]) -> str | None:
 
 def _k3_verified_line(role_results: tuple[ToolResult, ...]) -> str:
     for result in role_results:
-        if not result.source_label:
+        descriptor = _k3_result_source_or_method_label(result)
+        if descriptor is None:
             continue
-        as_of = result.as_of.date().isoformat() if result.as_of is not None else next(
-            (
-                str(row["value_label"])
-                for row in prompt_fact_labels_for_tool_result(result)
-                if isinstance(row.get("value_label"), str)
-                and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row["value_label"]))
-            ),
-            None,
-        )
+        as_of = _k3_result_as_of_label(result)
         if as_of is None:
             continue
-        method_label = result.summary_payload.get("method_label")
-        method = f" using {method_label}" if isinstance(method_label, str) and method_label else ""
         return (
-            f"Computed from the saved evidence, {result.source_label}{method} was cross-checked against "
+            f"Computed from the saved evidence, {descriptor} was cross-checked against "
             f"{as_of}; unavailable frozen inputs remain a named gap."
         )
+
+    descriptor = next(
+        (
+            label
+            for result in role_results
+            if (label := _k3_result_source_or_method_label(result)) is not None
+        ),
+        None,
+    )
+    as_of = next(
+        (
+            label
+            for result in role_results
+            if (label := _k3_result_as_of_label(result)) is not None
+        ),
+        None,
+    )
+    if descriptor is not None and as_of is not None:
+        return (
+            f"Computed from the saved evidence, {descriptor} was reviewed, and the role's frozen inputs "
+            f"include the recorded as-of date {as_of}; unavailable frozen inputs remain a named gap."
+        )
     return "Computed from the saved evidence, no dated source could be cross-checked because the frozen inputs were unavailable."
+
+
+def _k3_result_source_or_method_label(result: ToolResult) -> str | None:
+    method_label = result.summary_payload.get("method_label")
+    method = method_label if isinstance(method_label, str) and method_label else None
+    if result.source_label:
+        return f"{result.source_label} using {method}" if method is not None else result.source_label
+    return method
+
+
+def _k3_result_as_of_label(result: ToolResult) -> str | None:
+    if result.as_of is not None:
+        return result.as_of.date().isoformat()
+    return next(
+        (
+            str(row["value_label"])
+            for row in prompt_fact_labels_for_tool_result(result)
+            if isinstance(row.get("value_label"), str)
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row["value_label"]))
+        ),
+        None,
+    )
 
 
 def _k3_table_rows(role_results: tuple[ToolResult, ...]) -> tuple[str, ...]:

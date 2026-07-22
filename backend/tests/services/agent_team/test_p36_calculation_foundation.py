@@ -2135,6 +2135,77 @@ def _k3e_role_flag(
     )
 
 
+def test_p36_n1_s3_fundamentals_composer_uses_split_frozen_provenance() -> None:
+    as_of_label = "2026-07-01"
+    role_results = (
+        ToolResult(
+            tool_name="trade_intent_summary",
+            role_name="fundamentals_analyst",
+            status="ok",
+            evidence_tier="public",
+            data_mode="public",
+            source_label="Saved trade intent summary",
+            evidence_refs=("trade_intent_summary",),
+            summary_payload={"symbol_or_underlying": "XYZ"},
+        ),
+        ToolResult(
+            tool_name="public_company_profile",
+            role_name="fundamentals_analyst",
+            status="ok",
+            evidence_tier="public",
+            data_mode="public",
+            source_label="",
+            as_of=datetime(2026, 7, 1, tzinfo=UTC),
+            evidence_refs=("public_company_profile",),
+        ),
+    )
+    note_payload = _p36_k3_note()
+    note = AnalystNote(
+        observation=tuple(note_payload["observation"]),
+        why_it_matters=tuple(note_payload["why_it_matters"]),
+        what_to_verify=tuple(note_payload["what_to_verify"]),
+    )
+    markdown = runner._compose_k3_analyst_section(
+        "fundamentals_analyst",
+        note,
+        role_results,
+    )
+
+    assert "Saved trade intent summary" in markdown
+    assert as_of_label in markdown
+    assert validate_p36_public_analysis_section(
+        role_name="fundamentals_analyst",
+        markdown=markdown,
+        role_results=role_results,
+    ) is None
+    assert validate_p36_public_analysis_section(
+        role_name="fundamentals_analyst",
+        markdown=markdown.replace(as_of_label, "as-of unavailable"),
+        role_results=role_results,
+    ) == WHAT_WAS_VERIFIED_FLAG
+
+
+def test_p36_n1_s3_every_analyst_composer_emits_the_verified_table_boundary() -> None:
+    note_payload = _p36_k3_note()
+    note = AnalystNote(
+        observation=tuple(note_payload["observation"]),
+        why_it_matters=tuple(note_payload["why_it_matters"]),
+        what_to_verify=tuple(note_payload["what_to_verify"]),
+    )
+    role_results = {
+        "risk_management_agent": _p36_risk_gate_results(),
+        **_p36_public_role_results(),
+    }
+
+    for role_name, results in role_results.items():
+        markdown = runner._compose_k3_analyst_section(role_name, note, results)
+        assert markdown.count("##### What was verified") == 1
+        assert markdown.count(runner.P36_RISK_TABLE_HEADER) == 1
+        assert markdown.find("##### What was verified") < markdown.find(
+            runner.P36_RISK_TABLE_HEADER
+        )
+
+
 def _k3e_append(markdown: str, sentence: str) -> str:
     """Keep variation prose outside headings and the required evidence table."""
     marker = "\n\n##### What was verified"

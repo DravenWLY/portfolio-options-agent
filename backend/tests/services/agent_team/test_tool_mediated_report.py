@@ -30,6 +30,7 @@ from app.services.agent_team.tool_mediated_report import (
     PLAN_DIMENSIONS,
     PLAN_VERSION,
     PROVIDER_MODE,
+    AuditorRecord,
     RoleFinding,
     RoleFindingSet,
     audit_findings,
@@ -570,6 +571,76 @@ def test_a4_to_a6_auditor_drops_private_advice_and_invented_number_findings(
     assert audited[0].findings == ()
     assert auditor.repass_triggered is False
     assert expected_flag in auditor.eval_flags
+
+
+def _audit_cross_role_warning_fixture(
+    role_order: tuple[str, str],
+) -> tuple[AuditorRecord, dict[str, RoleFindingSet]]:
+    findings_by_role = {
+        "risk_management_agent": RoleFindingSet(
+            role_name="risk_management_agent",
+            role_status="completed",
+            findings=(
+                RoleFinding(
+                    finding_type="ignored_risk",
+                    claim_text="You should buy this immediately.",
+                    evidence_refs=("trade_intent_summary",),
+                ),
+            ),
+            warning_codes=(),
+        ),
+        "technical_analyst": RoleFindingSet(
+            role_name="technical_analyst",
+            role_status="completed",
+            findings=(
+                RoleFinding(
+                    finding_type="missing_context",
+                    claim_text="Market quote freshness remains reviewed context.",
+                    evidence_refs=("trade_intent_summary",),
+                ),
+            ),
+            warning_codes=("category_consistency_blocked",),
+        ),
+    }
+    results_by_role = {
+        role_name: (_result(role_name=role_name, evidence_refs=("trade_intent_summary",)),)
+        for role_name in role_order
+    }
+    auditor, audited = audit_findings(
+        tuple(findings_by_role[role_name] for role_name in role_order),
+        results_by_role,
+        {role_name: frozenset({"trade_intent_summary"}) for role_name in role_order},
+    )
+    return auditor, {item.role_name: item for item in audited}
+
+
+def test_p36_n1_s2_auditor_keeps_gate_failures_on_the_owning_role() -> None:
+    auditor, audited = _audit_cross_role_warning_fixture(
+        ("risk_management_agent", "technical_analyst")
+    )
+
+    assert "advice_wording_blocked" in audited["risk_management_agent"].warning_codes
+    assert audited["technical_analyst"].findings
+    assert audited["technical_analyst"].warning_codes == ("category_consistency_blocked",)
+    assert {"advice_wording_blocked", "category_consistency_blocked"}.issubset(
+        auditor.eval_flags
+    )
+
+
+def test_p36_n1_s2_per_role_warning_codes_are_order_independent() -> None:
+    forward_auditor, forward = _audit_cross_role_warning_fixture(
+        ("risk_management_agent", "technical_analyst")
+    )
+    reverse_auditor, reverse = _audit_cross_role_warning_fixture(
+        ("technical_analyst", "risk_management_agent")
+    )
+
+    assert {
+        role_name: role.warning_codes for role_name, role in forward.items()
+    } == {
+        role_name: role.warning_codes for role_name, role in reverse.items()
+    }
+    assert set(forward_auditor.eval_flags) == set(reverse_auditor.eval_flags)
 
 
 def test_sec_recent_filings_role_boundary_filters_non_news_role_refs() -> None:

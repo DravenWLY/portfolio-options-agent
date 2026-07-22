@@ -180,11 +180,12 @@ def audit_findings(
     availability_by_role = _availability_by_role(results_by_role)
     usable = usable_content_by_role()
     dropped: list[str] = []
-    flags: list[str] = []
+    run_flags: list[str] = []
     audited: list[RoleFindingSet] = []
     fixable_failure = False
     for finding_set in finding_sets:
-        flags.extend(code for code in finding_set.warning_codes if code in AUDITOR_EVAL_WARNING_CODES)
+        role_flags = [code for code in finding_set.warning_codes if code in AUDITOR_EVAL_WARNING_CODES]
+        run_flags.extend(role_flags)
         live_report_markdown = finding_set.live_report_markdown
         live_warning_codes: tuple[str, ...] = ()
         if live_report_markdown:
@@ -220,7 +221,8 @@ def audit_findings(
                     )
             if live_drop_flag is not None:
                 dropped.append(live_drop_flag)
-                flags.append(live_drop_flag)
+                role_flags.append(live_drop_flag)
+                run_flags.append(live_drop_flag)
                 warning = LIVE_GATE_WARNING_BY_FLAG.get(
                     live_drop_flag,
                     P36_LIVE_GATE_WARNING_BY_FLAG.get(live_drop_flag, "live_provider_safety_fallback"),
@@ -232,7 +234,8 @@ def audit_findings(
             blocked_flag = _hard_block_flag(finding)
             if blocked_flag is not None:
                 dropped.append(blocked_flag)
-                flags.append(blocked_flag)
+                role_flags.append(blocked_flag)
+                run_flags.append(blocked_flag)
                 continue
             refs = tuple(ref for ref in finding.evidence_refs if ref in received_refs_by_role.get(finding_set.role_name, frozenset()))
             if not refs:
@@ -266,7 +269,9 @@ def audit_findings(
                 role_name=finding_set.role_name,
                 role_status=finding_set.role_status,
                 findings=tuple(findings),
-                warning_codes=tuple(dict.fromkeys((*finding_set.warning_codes, *live_warning_codes, *flags))),
+                warning_codes=tuple(
+                    dict.fromkeys((*finding_set.warning_codes, *live_warning_codes, *role_flags))
+                ),
                 unavailable_reason=finding_set.unavailable_reason,
                 live_report_markdown=live_report_markdown,
                 analysis_status=finding_set.analysis_status,
@@ -275,7 +280,7 @@ def audit_findings(
         )
     contradictions = _detect_contradictions(tuple(audited))
     if contradictions:
-        flags.append("contradiction_open_question")
+        run_flags.append("contradiction_open_question")
     verdicts = tuple((item.role_name, bool(item.findings) or item.role_status == "skipped") for item in audited)
     return (
         AuditorRecord(
@@ -284,7 +289,7 @@ def audit_findings(
             contradictions=contradictions,
             dropped_claims=tuple(dict.fromkeys(dropped)),
             repass_triggered=(fixable_failure or bool(contradictions)) and not repass,
-            eval_flags=tuple(dict.fromkeys(flags)),
+            eval_flags=tuple(dict.fromkeys(run_flags)),
         ),
         tuple(audited),
     )

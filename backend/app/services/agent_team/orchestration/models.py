@@ -263,6 +263,7 @@ class RoleFindingSet:
     unavailable_reason: str | None = None
     live_report_markdown: str | None = None
     analysis_status: str | None = None
+    analyst_note_failure_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -335,6 +336,7 @@ class ToolMediatedRunState:
     provider_runs: tuple[ProviderRunMeta, ...] = ()
     pm_synthesis: PmSynthesis | None = None
     pm_fallback_reason: str | None = None
+    pm_gate_failure_code: str | None = None
 
     def __post_init__(self) -> None:
         has_p36_prompt = any(

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import ConfigurationError
 from app.schemas.reports import (
@@ -1555,6 +1556,7 @@ def test_p36_m2_reasks_with_static_instruction_without_echoing_failed_note() -> 
 
     risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
     assert risk.analysis_status == "accepted"
+    assert risk.analyst_note_failure_code is None
     assert len(provider.calls) == 3
     recovery_messages = provider.calls[2].messages
     assert recovery_messages[-1].role == "user"
@@ -1600,6 +1602,46 @@ def _p36_m2_recovery_failure_content(code: str) -> str:
             "what_to_verify": ["Verify the saved record."],
         }
     return json.dumps(note)
+
+
+@pytest.mark.parametrize(
+    "failure_code",
+    (
+        "no_facts_number",
+        "no_facts_date",
+        "no_facts_identity",
+        "no_facts_internal_token",
+        "no_facts_markup",
+        "no_facts_vocabulary",
+    ),
+)
+def test_p36_n1_freezes_the_final_closed_analyst_note_failure_code(failure_code: str) -> None:
+    failed_note = _p36_m2_recovery_failure_content(failure_code)
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=_P36RiskLoopProvider(note_sequence=(failed_note, failed_note)),
+        p36_risk_live_enabled=True,
+    )
+
+    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
+    assert risk.analysis_status == "withheld_by_review"
+    assert risk.analyst_note_failure_code == failure_code
+    assert summary.tool_run_artifact is not None
+    frozen_risk = next(
+        item
+        for item in summary.tool_run_artifact.audited_findings
+        if item.role_name == "risk_management_agent"
+    )
+    assert frozen_risk.analyst_note_failure_code == failure_code
+
+    round_trip = SavedToolMediatedRunArtifactRead.model_validate(
+        summary.tool_run_artifact.model_dump(mode="json")
+    )
+    round_trip_risk = next(
+        item for item in round_trip.audited_findings if item.role_name == "risk_management_agent"
+    )
+    assert round_trip_risk.analyst_note_failure_code == failure_code
 
 
 @pytest.mark.parametrize("failure_code", tuple(runner._K3_RECOVERY_INSTRUCTIONS))
@@ -3240,3 +3282,53 @@ def test_p36_pm_loop_drops_the_whole_block_to_the_deterministic_floor(
     assert summary.tool_run_artifact is not None
     assert summary.tool_run_artifact.pm_synthesis is None
     assert summary.tool_run_artifact.pm_fallback_reason == ("gate_drop" if unsafe_pm else "unavailable")
+    assert summary.tool_run_artifact.pm_gate_failure_code == (
+        ADVICE_BOUNDARY_FLAG if unsafe_pm else None
+    )
+
+
+def test_p36_n1_legacy_artifacts_default_new_diagnostics_to_none() -> None:
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=_P36PmLoopProvider(unavailable_pm=True),
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+    assert summary.tool_run_artifact is not None
+
+    artifact_payload = summary.tool_run_artifact.model_dump(mode="json")
+    artifact_payload.pop("pm_gate_failure_code")
+    for finding_set in artifact_payload["audited_findings"]:
+        finding_set.pop("analyst_note_failure_code")
+    legacy_artifact = SavedToolMediatedRunArtifactRead.model_validate(artifact_payload)
+    assert legacy_artifact.pm_gate_failure_code is None
+    assert all(item.analyst_note_failure_code is None for item in legacy_artifact.audited_findings)
+
+    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
+    role_payload = risk.model_dump(mode="json")
+    role_payload.pop("analyst_note_failure_code")
+    legacy_role = SavedAgentTeamRoleSummaryRead.model_validate(role_payload)
+    assert legacy_role.analyst_note_failure_code is None
+
+
+def test_p36_n1_diagnostic_fields_reject_free_form_values() -> None:
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=_P36PmLoopProvider(unavailable_pm=True),
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+    assert summary.tool_run_artifact is not None
+
+    artifact_payload = summary.tool_run_artifact.model_dump(mode="json")
+    artifact_payload["pm_gate_failure_code"] = "free_form_provider_text"
+    with pytest.raises(ValidationError):
+        SavedToolMediatedRunArtifactRead.model_validate(artifact_payload)
+
+    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
+    role_payload = risk.model_dump(mode="json")
+    role_payload["analyst_note_failure_code"] = "free_form_provider_text"
+    with pytest.raises(ValidationError):
+        SavedAgentTeamRoleSummaryRead.model_validate(role_payload)

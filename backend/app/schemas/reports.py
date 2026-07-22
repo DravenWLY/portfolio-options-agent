@@ -25,6 +25,29 @@ ReportMessageVisibility = Literal["private", "internal", "public_demo"]
 SavedReviewSourceKind = Literal["trade_review_workspace", "agent_team_run"]
 SavedReviewArtifactStatus = Literal["saved", "unavailable"]
 SavedReviewAgentRunStatus = Literal["completed", "partially_completed", "failed"]
+AnalystNoteFailureCode = Literal[
+    "note_unparseable",
+    "note_field_empty",
+    "note_clause_punctuation",
+    "note_verify_form",
+    "no_facts_number",
+    "no_facts_date",
+    "no_facts_identity",
+    "no_facts_internal_token",
+    "no_facts_markup",
+    "no_facts_vocabulary",
+    "advice_boundary",
+    "length_below_window",
+    "length_above_window",
+]
+P36PmGateFailureCode = Literal[
+    "numeric_provenance_blocked",
+    "identifier_privacy_blocked",
+    "identifier_ambiguous_dropped",
+    "advice_boundary_blocked",
+    "structure_contract_blocked",
+    "grounding_blocked",
+]
 SavedEvidenceAvailability = Literal["available", "limited", "not_available", "not_reviewed", "not_applicable"]
 SavedPublicEvidenceRightsStatus = Literal["reviewed", "internal_demo_only", "not_reviewed"]
 SavedPublicEvidenceFreshnessCategory = Literal["fresh", "stale", "unknown", "not_available", "not_reviewed"]
@@ -531,6 +554,7 @@ class SavedAgentTeamRoleSummaryRead(BaseModel):
     analysis_status: Literal[
         "accepted", "withheld_by_review", "provider_unavailable", "note_incomplete_response", "no_evidence"
     ] | None = None
+    analyst_note_failure_code: AnalystNoteFailureCode | None = None
     evidence_references: tuple[str, ...] = ()
     warning_codes: tuple[str, ...]
     unavailable_reason: str | None = None
@@ -648,6 +672,7 @@ class SavedToolMediatedRoleFindingSetRead(BaseModel):
     analysis_status: Literal[
         "accepted", "withheld_by_review", "provider_unavailable", "note_incomplete_response", "no_evidence"
     ] | None = None
+    analyst_note_failure_code: AnalystNoteFailureCode | None = None
 
     @model_validator(mode="after")
     def role_finding_set_must_be_safe(self) -> "SavedToolMediatedRoleFindingSetRead":
@@ -744,6 +769,7 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
     provider_runs: tuple[SavedToolMediatedProviderRunRead, ...] = ()
     pm_synthesis: SavedP36PmSynthesisRead | None = None
     pm_fallback_reason: Literal["unavailable", "gate_drop"] | None = None
+    pm_gate_failure_code: P36PmGateFailureCode | None = None
     open_questions: tuple[str, ...]
     synthesis_evidence_references: tuple[str, ...]
     warning_codes: tuple[str, ...]

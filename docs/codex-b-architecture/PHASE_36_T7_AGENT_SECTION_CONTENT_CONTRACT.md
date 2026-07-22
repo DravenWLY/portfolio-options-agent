@@ -236,3 +236,49 @@ analysis_status: Literal[
   behavior.** No migration, no backfill, no re-derivation.
 - No gate, threshold, source, provider, PM-prompt, or
   no-facts/advice/privacy rule changes accompany this value.
+
+## Amendment — N1 closed-code failure diagnostics (Codex B, pending Claude G review)
+
+The AAPL and TSLA live runs showed that the existing coarse values
+`analyst_note_no_facts_blocked` and `pm_fallback_reason = "gate_drop"` are
+insufficient to identify the failing rule without retaining model prose. N1
+therefore authorizes two additive, metadata-only diagnostics.
+
+Each analyst role summary and its frozen audited finding set gain:
+
+```python
+analyst_note_failure_code: Literal[
+    "note_unparseable", "note_field_empty", "note_clause_punctuation",
+    "note_verify_form", "no_facts_number", "no_facts_date",
+    "no_facts_identity", "no_facts_internal_token", "no_facts_markup",
+    "no_facts_vocabulary", "advice_boundary", "length_below_window",
+    "length_above_window",
+] | None = None
+```
+
+- The value records the final failed AnalystNote parser or note-validation
+  rule only. A later successful bounded recovery leaves it `None`.
+- Backend-composed section-gate flags remain in existing warning metadata and
+  do not populate this field.
+- The field is never rendered as report prose and contains no model text,
+  evidence label, identifier, prompt, or provider payload.
+
+The frozen tool-run artifact gains:
+
+```python
+pm_gate_failure_code: Literal[
+    "numeric_provenance_blocked", "identifier_privacy_blocked",
+    "identifier_ambiguous_dropped", "advice_boundary_blocked",
+    "structure_contract_blocked", "grounding_blocked",
+] | None = None
+```
+
+- It is populated only when the PM's existing v3 validator returns a specific
+  flag. Transport/unavailability and malformed-response fallbacks keep it
+  `None` and remain classified by `pm_fallback_reason`.
+- It does not change PM acceptance, fallback, composition, or rendering.
+
+Both fields are nullable with default `None`. Historical artifacts validate
+without migration, backfill, provider rerun, source fetch, or inferred
+diagnostic values. No gate, threshold, prompt, source, provider, report prose,
+or frontend behavior changes are authorized by this amendment.

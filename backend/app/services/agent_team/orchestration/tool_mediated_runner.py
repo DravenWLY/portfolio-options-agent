@@ -486,6 +486,7 @@ def run_tool_mediated_agent_team(
 
     pm_synthesis: PmSynthesis | None = None
     pm_fallback_reason: str | None = None
+    pm_gate_failure_code: str | None = None
     if p36_pm_live_enabled and llm_provider is not None:
         pm_initial_results: list[ToolResult] = []
         for tool_name in P36_PM_BASELINE_TOOLS:
@@ -512,6 +513,7 @@ def run_tool_mediated_agent_team(
         provider_runs.extend(pm_loop.provider_runs)
         pm_synthesis = pm_loop.synthesis
         pm_fallback_reason = pm_loop.fallback_reason
+        pm_gate_failure_code = pm_loop.gate_failure_code
 
     pm_finding = _portfolio_manager_finding_set(audited_findings, open_questions)
     return ToolMediatedRunState(
@@ -525,6 +527,7 @@ def run_tool_mediated_agent_team(
         provider_runs=tuple(provider_runs),
         pm_synthesis=pm_synthesis,
         pm_fallback_reason=pm_fallback_reason,
+        pm_gate_failure_code=pm_gate_failure_code,
     )
 
 
@@ -648,6 +651,7 @@ class _PmLoopResult:
     tool_results: tuple[ToolResult, ...]
     provider_runs: tuple[ProviderRunMeta, ...]
     fallback_reason: str | None = None
+    gate_failure_code: str | None = None
 
 
 def _run_p36_risk_loop(
@@ -717,7 +721,15 @@ def _run_p36_risk_loop(
                 if iteration < provider_call_cap:
                     recovery_instruction = _K3_RECOVERY_INSTRUCTIONS[parse_failure]
                     continue
-                return _k3_note_withheld(deterministic, ANALYST_NOTE_STRUCTURE_FLAG), tuple(loop_results), tuple(provider_runs)
+                return (
+                    _k3_note_withheld(
+                        deterministic,
+                        ANALYST_NOTE_STRUCTURE_FLAG,
+                        analyst_note_failure_code=parse_failure,
+                    ),
+                    tuple(loop_results),
+                    tuple(provider_runs),
+                )
             if note is not None:
                 completed, recovery_code = _complete_k3_analyst_note_with_outcome(
                     deterministic,
@@ -921,7 +933,15 @@ def _run_p36_public_role_loop(
                 if iteration < P36_PUBLIC_MAX_PROVIDER_CALLS:
                     recovery_instruction = _K3_RECOVERY_INSTRUCTIONS[parse_failure]
                     continue
-                return _k3_note_withheld(deterministic, ANALYST_NOTE_STRUCTURE_FLAG), tuple(loop_results), tuple(provider_runs)
+                return (
+                    _k3_note_withheld(
+                        deterministic,
+                        ANALYST_NOTE_STRUCTURE_FLAG,
+                        analyst_note_failure_code=parse_failure,
+                    ),
+                    tuple(loop_results),
+                    tuple(provider_runs),
+                )
             if note is not None:
                 completed, recovery_code = _complete_k3_analyst_note_with_outcome(
                     deterministic,
@@ -1083,13 +1103,19 @@ def _complete_k3_analyst_note_with_outcome(
         frozen_symbol=_k3_frozen_symbol(role_results),
     )
     if flag is not None:
-        return _k3_note_withheld(deterministic, flag), recovery_code
+        return _k3_note_withheld(
+            deterministic,
+            flag,
+            analyst_note_failure_code=recovery_code,
+        ), recovery_code
     markdown = _compose_k3_analyst_section(deterministic.role_name, note, role_results)
     if not _k3_composed_length_is_valid(deterministic.role_name, markdown):
-        return _k3_note_withheld(deterministic, ANALYST_NOTE_STRUCTURE_FLAG), _k3_length_recovery_code(
-            deterministic.role_name,
-            markdown,
-        )
+        recovery_code = _k3_length_recovery_code(deterministic.role_name, markdown)
+        return _k3_note_withheld(
+            deterministic,
+            ANALYST_NOTE_STRUCTURE_FLAG,
+            analyst_note_failure_code=recovery_code,
+        ), recovery_code
     flag = (
         validate_p36_risk_analysis_section(markdown=markdown, role_results=role_results)
         if deterministic.role_name == "risk_management_agent"
@@ -1118,7 +1144,12 @@ def _k3_length_recovery_code(role_name: str, markdown: str) -> str:
     return "length_below_window" if count < lower else "length_above_window"
 
 
-def _k3_note_withheld(deterministic: RoleFindingSet, flag: str) -> RoleFindingSet:
+def _k3_note_withheld(
+    deterministic: RoleFindingSet,
+    flag: str,
+    *,
+    analyst_note_failure_code: str | None = None,
+) -> RoleFindingSet:
     return RoleFindingSet(
         role_name=deterministic.role_name,
         role_status="validation_failed",
@@ -1126,6 +1157,7 @@ def _k3_note_withheld(deterministic: RoleFindingSet, flag: str) -> RoleFindingSe
         warning_codes=tuple(dict.fromkeys((*deterministic.warning_codes, flag, "live_provider_validation_failed"))),
         unavailable_reason=flag,
         analysis_status="withheld_by_review",
+        analyst_note_failure_code=analyst_note_failure_code,
     )
 
 
@@ -1407,7 +1439,13 @@ def _run_p36_pm_loop(
                     surfaced_markdown=surfaced_markdown,
                 )
                 if flag is not None:
-                    return _PmLoopResult(None, tuple(loop_results), tuple(provider_runs), "gate_drop")
+                    return _PmLoopResult(
+                        None,
+                        tuple(loop_results),
+                        tuple(provider_runs),
+                        "gate_drop",
+                        flag,
+                    )
                 return _PmLoopResult(synthesis, tuple(loop_results), tuple(provider_runs))
             if iteration == P36_PM_MAX_PROVIDER_CALLS:
                 return _PmLoopResult(None, tuple(loop_results), tuple(provider_runs), "unavailable")
@@ -2473,6 +2511,7 @@ def _tool_run_artifact_payload(
         provider_runs=tuple(asdict(provider_run) for provider_run in run_state.provider_runs),
         pm_synthesis=asdict(run_state.pm_synthesis) if run_state.pm_synthesis is not None else None,
         pm_fallback_reason=run_state.pm_fallback_reason,  # type: ignore[arg-type]
+        pm_gate_failure_code=run_state.pm_gate_failure_code,  # type: ignore[arg-type]
         open_questions=run_state.open_questions,
         synthesis_evidence_references=synthesis_refs,
         warning_codes=warning_codes,
@@ -2522,6 +2561,7 @@ def _frozen_finding_set(finding_set: RoleFindingSet) -> dict:
         "unavailable_reason": finding_set.unavailable_reason,
         "live_report_markdown": replace_internal_display_tokens(finding_set.live_report_markdown),
         "analysis_status": finding_set.analysis_status,
+        "analyst_note_failure_code": finding_set.analyst_note_failure_code,
     }
 
 
@@ -2542,6 +2582,7 @@ def _role_summary_from_findings(finding_set: RoleFindingSet) -> SavedAgentTeamRo
         summary_markdown=summary,
         live_report_markdown=replace_internal_display_tokens(finding_set.live_report_markdown),
         analysis_status=finding_set.analysis_status,
+        analyst_note_failure_code=finding_set.analyst_note_failure_code,
         evidence_references=refs,
         warning_codes=finding_set.warning_codes,
         unavailable_reason=finding_set.unavailable_reason,

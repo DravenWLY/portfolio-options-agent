@@ -193,9 +193,9 @@ def test_p36_static_registry_does_not_exempt_output_or_dynamic_phrase_segments()
 @pytest.mark.parametrize(
     "near_match",
     (
-        P36_RISK_SYSTEM_PROMPT[:-1],
-        f"prefix {P36_RISK_SYSTEM_PROMPT}",
-        f"{P36_RISK_SYSTEM_PROMPT} ",
+        P36_PM_SYSTEM_PROMPT[:-1],
+        f"prefix {P36_PM_SYSTEM_PROMPT}",
+        f"{P36_PM_SYSTEM_PROMPT} ",
     ),
 )
 def test_p36_static_registry_requires_exact_full_string(near_match: str) -> None:

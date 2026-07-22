@@ -23,6 +23,28 @@ ANALYST_NOTE_STRUCTURE_FLAG = "analyst_note_structure_blocked"
 ANALYST_NOTE_NO_FACTS_FLAG = "analyst_note_no_facts_blocked"
 
 _REQUIRED_KEYS = frozenset({"observation", "why_it_matters", "what_to_verify"})
+_ATOM_REQUIRED_KEYS = frozenset({"function", "claim_type", "text"})
+_ATOM_CLAIM_TYPES = frozenset({"evidential", "connective"})
+N4_ROLE_FUNCTIONS: dict[str, frozenset[str]] = {
+    "risk_management_agent": frozenset(
+        {"scope_coverage", "input_vintage", "dominant_limitation", "verification", "structure_shape", "concentration_context"}
+    ),
+    "technical_analyst": frozenset(
+        {"window_adequacy", "recency_against_review", "dominant_limitation", "verification", "range_context", "volatility_context"}
+    ),
+    "fundamentals_analyst": frozenset(
+        {"record_coverage", "record_recency", "dominant_limitation", "verification", "profile_statement_relation"}
+    ),
+    "news_analyst": frozenset(
+        {"record_composition", "record_absence", "dominant_limitation", "verification", "timing_against_review"}
+    ),
+}
+N4_REQUIRED_ROLE_FUNCTIONS: dict[str, frozenset[str]] = {
+    "risk_management_agent": frozenset({"scope_coverage", "input_vintage", "dominant_limitation", "verification"}),
+    "technical_analyst": frozenset({"window_adequacy", "recency_against_review", "dominant_limitation", "verification"}),
+    "fundamentals_analyst": frozenset({"record_coverage", "record_recency", "dominant_limitation", "verification"}),
+    "news_analyst": frozenset({"record_composition", "record_absence", "dominant_limitation", "verification"}),
+}
 _NOTE_FAILURE_CODES = frozenset(
     {
         "note_unparseable",
@@ -74,6 +96,23 @@ class AnalystNote:
     why_it_matters: tuple[str, ...]
     what_to_verify: tuple[str, ...]
     unrecognized_key_count: int = 0
+    atoms: tuple["AnalystAtom", ...] = ()
+
+
+@dataclass(frozen=True)
+class AnalystAtom:
+    function: str
+    claim_type: str
+    text: str
+
+
+@dataclass(frozen=True)
+class AnalystAtomOutcome:
+    """Closed metadata for one N4 atom; model text is deliberately excluded."""
+
+    function: str
+    claim_type: str
+    outcome_code: str
 
 
 @dataclass(frozen=True)
@@ -129,6 +168,34 @@ def parse_analyst_note_diagnostic(content: str) -> AnalystNoteParseResult:
         return AnalystNoteParseResult(None, "note_unparseable")
     if not isinstance(payload, dict):
         return AnalystNoteParseResult(None, "note_unparseable")
+    if "atoms" in payload:
+        atoms_raw = payload.get("atoms")
+        if not isinstance(atoms_raw, list) or not atoms_raw:
+            return AnalystNoteParseResult(None, "note_field_empty")
+        atoms: list[AnalystAtom] = []
+        for raw_atom in atoms_raw:
+            if not isinstance(raw_atom, dict) or not _ATOM_REQUIRED_KEYS <= set(raw_atom):
+                return AnalystNoteParseResult(None, "note_field_empty")
+            function = raw_atom.get("function")
+            claim_type = raw_atom.get("claim_type")
+            text = raw_atom.get("text")
+            if not all(isinstance(value, str) and value.strip() for value in (function, claim_type, text)):
+                return AnalystNoteParseResult(None, "note_field_empty")
+            if claim_type not in _ATOM_CLAIM_TYPES:
+                return AnalystNoteParseResult(None, "note_field_empty")
+            atoms.append(AnalystAtom(function=function, claim_type=claim_type, text=text.strip()))
+        return AnalystNoteParseResult(
+            AnalystNote(
+                observation=(),
+                why_it_matters=(),
+                what_to_verify=(),
+                # N4 unknown fields are discarded at the parse boundary. They
+                # must not enter diagnostics or any later recovery path.
+                unrecognized_key_count=0,
+                atoms=tuple(atoms),
+            ),
+            None,
+        )
     if not _REQUIRED_KEYS <= set(payload):
         return AnalystNoteParseResult(None, "note_field_empty")
     values = tuple(payload[key] for key in ("observation", "why_it_matters", "what_to_verify"))
@@ -203,6 +270,56 @@ def validate_analyst_note(
         supplied_labels=supplied_labels,
         frozen_symbol=frozen_symbol,
     )[0]
+
+
+def validate_analyst_atom(
+    atom: AnalystAtom,
+    *,
+    role_name: str,
+    frozen_symbol: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Apply existing fact-free and advice checks to one atom without repair."""
+
+    if atom.function not in N4_ROLE_FUNCTIONS.get(role_name, frozenset()):
+        # N4 keeps the frozen failure vocabulary closed. The dedicated recovery
+        # instruction explains the atom-function correction to the provider.
+        return ANALYST_NOTE_STRUCTURE_FLAG, "note_field_empty"
+    if _ATOM_EXTERNAL_REFERENCE_RE.search(atom.text):
+        return ANALYST_NOTE_STRUCTURE_FLAG, "note_clause_punctuation"
+    return validate_analyst_note_diagnostic(
+        AnalystNote(observation=(atom.text,), why_it_matters=(), what_to_verify=()),
+        frozen_symbol=frozen_symbol,
+    )
+
+
+def validate_n4_atoms(
+    atoms: tuple[AnalystAtom, ...],
+    *,
+    role_name: str,
+    frozen_symbol: str | None = None,
+) -> tuple[tuple[AnalystAtom, ...], tuple[AnalystAtomOutcome, ...]]:
+    """Retain passing atoms and retain only closed per-atom diagnostics."""
+
+    retained: list[AnalystAtom] = []
+    outcomes: list[AnalystAtomOutcome] = []
+    allowed_functions = N4_ROLE_FUNCTIONS.get(role_name, frozenset())
+    for atom in atoms:
+        flag, failure_code = validate_analyst_atom(
+            atom,
+            role_name=role_name,
+            frozen_symbol=frozen_symbol,
+        )
+        outcome_code = failure_code or "accepted"
+        outcomes.append(
+            AnalystAtomOutcome(
+                function=atom.function if atom.function in allowed_functions else "unknown",
+                claim_type=atom.claim_type if atom.claim_type in _ATOM_CLAIM_TYPES else "unknown",
+                outcome_code=outcome_code,
+            )
+        )
+        if flag is None:
+            retained.append(atom)
+    return tuple(retained), tuple(outcomes)
 
 
 def build_analyst_note_diagnostic(
@@ -299,6 +416,13 @@ def _is_verification_sentence(value: str) -> bool:
 def _has_noninitial_proper_noun(value: str) -> bool:
     tokens = re.findall(r"\b[A-Z][A-Za-z-]*\b", value)
     return bool(tokens and any(token != tokens[0] for token in tokens))
+
+
+_ATOM_EXTERNAL_REFERENCE_RE = re.compile(
+    r"(?:\b(?:this|that|these|those|it|they|the former|first|second|finally)\b|"
+    r"^(?:however|by contrast|therefore|as a result|in addition)\b)",
+    re.IGNORECASE,
+)
 
 
 def _contains_frozen_symbol(value: str, frozen_symbol: str | None) -> bool:

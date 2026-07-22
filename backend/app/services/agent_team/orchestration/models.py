@@ -264,6 +264,8 @@ class RoleFindingSet:
     live_report_markdown: str | None = None
     analysis_status: str | None = None
     analyst_note_failure_code: str | None = None
+    # N4 retains codes only: no model-authored atom text reaches the freeze.
+    analyst_atom_outcomes: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -340,7 +342,7 @@ class ToolMediatedRunState:
 
     def __post_init__(self) -> None:
         has_p36_prompt = any(
-            run.prompt_version in {"p36-role-analysis-v1", "p36-pm-synthesis-v1"}
+            run.prompt_version in {"p36-role-analysis-v1", "p36-role-analysis-v2", "p36-pm-synthesis-v1"}
             for run in self.provider_runs
         )
         has_p36_calculation = any(result.contract_version == "p36_calc_envelope_v1" for result in self.tool_results)

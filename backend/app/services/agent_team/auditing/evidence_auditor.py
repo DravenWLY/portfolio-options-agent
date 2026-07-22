@@ -276,6 +276,7 @@ def audit_findings(
                 live_report_markdown=live_report_markdown,
                 analysis_status=finding_set.analysis_status,
                 analyst_note_failure_code=finding_set.analyst_note_failure_code,
+                analyst_atom_outcomes=finding_set.analyst_atom_outcomes,
             )
         )
     contradictions = _detect_contradictions(tuple(audited))

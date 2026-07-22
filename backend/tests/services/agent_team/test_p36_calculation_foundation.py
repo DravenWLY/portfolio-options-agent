@@ -3,6 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 import pytest
 from pydantic import ValidationError
@@ -23,6 +24,7 @@ from app.services.agent_team.auditing.v3_value_gates import (
     NUMERIC_PROVENANCE_FLAG,
     P36_PM_PROMPT_VERSION,
     STRUCTURE_CONTRACT_FLAG,
+    P36_RISK_TABLE_HEADER,
     V2_ARTIFACT_SCHEMA_VERSION,
     WHAT_WAS_VERIFIED_FLAG,
     _advice_boundary_flag,
@@ -37,11 +39,14 @@ from app.services.agent_team.auditing.live_report_gates import prompt_fact_label
 from app.services.agent_team.auditing.analyst_note import (
     ANALYST_NOTE_NO_FACTS_FLAG,
     ANALYST_NOTE_STRUCTURE_FLAG,
+    AnalystAtom,
     AnalystNote,
     build_analyst_note_diagnostic,
     parse_analyst_note,
     replay_analyst_note_attempt,
     validate_analyst_note,
+    validate_analyst_note_diagnostic,
+    validate_n4_atoms,
 )
 from app.services.agent_team.auditing.p36_constants import P36_F6_VOCABULARY_ONLY_TOKENS
 from app.services.agent_team.orchestration.deterministic_standalone import (
@@ -73,6 +78,7 @@ from app.services.agent_team.orchestration.tool_mediated_runner import (
     run_tool_mediated_agent_team,
 )
 from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
+from app.services.agent_team.safety.report_output_safety import INVENTED_LEVEL_PATTERNS
 from app.services.agent_team.tools import (
     P36_CALC_TOOL_CONTRACT_VERSION,
     ToolRequest,
@@ -1190,7 +1196,7 @@ def test_p36_risk_dynamic_prompt_uses_opaque_calculation_ids_only() -> None:
     )
 
     assert len(provider.calls) == 2
-    assert all("risk and exposure analyst" in request.messages[0].content for request in provider.calls)
+    assert all("risk and exposure" in request.messages[0].content for request in provider.calls)
     dynamic_messages = tuple(request.messages[1].content.lower() for request in provider.calls)
     assert all("calc_cash_impact" not in message for message in dynamic_messages)
     assert all("cash" not in message for message in dynamic_messages)
@@ -1384,9 +1390,44 @@ def test_p36_public_prompts_are_exact_reviewed_static_entries() -> None:
     registered = registered_static_system_prompts()
     assert set(P36_PUBLIC_SYSTEM_PROMPTS) == {"technical_analyst", "fundamentals_analyst", "news_analyst"}
     assert all(prompt in registered for prompt in P36_PUBLIC_SYSTEM_PROMPTS.values())
-    assert "Your section describes saved history and nothing past it." in P36_PUBLIC_SYSTEM_PROMPTS["technical_analyst"]
-    assert "Your work is what that record covers" in P36_PUBLIC_SYSTEM_PROMPTS["fundamentals_analyst"]
-    assert "Your work is what kind of record exists" in P36_PUBLIC_SYSTEM_PROMPTS["news_analyst"]
+    assert "window_adequacy" in P36_PUBLIC_SYSTEM_PROMPTS["technical_analyst"]
+    assert "record_coverage" in P36_PUBLIC_SYSTEM_PROMPTS["fundamentals_analyst"]
+    assert "record_composition" in P36_PUBLIC_SYSTEM_PROMPTS["news_analyst"]
+
+
+def test_p36_n4_rendered_analyst_prompts_request_atom_json_not_k3_fields() -> None:
+    prompts = (
+        runner.P36_RISK_SYSTEM_PROMPT,
+        *P36_PUBLIC_SYSTEM_PROMPTS.values(),
+    )
+
+    assert all('"atoms"' in prompt and '"function"' in prompt and '"claim_type"' in prompt for prompt in prompts)
+    assert all('"observation"' not in prompt for prompt in prompts)
+    assert all('"why_it_matters"' not in prompt for prompt in prompts)
+    assert all('"what_to_verify"' not in prompt for prompt in prompts)
+
+
+def test_p36_n4_risk_runtime_path_accepts_the_atom_contract() -> None:
+    atoms = _n4_atoms_for_role("risk_management_agent", 13)
+    provider = _P36RiskLoopProvider(
+        note_override={
+            "atoms": [
+                {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
+                for atom in atoms
+            ]
+        }
+    )
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
+    assert risk.analysis_status == "accepted"
+    assert risk.live_report_markdown is not None
+    assert '"atoms"' in provider.calls[-1].messages[0].content
 
 
 def _k2a_r2_verbatim_block(heading: str) -> str:
@@ -1540,6 +1581,336 @@ def test_p36_m2_allows_natural_role_vocabulary_and_frames_verification_lines() -
     assert "Per the saved scope: Confirm the concentration inputs" in completed.live_report_markdown
 
 
+def _n4_atoms_for_role(role_name: str, count: int) -> tuple[AnalystAtom, ...]:
+    required = tuple(sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS[role_name]))
+    functions = [*required]
+    while len(functions) < count:
+        functions.append(required[(len(functions) - len(required)) % len(required)])
+    return tuple(
+        AnalystAtom(
+            function=function,
+            claim_type="evidential",
+            text=_k3_clause(25),
+        )
+        for function in functions
+    )
+
+
+def test_p36_n4_atomic_risk_composition_uses_terminal_single_table_and_existing_gate() -> None:
+    role_results = _p36_risk_gate_results()
+    markdown = runner._compose_n4_analyst_section(
+        "risk_management_agent",
+        _n4_atoms_for_role("risk_management_agent", 13),
+        role_results,
+    )
+
+    table_lines = tuple(line for line in markdown.splitlines() if line.startswith("|"))
+    assert table_lines[0] == P36_RISK_TABLE_HEADER
+    assert markdown.rstrip().splitlines()[-1].startswith("|")
+    assert table_lines.count(P36_RISK_TABLE_HEADER) == 1
+    assert runner._k3_composed_length_is_valid("risk_management_agent", markdown)
+    assert validate_p36_risk_analysis_section(markdown=markdown, role_results=role_results) is None
+
+
+def test_p36_n4_atomic_payload_discards_unknown_fields_and_persists_composed_markdown() -> None:
+    payload = {
+        "atoms": [
+            {
+                "function": atom.function,
+                "claim_type": atom.claim_type,
+                "text": atom.text,
+                "untrusted_extra": "discarded before composition",
+            }
+            for atom in _n4_atoms_for_role("risk_management_agent", 13)
+        ],
+        "untrusted_outer_extra": "discarded before composition",
+    }
+    note = parse_analyst_note(json.dumps(payload))
+    assert note is not None
+    assert len(note.atoms) == 13
+    assert note.unrecognized_key_count == 0
+    assert all(atom.text != "discarded before composition" for atom in note.atoms)
+
+    completed = runner._complete_k3_analyst_note(
+        _k3_deterministic_role("risk_management_agent"),
+        note,
+        _p36_risk_gate_results(),
+    )
+
+    assert completed.analysis_status == "accepted"
+    assert completed.live_report_markdown is not None
+    assert "discarded before composition" not in completed.live_report_markdown
+
+
+@pytest.mark.parametrize("role_name", ("technical_analyst", "fundamentals_analyst", "news_analyst"))
+def test_p36_n4_atomic_public_composition_uses_same_role_table_and_existing_gate(role_name: str) -> None:
+    role_results = _p36_public_role_results()[role_name]
+    markdown = runner._compose_n4_analyst_section(
+        role_name,
+        _n4_atoms_for_role(role_name, 11),
+        role_results,
+    )
+
+    table_lines = tuple(line for line in markdown.splitlines() if line.startswith("|"))
+    assert table_lines[0] == P36_RISK_TABLE_HEADER
+    assert markdown.rstrip().splitlines()[-1].startswith("|")
+    assert table_lines.count(P36_RISK_TABLE_HEADER) == 1
+    assert runner._k3_composed_length_is_valid(role_name, markdown)
+    assert validate_p36_public_analysis_section(role_name=role_name, markdown=markdown, role_results=role_results) is None
+
+
+def test_p36_n4_atomic_function_rows_do_not_add_prose_words_and_empty_subsets_are_honest() -> None:
+    atoms = _n4_atoms_for_role("risk_management_agent", 13)
+    markdown = runner._compose_n4_analyst_section("risk_management_agent", atoms, _p36_risk_gate_results())
+    prose_without_rows = "\n".join(line for line in markdown.splitlines() if not line.startswith(("#", "|")))
+    assert len(re.findall(r"\b[\w'-]+\b", prose_without_rows)) == len(
+        re.findall(r"\b[\w'-]+\b", " ".join(line for line in markdown.splitlines() if not line.startswith(("#", "|"))))
+    )
+    empty_rows = runner._n4_function_table_rows("risk_management_agent", atoms, ())
+    assert empty_rows
+    assert all("No reviewed evidence was available" in row for row in empty_rows)
+
+
+def test_p36_n4_atomic_cross_role_as_of_date_is_rejected_by_existing_provenance_gate() -> None:
+    role_results = _p36_public_role_results()["technical_analyst"]
+    markdown = runner._compose_n4_analyst_section(
+        "technical_analyst",
+        _n4_atoms_for_role("technical_analyst", 11),
+        role_results,
+    )
+    foreign_date = "2099-12-31"
+    poisoned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", foreign_date, markdown, count=1)
+
+    assert poisoned != markdown
+    assert validate_p36_public_analysis_section(
+        role_name="technical_analyst",
+        markdown=poisoned,
+        role_results=role_results,
+    ) == NUMERIC_PROVENANCE_FLAG
+
+
+def test_p36_n4_atomic_backend_function_and_status_vocabularies_are_document_safe() -> None:
+    vocabulary = (*runner._N4_FUNCTION_DISPLAY_LABELS.values(), *runner._N4_RESULT_DISPLAY_STATUSES.values())
+
+    assert all(not any(pattern.search(value) for pattern in INVENTED_LEVEL_PATTERNS) for value in vocabulary)
+
+
+def test_p36_n4_invalid_optional_atom_is_dropped_without_retaining_its_text() -> None:
+    atoms = (*_n4_atoms_for_role("risk_management_agent", 13),)
+    optional_failure = AnalystAtom(
+        function="structure_shape",
+        claim_type="evidential",
+        text="the saved structure contains 4 unreviewed elements",
+    )
+    retained, outcomes = validate_n4_atoms(
+        (*atoms, optional_failure),
+        role_name="risk_management_agent",
+    )
+
+    assert optional_failure not in retained
+    assert outcomes[-1].function == "structure_shape"
+    assert outcomes[-1].claim_type == "evidential"
+    assert outcomes[-1].outcome_code == "no_facts_number"
+    assert "saved structure contains" not in repr(outcomes)
+
+    completed = runner._complete_k3_analyst_note(
+        _k3_deterministic_role("risk_management_agent"),
+        AnalystNote(observation=(), why_it_matters=(), what_to_verify=(), atoms=(*atoms, optional_failure)),
+        _p36_risk_gate_results(),
+    )
+    assert completed.analysis_status == "accepted"
+    assert completed.live_report_markdown is not None
+    assert "saved structure contains" not in completed.live_report_markdown
+
+
+def test_p36_n4_invalid_optional_atom_freezes_only_its_closed_outcome() -> None:
+    optional_failure = AnalystAtom(
+        function="structure_shape",
+        claim_type="evidential",
+        text="the saved structure contains 4 unreviewed elements",
+    )
+    atoms = (*_n4_atoms_for_role("risk_management_agent", 13), optional_failure)
+    provider = _P36RiskLoopProvider(
+        note_override={
+            "atoms": [
+                {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
+                for atom in atoms
+            ]
+        }
+    )
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
+    assert risk.analysis_status == "accepted"
+    assert risk.live_report_markdown is not None
+    assert "saved structure contains" not in risk.live_report_markdown
+    assert summary.tool_run_artifact is not None
+    frozen_risk = next(role for role in summary.tool_run_artifact.audited_findings if role.role_name == "risk_management_agent")
+    assert frozen_risk.analyst_atom_outcomes[-1].model_dump() == {
+        "function": "structure_shape",
+        "claim_type": "evidential",
+        "outcome_code": "no_facts_number",
+    }
+    calls_before_readback = len(provider.calls)
+    round_trip = SavedToolMediatedRunArtifactRead.model_validate(summary.tool_run_artifact.model_dump(mode="json"))
+    assert round_trip.model_dump(mode="json") == summary.tool_run_artifact.model_dump(mode="json")
+    assert len(provider.calls) == calls_before_readback
+
+
+def test_p36_n4_failed_required_atom_persists_its_closed_failure_signal_without_prose() -> None:
+    required = tuple(sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS["risk_management_agent"]))
+    atoms = tuple(
+        AnalystAtom(
+            function=function,
+            claim_type="evidential",
+            text="the saved scope contains 4 elements" if function == "scope_coverage" else _k3_clause(25),
+        )
+        for function in required
+    )
+
+    completed, recovery_code = runner._complete_k3_analyst_note_with_outcome(
+        _k3_deterministic_role("risk_management_agent"),
+        AnalystNote(observation=(), why_it_matters=(), what_to_verify=(), atoms=atoms),
+        _p36_risk_gate_results(),
+    )
+
+    assert completed.analysis_status == "withheld_by_review"
+    assert completed.analyst_note_failure_code == "no_facts_number"
+    assert recovery_code == "no_facts_number"
+    assert completed.live_report_markdown is None
+    assert "saved scope contains" not in repr(completed)
+
+
+def test_p36_n4_required_atom_failure_freezes_its_closed_code_without_atom_text() -> None:
+    required = tuple(sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS["risk_management_agent"]))
+    failed_payload = json.dumps(
+        {
+            "atoms": [
+                {
+                    "function": function,
+                    "claim_type": "evidential",
+                    "text": "the saved scope contains 4 elements" if function == "scope_coverage" else _k3_clause(25),
+                }
+                for function in required
+            ]
+        }
+    )
+    provider = _P36RiskLoopProvider(note_sequence=(failed_payload, failed_payload))
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
+    assert risk.analysis_status == "withheld_by_review"
+    assert risk.analyst_note_failure_code == "no_facts_number"
+    assert "saved scope contains" not in summary.model_dump_json()
+    assert summary.tool_run_artifact is not None
+    frozen_risk = next(role for role in summary.tool_run_artifact.audited_findings if role.role_name == "risk_management_agent")
+    assert frozen_risk.analyst_note_failure_code == "no_facts_number"
+
+
+@pytest.mark.parametrize(
+    "failure_kind",
+    (
+        "unknown_required_function",
+        "cross_atom_reference",
+    ),
+)
+def test_p36_n4_required_atom_failures_recover_or_freeze_without_model_text(
+    failure_kind: str,
+) -> None:
+    required = tuple(sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS["risk_management_agent"]))
+    atoms = [
+        AnalystAtom(function=function, claim_type="evidential", text=_k3_clause(25))
+        for function in required
+    ]
+    if failure_kind == "unknown_required_function":
+        bad_atom = AnalystAtom(
+            function="not_a_closed_function",
+            claim_type="evidential",
+            text="the saved review remains within the available evidence",
+        )
+        expected_outcome = {"function": "unknown", "claim_type": "evidential", "outcome_code": "note_field_empty"}
+    else:
+        bad_atom = AnalystAtom(
+            function=required[0],
+            claim_type="evidential",
+            text="This refers to another saved item",
+        )
+        expected_outcome = {
+            "function": required[0],
+            "claim_type": "evidential",
+            "outcome_code": "note_clause_punctuation",
+        }
+    atoms[0] = bad_atom
+    failed_payload = json.dumps(
+        {
+            "atoms": [
+                {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
+                for atom in atoms
+            ]
+        }
+    )
+    provider = _P36RiskLoopProvider(note_sequence=(failed_payload, failed_payload))
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
+    assert risk.analysis_status == "withheld_by_review"
+    assert risk.live_report_markdown is None
+    assert summary.tool_run_artifact is not None
+    frozen_risk = next(role for role in summary.tool_run_artifact.audited_findings if role.role_name == "risk_management_agent")
+    assert expected_outcome in tuple(item.model_dump() for item in frozen_risk.analyst_atom_outcomes)
+    assert bad_atom.text not in summary.model_dump_json()
+
+
+def test_p36_n4_atom_outcomes_default_empty_for_historical_frozen_artifacts() -> None:
+    provider = _P36RiskLoopProvider()
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+    assert summary.tool_run_artifact is not None
+    payload = summary.tool_run_artifact.model_dump(mode="json")
+    for finding in payload["audited_findings"]:
+        finding.pop("analyst_atom_outcomes", None)
+
+    historical = SavedToolMediatedRunArtifactRead.model_validate(payload)
+    assert all(not finding.analyst_atom_outcomes for finding in historical.audited_findings)
+
+
+@pytest.mark.parametrize(
+    ("availability", "display_status"),
+    tuple(runner._N4_RESULT_DISPLAY_STATUSES.items()),
+)
+def test_p36_n4_table_uses_closed_display_status_for_every_tool_availability(
+    availability: str,
+    display_status: str,
+) -> None:
+    result = next(item for item in _p36_risk_gate_results() if item.tool_name == "calc_exposure_delta")
+    rows = runner._n4_function_table_rows(
+        "risk_management_agent",
+        (AnalystAtom(function="scope_coverage", claim_type="evidential", text=_k3_clause(25)),),
+        (replace(result, availability=availability),),
+    )
+
+    assert rows == tuple(row for row in rows if row.endswith(f"| {display_status} |"))
+
+
 def test_p36_m2_reasks_with_static_instruction_without_echoing_failed_note() -> None:
     provider = _P36RiskLoopProvider(
         note_sequence=(
@@ -1560,7 +1931,7 @@ def test_p36_m2_reasks_with_static_instruction_without_echoing_failed_note() -> 
     assert len(provider.calls) == 3
     recovery_messages = provider.calls[2].messages
     assert recovery_messages[-1].role == "user"
-    assert recovery_messages[-1].content == runner._K3_RECOVERY_INSTRUCTIONS["note_unparseable"]
+    assert recovery_messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS["note_unparseable"]
     assert "not strict json" not in recovery_messages[-1].content
 
 
@@ -1644,7 +2015,7 @@ def test_p36_n1_freezes_the_final_closed_analyst_note_failure_code(failure_code:
     assert round_trip_risk.analyst_note_failure_code == failure_code
 
 
-@pytest.mark.parametrize("failure_code", tuple(runner._K3_RECOVERY_INSTRUCTIONS))
+@pytest.mark.parametrize("failure_code", tuple(runner._N4_RECOVERY_INSTRUCTIONS))
 def test_p36_m2_each_closed_note_failure_reasks_once_with_its_static_instruction(failure_code: str) -> None:
     provider = _P36RiskLoopProvider(
         note_sequence=(
@@ -1662,7 +2033,7 @@ def test_p36_m2_each_closed_note_failure_reasks_once_with_its_static_instruction
     risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
     assert risk.analysis_status == "accepted"
     assert len(provider.calls) == 3
-    assert provider.calls[-1].messages[-1].content == runner._K3_RECOVERY_INSTRUCTIONS[failure_code]
+    assert provider.calls[-1].messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS[failure_code]
 
 
 class _P36HealthFailureProvider:
@@ -2314,7 +2685,7 @@ def test_p36_k3e_f1_five_role_dress_rehearsal_freezes_and_projects_without_rerun
     assert summary.tool_run_artifact.pm_fallback_reason is None
     assert {item.role_name for item in summary.tool_run_artifact.provider_runs} == set(AGENT_TEAM_ROLES)
     assert {item.prompt_version for item in summary.tool_run_artifact.provider_runs} <= {
-        "p36-role-analysis-v1",
+        "p36-role-analysis-v2",
         "p36-pm-synthesis-v1",
     }
     assert "numeric_consistency_blocked" not in repr(summary)
@@ -3220,7 +3591,7 @@ def test_p36_all_live_lanes_preflight_freezes_every_role_with_v3_prompts() -> No
     provider_runs = summary.tool_run_artifact.provider_runs
     assert {run.role_name for run in provider_runs} == set(AGENT_TEAM_ROLES)
     assert {run.prompt_version for run in provider_runs} <= {
-        "p36-role-analysis-v1",
+        "p36-role-analysis-v2",
         "p36-pm-synthesis-v1",
     }
 

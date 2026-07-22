@@ -58,6 +58,7 @@ LLM_PROVIDER_STATUSES: tuple[LLMProviderStatus, ...] = (
 LLM_PROVIDER_CONTRACT_VERSION = "llm-provider-contract-v1"
 _P36_VALUE_BEARING_PROMPT_VERSIONS = frozenset({
     "p36-role-analysis-v1",
+    "p36-role-analysis-v2",
     "p36-pm-synthesis-v1",
 })
 

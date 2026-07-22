@@ -235,6 +235,30 @@ name the absence; never fill it from memory or from general knowledge, and
 never soften or invert an availability category."""
 
 
+# Reviewed N4 analyst contract. The model returns only atom routing hints and
+# fact-free text; the backend owns headings, evidence rows, and references.
+P36_N4_ATOM_SHAPE = """Return exactly one strict JSON object and nothing else:
+{"atoms":[{"function":"<closed code>","claim_type":"evidential|connective","text":"<self-contained fact-free statement>"}]}
+Each atom has exactly the three shown keys. Return no observations, no
+why-it-matters field, no verification field, no evidence references, no
+citations, no labels, no values, no dates, no identifiers, and no markdown."""
+
+P36_N4_ANALYST_CORE = """Write only fact-free, self-contained statements for
+the atom text. The backend owns every fact, source, date, value, label,
+reference, heading, and table row. Do not name an issuer, symbol, source,
+filing, calculation, or evidence label. Do not give advice, a forecast, a
+rating, an action cue, a target, a horizon, or a sizing statement. A
+connective atom is still a claim and receives the same restrictions."""
+
+P36_N4_RISK_ROLE_BLOCK = """Return atom JSON for the risk and exposure
+section. Use these closed function codes: scope_coverage, input_vintage,
+dominant_limitation, verification, structure_shape, concentration_context.
+Include at least one atom for scope_coverage, input_vintage,
+dominant_limitation, and verification. The optional functions may be omitted.
+Describe only what the saved review scope can establish and what limits it;
+the backend attaches the corresponding frozen evidence."""
+
+
 def render_p36_risk_system_prompt() -> str:
     """Render the one reviewed P36 Risk system prompt exactly."""
 
@@ -242,9 +266,9 @@ def render_p36_risk_system_prompt() -> str:
     return "\n\n".join(
         (
             P36_CORE_A.format(role_display_name=role.display_name),
-            P36_K3_RISK_ROLE_BLOCK,
-            P36_K3_NOTE_SHAPE,
-            P36_K3_ANALYST_CORE,
+            P36_N4_RISK_ROLE_BLOCK,
+            P36_N4_ATOM_SHAPE,
+            P36_N4_ANALYST_CORE,
         )
     )
 

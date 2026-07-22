@@ -40,6 +40,26 @@ AnalystNoteFailureCode = Literal[
     "length_below_window",
     "length_above_window",
 ]
+N4AnalystAtomFunction = Literal[
+    "scope_coverage",
+    "input_vintage",
+    "dominant_limitation",
+    "verification",
+    "structure_shape",
+    "concentration_context",
+    "window_adequacy",
+    "recency_against_review",
+    "range_context",
+    "volatility_context",
+    "record_coverage",
+    "record_recency",
+    "profile_statement_relation",
+    "record_composition",
+    "record_absence",
+    "timing_against_review",
+    "unknown",
+]
+N4AnalystAtomClaimType = Literal["evidential", "connective", "unknown"]
 P36PmGateFailureCode = Literal[
     "numeric_provenance_blocked",
     "identifier_privacy_blocked",
@@ -660,6 +680,21 @@ class SavedToolMediatedRoleFindingRead(BaseModel):
         return self
 
 
+class SavedN4AnalystAtomOutcomeRead(BaseModel):
+    """Closed, non-prose N4 atom outcome retained only in the frozen artifact."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    function: N4AnalystAtomFunction
+    claim_type: N4AnalystAtomClaimType
+    outcome_code: AnalystNoteFailureCode | Literal["accepted"]
+
+    @model_validator(mode="after")
+    def atom_outcome_must_be_safe(self) -> "SavedN4AnalystAtomOutcomeRead":
+        validate_saved_tool_freeze_payload(self.model_dump(mode="python"))
+        return self
+
+
 class SavedToolMediatedRoleFindingSetRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -673,6 +708,7 @@ class SavedToolMediatedRoleFindingSetRead(BaseModel):
         "accepted", "withheld_by_review", "provider_unavailable", "note_incomplete_response", "no_evidence"
     ] | None = None
     analyst_note_failure_code: AnalystNoteFailureCode | None = None
+    analyst_atom_outcomes: tuple[SavedN4AnalystAtomOutcomeRead, ...] = ()
 
     @model_validator(mode="after")
     def role_finding_set_must_be_safe(self) -> "SavedToolMediatedRoleFindingSetRead":

@@ -282,3 +282,152 @@ Both fields are nullable with default `None`. Historical artifacts validate
 without migration, backfill, provider rerun, source fetch, or inferred
 diagnostic values. No gate, threshold, prompt, source, provider, report prose,
 or frontend behavior changes are authorized by this amendment.
+
+## Amendment — N4-A Atomic Analyst Output Contract
+
+This amendment authorizes the atomic analyst-output contract described in
+`docs/claude-e-agentic/PHASE_36_T7_N4A_ATOMIC_CONTRACT_DESIGN.md` §§2.1–2.4
+and §5.2. It applies only to newly generated N4 analyst sections. Historical
+artifacts keep the K1R projection exactly as frozen; they are not parsed,
+backfilled, or recomposed into atoms.
+
+### Model Atom Shape
+
+For each of the four analyst roles, the live provider may return only an
+ordered list of atoms. Each atom has exactly these model-authored fields:
+
+```json
+{"function": "<closed per-role code>", "claim_type": "evidential" | "connective", "text": "<self-contained statement>"}
+```
+
+The model supplies no evidence reference, reference choice, count, word
+length, identifier, source label, value, date, metadata, or citation. An
+unknown field is discarded at the parse boundary and never reaches composition,
+diagnostics, a re-ask, a frozen artifact, or readback.
+
+The closed function vocabulary is role-specific:
+
+| Role | Required functions | Optional functions |
+| --- | --- | --- |
+| `risk_management_agent` | `scope_coverage`, `input_vintage`, `dominant_limitation`, `verification` | `structure_shape`, `concentration_context` |
+| `technical_analyst` | `window_adequacy`, `recency_against_review`, `dominant_limitation`, `verification` | `range_context`, `volatility_context` |
+| `fundamentals_analyst` | `record_coverage`, `record_recency`, `dominant_limitation`, `verification` | `profile_statement_relation` |
+| `news_analyst` | `record_composition`, `record_absence`, `dominant_limitation`, `verification` | `timing_against_review` |
+
+`dominant_limitation` is required for every analyst role. It is a constrained
+salience judgement about which evidence limitation deserves attention; it is
+not a verdict about the trade, recommendation, ranking of an action, or a
+model-selected support claim.
+
+### Backend-Owned Routing, References, And Composition
+
+The backend owns a deterministic `function -> evidence-subset` map for each
+role. It resolves that map without reading atom text and attaches only the
+resulting same-role reviewed references. The model never selects, ranks, or
+attaches a reference at any granularity.
+
+The backend composes exactly one table per section: the existing deterministic
+evidence table. Its header row is the first `|` line in the section, and its
+final row is the section's final non-empty line. No atom-adjacent table row is
+rendered at any position.
+
+For each retained `evidential` atom, the backend deterministically maps the
+atom's declared function to its same-role evidence subset without reading atom
+text. It renders one row in that existing table, keyed by a closed,
+backend-owned `function -> display label` map in the `Context item` column.
+The remaining cells contain only that role's reviewed evidence from the
+existing approved display-label path. The atom carrying `dominant_limitation`
+is marked through the approved status vocabulary in `Status/caveat`.
+Association between an atom and evidence is by function key, never physical
+line adjacency.
+
+Before use, every member of the closed function-display and status
+vocabularies must be screened against `INVENTED_LEVEL_PATTERNS` from
+`report_output_safety.py`. Implementation must include a unit test asserting
+that no active vocabulary member matches any pattern. This is a composition
+precondition, not a post-freeze report failure: an unsafe backend-owned label
+must be rejected before it can cause the document-level safety pass to discard
+the whole report.
+
+Every value, label, and as-of date in a function-keyed row must be drawn from
+the same role's surfaced facts. A value or as-of date from another role fails
+role-scoped numeric provenance deterministically and is prohibited. A function
+that resolves to an empty reviewed subset must render an explicit approved
+unavailable row; its atom is retained and the row is never silently omitted.
+Reference labels must be normalized so they cannot introduce a table delimiter,
+raw value, URL, opaque identifier, or unreviewed text. A `connective` atom
+renders only its backend-owned attribution-frame prose sentence and no
+function-keyed evidence row. It runs all claim-bearing checks plus the
+additive connective-claim checks. `claim_type` is therefore a routing hint
+that may add scrutiny but can never suppress a gate that would apply to an
+evidential atom.
+
+This narrowly supersedes K1R's statement that `Analysis` must contain only
+verbatim model prose and must not contain citations. For N4 atoms,
+`live_report_markdown` is the frozen, backend-composed accepted Analysis: it
+contains retained model text only within deterministic frames and may contain
+the backend-attached safe reference labels described above. It must not contain
+raw source values, URLs, opaque identifiers, deterministic findings from a
+different role, or any data outside the atom's mapped same-role subset.
+
+No additive read-contract field is authorized by this amendment. The fully
+composed section remains frozen in the existing `live_report_markdown`; the
+existing role-level `evidence_references` remains a role-level union for the
+debugging subsection. If implementation cannot preserve function-keyed routing
+and byte-stable readback with those existing frozen fields, it must stop and
+return the smallest additive frozen-field proposal for Codex B and Claude G
+review.
+
+### Atom Independence And Length Accounting
+
+An atom must stand alone after any other atom is dropped. Cross-atom backward
+references, dangling pronouns, and sequence-dependent connectors are rejected.
+Contrast, comparison, causality, and qualification remain permitted when their
+antecedents are wholly inside the same atom.
+
+The design carries three distinct rendering measures which implementation and
+diagnostics must never conflate:
+
+- Model atom text is planned at approximately **25 words**.
+- The backend-rendered sentence is planned at approximately **30 words**,
+  including the deterministic frame; the existing word gate counts this
+  rendered sentence.
+- Function-keyed rows are part of the existing deterministic table and are
+  excluded from the existing word gate because that gate counts only lines
+  that do not begin with `#` or `|`. They add no prose words and are not part
+  of the 30-word rendered-sentence budget.
+
+These are sizing measures, not newly authorized word-window thresholds or a
+survivability floor. The current role windows, gates, and thresholds remain
+unchanged. Any post-drop length result remains a section-level outcome, and
+future atom diagnostics must record pre-drop and post-drop composed rendered
+word counts separately.
+
+The budget closes under this mandatory rendering rule: public roles compose at
+approximately `11 * 30 = 330` counted prose words against the existing
+400-word ceiling, and Risk composes at approximately `13 * 30 = 390` counted
+prose words against its existing 450-word ceiling. Function-keyed rows remain
+visible within the deterministic table but do not consume the gate's prose
+budget. Implementation must add a regression test proving the deterministic
+table is the first and final table content, that function-keyed rows add zero
+counted prose words, and that the existing word counter reports these same
+prose totals for public and Risk planning fixtures. A change to the
+word-counter inclusion rule is out of scope and requires a new contract review.
+
+Before implementation, compose representative public and Risk sections under
+this amendment and run the real unchanged
+`validate_p36_risk_analysis_section` and
+`validate_p36_public_analysis_section` validators with each role's own
+`role_results`. Implementation stops on any validator failure and returns the
+exact flag; no validator, threshold, or gate constant may be adjusted to make
+a composition pass. The probe set must show that a function-keyed row carrying
+another role's as-of date fails, proving the role-scoped provenance boundary.
+
+### Preserved Boundaries
+
+This amendment does not authorize a gate or threshold change, source/provider
+change, PM prompt or PM synthesis change, live run, frontend change, model
+reference selection, raw model-response persistence, or a new persistence
+surface. The K1R two-part display rule, cross-role separation, privacy
+containment, and frozen-readback zero-rerun requirements remain binding except
+for the narrow N4 Analysis composition rule above.

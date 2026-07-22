@@ -12,6 +12,8 @@ from app.services.agent_team.orchestration.p36_risk_prompt import (
     P36_CORE_B,
     P36_K3_ANALYST_CORE,
     P36_K3_NOTE_SHAPE,
+    P36_N4_ANALYST_CORE,
+    P36_N4_ATOM_SHAPE,
 )
 
 
@@ -236,11 +238,33 @@ P36_K3_PUBLIC_ROLE_BLOCKS: dict[str, str] = {
 }
 
 
+P36_N4_PUBLIC_ROLE_BLOCKS: dict[str, str] = {
+    "technical_analyst": """Return atom JSON for the saved market-history
+section. Use these closed function codes: window_adequacy,
+recency_against_review, dominant_limitation, verification, range_context,
+volatility_context. Include at least one atom for window_adequacy,
+recency_against_review, dominant_limitation, and verification. The backend
+attaches only the matching frozen market-history evidence.""",
+    "fundamentals_analyst": """Return atom JSON for the saved reported-record
+section. Use these closed function codes: record_coverage, record_recency,
+dominant_limitation, verification, profile_statement_relation. Include at
+least one atom for record_coverage, record_recency, dominant_limitation, and
+verification. The backend attaches only the matching frozen reported-record
+evidence.""",
+    "news_analyst": """Return atom JSON for the dated record and macro context
+section. Use these closed function codes: record_composition, record_absence,
+dominant_limitation, verification, timing_against_review. Include at least
+one atom for record_composition, record_absence, dominant_limitation, and
+verification. The backend attaches only the matching frozen dated-record
+evidence.""",
+}
+
+
 def render_p36_public_system_prompt(role_name: str) -> str:
     """Render one exact reviewed P36 public-analyst prompt or fail closed."""
 
     try:
-        role_block = P36_K3_PUBLIC_ROLE_BLOCKS[role_name]
+        role_block = P36_N4_PUBLIC_ROLE_BLOCKS[role_name]
     except KeyError as exc:
         raise ValueError(f"unmapped p36 public analyst prompt: {role_name}") from exc
     role = role_definition(role_name)  # type: ignore[arg-type]
@@ -248,15 +272,15 @@ def render_p36_public_system_prompt(role_name: str) -> str:
         (
             P36_CORE_A.format(role_display_name=role.display_name),
             role_block,
-            P36_K3_NOTE_SHAPE,
-            P36_K3_ANALYST_CORE,
+            P36_N4_ATOM_SHAPE,
+            P36_N4_ANALYST_CORE,
         )
     )
 
 
 P36_PUBLIC_SYSTEM_PROMPTS: dict[str, str] = {
     role_name: render_p36_public_system_prompt(role_name)
-    for role_name in P36_K3_PUBLIC_ROLE_BLOCKS
+    for role_name in P36_N4_PUBLIC_ROLE_BLOCKS
 }
 register_static_system_prompts(
     tuple(

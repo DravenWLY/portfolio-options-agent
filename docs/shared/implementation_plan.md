@@ -3403,6 +3403,153 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     Next decision belongs to founder/Codex A: pause public-evidence expansion or
     select the next reviewed source/category.
 
+- `P36-T7-N2` - baseline live five-role validation result and root-cause split.
+  - Owner: Codex B (run), Claude G (triage). Reviewer: Claude G.
+  - Run reference: `p36-t7-n2-run-1`. Neutral id only; no symbol, account,
+    quantity, price, or report text is recorded in tracked documents.
+  - Result: run completed and froze safely on a real, non-demo account scope.
+    One POST, no retry, frozen marker present. Milestone NOT accepted: two of
+    four analysts accepted; the model-authored synthesis did not survive to the
+    reader.
+  - N1 slices held. S-2 cross-role warning-code contamination did not recur.
+    S-1 diagnostics produced their first actionable signal. S-5/R-1 marker
+    authority behaved correctly.
+  - Root-cause triage recorded in
+    `docs/claude-b-review/PHASE_36_T7_N2_ROOT_CAUSE_MEMO.md`. Four independent
+    tracks:
+    - Track 1 (Fundamentals): unsatisfiable precondition, not a composer
+      defect. The `What was verified` gate requires a date drawn from
+      `result.as_of`; if the saved fundamentals section carries none, no
+      composed wording can satisfy it. Blocked on a metadata-only answer to
+      whether that as-of exists.
+    - Track 2 (Risk): validator over-match. `_MONTH_OR_PERIOD_RE` bans the
+      English modal `may` as a month name, and matches a bare `fy` token.
+      Bounded recovery cannot converge because the static instruction cannot
+      describe the actual violation.
+    - Track 3 (Portfolio Manager): contract boundary defect. Generation-time PM
+      validation is provenance-based; freeze-time validation exempts the typed
+      PM fields by key name; read-time validation scans the same content under
+      `final_synthesis_markdown`, which carries no exemption. Failure is
+      discovered after freeze, when recovery and fallback are unreachable.
+    - Track 4 (wrapper): redundant revalidation of an already-validated model
+      during frozen export.
+  - Proposed bounded slice order: N3-A wrapper export; N3-B Risk regex
+    precision; N3-C PM validation boundary (contract amendment required);
+    N3-D-1 Fundamentals period-end plumbing.
+  - `P36-T7-N4-A` atomic analyst-output contract: Claude G review 2026-07-22
+    returned **BLOCKED** on one finding. The amendment authorizes backend
+    reference labels rendered adjacent to atoms inside `Analysis`, while its
+    length accounting states only that the gate counts the ~30-word rendered
+    sentence. The gate counts every prose line, so those labels are counted
+    too, and they are unbudgeted. At the confirmed sizing, headroom to the
+    upper window is 6.4 words per atom for public roles and 4.6 for risk, so a
+    realistic 5-word label puts risk at 455 against a 450 ceiling. This is the
+    N4-A section-5 defect one layer up: a length gate silently defeating the
+    design because rendered text was added without accounting for it. Claude G
+    shares this miss, having confirmed the 30-word sizing without accounting
+    for adjacency already present in the R1 design. Everything else in the
+    amendment passed. Codex C may proceed with the independent test-only
+    no-short-circuit harness and the N4-M measurement batch, which do not
+    depend on this contract.
+  - `P36-T7-N4-A` re-review 2026-07-22: **BLOCKED again (G-N4A-2)**. The
+    selected option (a) - rendering `| Evidence | ... |` rows adjacent to atoms
+    inside `Analysis` - is structurally incompatible with the unchanged gate.
+    Both the public (`v3_value_gates.py:837-839`) and risk (`:807-809`) paths
+    require the FIRST `|` line in the document to be exactly
+    `P36_RISK_TABLE_HEADER`. An adjacent evidence row becomes `table_rows[0]`
+    and returns `structure_contract_blocked` deterministically, for every role
+    on every run. Reproduced against the real composer and the real validator.
+    The word-count half of the correction is right - `|` lines are genuinely
+    excluded from the prose budget - but exclusion was only one of two coupled
+    constraints on `|` lines.
+    Routes that close without a gate change: fold reference rows into the
+    existing deterministic table keyed by atom function (sizing unchanged), or
+    count inline labels in the prose budget and re-size (public 11x33=363 or
+    10x35=350 against 400; risk 13x33=429 or 12x35=420 against 450).
+    Standing process requirement added: no composition change ships without
+    first running the proposed composition through the real unchanged validator.
+    Three defects in this slice - the section-5 floor, G-N4A-1, and G-N4A-2 -
+    were all coupled structure-gate constraints that a thirty-second empirical
+    check would have caught.
+  - `P36-T7-N4-A` Route D re-review 2026-07-22: **PASS**, with one binding
+    condition. Verified empirically against the real composer and the real
+    unchanged validators: function-keyed rows, a `dominant_limitation` status
+    row, an empty-subset unavailable row, and all four rows together each
+    compose and validate clean; a cross-role as-of date correctly fails
+    `numeric_provenance_blocked`, confirming the role-scoped protection the
+    contract relies on actually exists; structure invariants hold (first `|`
+    line is the table header, last non-empty line is a row, exactly one
+    header); and the prose word count is unchanged at 171 with rows added,
+    confirming the zero-prose-word claim and the 330/400 and 390/450 sizing.
+    Binding condition G-N4A-3: the closed backend status and function-display
+    vocabularies must be screened against `INVENTED_LEVEL_PATTERNS`
+    (`report_output_safety.py:175-180`) before use. A label containing `level`,
+    `support`, `resistance`, `pivot`, `breakout`, or `breakdown` within ~8-16
+    characters of a legitimately allowed date passes every section gate and
+    then fails the document-level scan, which discards the whole report rather
+    than one section - the same late-discovery shape as the Track 3 PM defect.
+    A screening unit test over the closed vocabularies is required with the
+    implementation. Codex C authorized to begin the atom-contract
+    implementation after the independent test-only no-short-circuit harness.
+  - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
+    review 2026-07-22 returned **PASS**, with one required pre-freeze item.
+    Independently verified: protected paths (`v3_value_gates.py`,
+    `agent_team/safety/`, `agent_team/prompts/`) zero-diff, so no gate,
+    threshold, or safety change occurred; the PM prompt is untouched and PM
+    behavior is unchanged; all four analyst prompts now request only the N4
+    atom JSON shape (`p36_risk_prompt.py:238-258`,
+    `p36_public_prompts.py`); frozen atom outcomes retain exactly three closed
+    values - `function`, `claim_type`, `outcome_code` - and never atom text,
+    labels, identifiers, references, URLs, or payloads
+    (`analyst_note.py:305-323`); unknown functions and claim types coerce to
+    the closed `"unknown"` literal rather than raising, so a malformed atom
+    cannot fail frozen-schema validation (`analyst_note.py:315-316`,
+    `reports.py:43-60`); `analyst_atom_outcomes` is additive on the frozen
+    artifact model only (`reports.py:711`), absent from the user read
+    projection, and defaults to empty for historical artifacts; the Route D
+    function-to-evidence map is backend-owned and keyed solely on
+    `atom.function`, never on atom text
+    (`tool_mediated_runner.py:1162,1197,1337-1338`). Full offline suite
+    reproduced independently at 1860 passed / 171 skipped / 6 deselected.
+    Required before any N4 artifact is frozen (G-N4-1): the analyst prompt
+    version constant `P36_ROLE_PROMPT_VERSION` (`v3_value_gates.py:31`) still
+    reads `p36-role-analysis-v1` while the prompt content changed generation
+    from K3 notes to N4 atoms, so two structurally different prompts would
+    share one audit label in `provider_prompt_versions`. Claude G authorizes a
+    constant-only edit to that line as a provenance correction, not a gate
+    change; the diff must touch nothing else in that file. Deferred polish:
+    the closed vocabularies are screened against `INVENTED_LEVEL_PATTERNS`
+    only, so a future addition of a different document-level pattern family
+    would need its screening test extended.
+  - N3-B design owned by Claude E; evaluation measured a 37% false-positive
+    rate on a 54-clause fact-free corpus, falling to 26% after the proposed
+    narrowing. Claude G approved dropping `may` and requiring `fy\s*\d{2,4}`
+    (digit-bearing dates are already caught by the earlier all-digits rule),
+    and dropping `pivot|breakout|breakdown` from the note never-list (not
+    document-fatal as bare words), with a required test pinning the dependency
+    that note-derived prose contains no digit. Claude G ruled NO change to the
+    F-4 advice boundary; the residual is addressed by prompt compliance and a
+    closed recovery token map, not by relaxing the legal boundary.
+  - N3-D date semantics answered by Claude H: fiscal period end is primary,
+    filing date mandatory alongside, retrieval timestamp bounds what our copy
+    could know; period *length* must render for flow measures; never fall back
+    to the retrieval timestamp. Claude G split the work - N3-D-1 (period end
+    with length) gates the next live run; N3-D-2 (filing date, retrieval,
+    per-row labels for mixed-period snapshots, stock/flow handling in calc
+    tools) does not.
+  - Backlog, not P36-T7: cross-check the News lane's SEC filing metadata
+    against the fundamentals snapshot's filing date to detect mechanically
+    that saved statements are a reporting period behind.
+  - Acceptance gate: all four tracks land before the next founder-authorized
+    live attempt. Two of the four failures are deterministic, so a further live
+    run would re-learn what is already known. Offline per-role survival proof
+    is required first.
+  - Hard boundary: no gate-threshold weakening, no prompt loosening, no source
+    expansion, no new provider, no frontend work, and no live retry authorized
+    by this entry.
+  - Status: triage complete 2026-07-22 by Claude G. N3-A through N3-C ready for
+    implementation one slice at a time; N3-D blocked.
+
 ## Coordination Checkpoint
 
 Checkpoint status: the accepted P29B public-evidence, Reports, Skyframe, and

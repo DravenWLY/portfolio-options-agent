@@ -28,7 +28,7 @@ from app.services.agent_team.tools import P36_CALC_TOOL_CONTRACT_VERSION, SEC_RA
 from app.services.reports.source_snapshots import FRED_MACRO_SERIES
 
 
-P36_ROLE_PROMPT_VERSION = "p36-role-analysis-v1"
+P36_ROLE_PROMPT_VERSION = "p36-role-analysis-v2"
 P36_PM_PROMPT_VERSION = "p36-pm-synthesis-v1"
 P36_ARTIFACT_SCHEMA_VERSION = "p36_tool_run_freeze_v1"
 V2_ARTIFACT_SCHEMA_VERSION = "p33a_tool_run_freeze_v1"

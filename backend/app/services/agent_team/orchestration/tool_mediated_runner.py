@@ -99,12 +99,15 @@ from app.services.agent_team.auditing.v3_value_gates import (
 from app.services.agent_team.auditing.analyst_note import (
     ANALYST_NOTE_NO_FACTS_FLAG,
     ANALYST_NOTE_STRUCTURE_FLAG,
+    AnalystAtom,
     AnalystNote,
+    N4_REQUIRED_ROLE_FUNCTIONS,
     build_analyst_note_diagnostic,
     parse_analyst_note,
     parse_analyst_note_diagnostic,
     validate_analyst_note,
     validate_analyst_note_diagnostic,
+    validate_n4_atoms,
 )
 from app.services.agent_team.orchestration.p36_risk_prompt import P36_RISK_SYSTEM_PROMPT
 from app.services.agent_team.orchestration.p36_public_prompts import P36_PUBLIC_SYSTEM_PROMPTS
@@ -124,6 +127,22 @@ _K3_RECOVERY_INSTRUCTIONS: dict[str, str] = {
     "advice_boundary": "Rewrite without evaluative, forecasting, or recommending words.",
     "length_below_window": "Your note was too brief for this section. Write more fully in the same three fields.",
     "length_above_window": "Your note was too long for this section. Write more briefly in the same three fields.",
+}
+
+_N4_RECOVERY_INSTRUCTIONS: dict[str, str] = {
+    "note_unparseable": "Return only the atom JSON object required by the system prompt and no other text.",
+    "note_field_empty": "Return atom JSON using only the closed function codes listed in the system prompt, with every required function present.",
+    "note_clause_punctuation": "Make each atom a self-contained statement with no reference to another atom.",
+    "note_verify_form": "Return only atom JSON with the required function, claim-type, and text fields.",
+    "no_facts_number": "Write no digits and no spelled quantities. The backend supplies every figure.",
+    "no_facts_date": "Write no dates and no month, quarter, or fiscal-period names. The backend supplies them.",
+    "no_facts_identity": "Do not name a company, symbol, exchange, agency, or data source.",
+    "no_facts_internal_token": "Remove any link, path, code, or system field name.",
+    "no_facts_markup": "Write plain atom text with no markdown, list, or table syntax.",
+    "no_facts_vocabulary": "Rewrite without evaluative, forecasting, or recommending words.",
+    "advice_boundary": "Rewrite without evaluative, forecasting, or recommending words.",
+    "length_below_window": "Return enough complete atoms for the backend-composed section to meet its required length.",
+    "length_above_window": "Return fewer or shorter atoms so the backend-composed section fits its required length.",
 }
 
 LIVE_ROLE_SYSTEM_PROMPT_TEMPLATE = (
@@ -719,7 +738,7 @@ def _run_p36_risk_loop(
                     provider_finish_reason=response_payload.get("finish_reason"),
                 )
                 if iteration < provider_call_cap:
-                    recovery_instruction = _K3_RECOVERY_INSTRUCTIONS[parse_failure]
+                    recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[parse_failure]
                     continue
                 return (
                     _k3_note_withheld(
@@ -737,7 +756,7 @@ def _run_p36_risk_loop(
                     role_results,
                 )
                 if recovery_code is not None and iteration < provider_call_cap:
-                    recovery_instruction = _K3_RECOVERY_INSTRUCTIONS[recovery_code]
+                    recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[recovery_code]
                     continue
                 return (
                     completed,
@@ -931,7 +950,7 @@ def _run_p36_public_role_loop(
                     provider_finish_reason=response_payload.get("finish_reason"),
                 )
                 if iteration < P36_PUBLIC_MAX_PROVIDER_CALLS:
-                    recovery_instruction = _K3_RECOVERY_INSTRUCTIONS[parse_failure]
+                    recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[parse_failure]
                     continue
                 return (
                     _k3_note_withheld(
@@ -949,7 +968,7 @@ def _run_p36_public_role_loop(
                     role_results,
                 )
                 if recovery_code is not None and iteration < P36_PUBLIC_MAX_PROVIDER_CALLS:
-                    recovery_instruction = _K3_RECOVERY_INSTRUCTIONS[recovery_code]
+                    recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[recovery_code]
                     continue
                 return (
                     completed,
@@ -1098,6 +1117,9 @@ def _complete_k3_analyst_note_with_outcome(
 ) -> tuple[RoleFindingSet, str | None]:
     """Complete a note or return its closed re-ask reason without exposing prose."""
 
+    if note.atoms:
+        return _complete_n4_analyst_atoms(deterministic, note.atoms, role_results)
+
     flag, recovery_code = validate_analyst_note_diagnostic(
         note,
         frozen_symbol=_k3_frozen_symbol(role_results),
@@ -1137,6 +1159,218 @@ def _complete_k3_analyst_note_with_outcome(
     ), None
 
 
+_N4_FUNCTION_DISPLAY_LABELS: dict[str, str] = {
+    "scope_coverage": "Saved scope coverage",
+    "input_vintage": "Input freshness",
+    "dominant_limitation": "Primary limitation",
+    "verification": "Verification context",
+    "structure_shape": "Position structure",
+    "concentration_context": "Concentration context",
+    "window_adequacy": "Window coverage",
+    "recency_against_review": "Review recency",
+    "range_context": "Range context",
+    "volatility_context": "Volatility context",
+    "record_coverage": "Record coverage",
+    "record_recency": "Record recency",
+    "profile_statement_relation": "Profile and statement coverage",
+    "record_composition": "Record composition",
+    "record_absence": "Record availability",
+    "timing_against_review": "Review timing",
+}
+_N4_RESULT_DISPLAY_STATUSES: dict[str, str] = {
+    "available": "available",
+    "limited": "limited",
+    "not_available": "unavailable",
+    "not_reviewed": "not reviewed",
+    "not_applicable": "not applicable",
+}
+
+
+@dataclass(frozen=True)
+class _N4EvidenceBinding:
+    tool_name: str
+    fact_keys: tuple[str, ...]
+
+
+# The atom text never participates in this routing. Each function has one
+# fixed, same-role result subset, ordered only by this reviewed backend map.
+_N4_FUNCTION_EVIDENCE_BINDINGS: dict[str, _N4EvidenceBinding] = {
+    "scope_coverage": _N4EvidenceBinding("calc_exposure_delta", ("bucket_label",)),
+    "input_vintage": _N4EvidenceBinding("calc_freshness_inventory", ("humanized_recency_label",)),
+    "dominant_limitation": _N4EvidenceBinding("calc_freshness_inventory", ("freshness_inventory_item",)),
+    "verification": _N4EvidenceBinding("calc_freshness_inventory", ("freshness_inventory_item",)),
+    "structure_shape": _N4EvidenceBinding("calc_option_structure", ("availability_category",)),
+    "concentration_context": _N4EvidenceBinding("calc_concentration_metrics", ("top_three_percent",)),
+    "window_adequacy": _N4EvidenceBinding("calc_price_range_position", ("range_window_start_date",)),
+    "recency_against_review": _N4EvidenceBinding("calc_freshness_inventory", ("humanized_recency_label",)),
+    "range_context": _N4EvidenceBinding("calc_price_range_position", ("range_position_percent",)),
+    "volatility_context": _N4EvidenceBinding("calc_volatility_stats", ("annualized_volatility_percent",)),
+    "record_coverage": _N4EvidenceBinding("calc_financial_ratios", ("gross_margin_percent",)),
+    "record_recency": _N4EvidenceBinding("calc_period_change", ("statement_current_period",)),
+    "profile_statement_relation": _N4EvidenceBinding("calc_financial_ratios", ("current_ratio",)),
+    "record_composition": _N4EvidenceBinding("calc_event_window", ("event_name",)),
+    "record_absence": _N4EvidenceBinding("calc_event_window", ("event_recency_label",)),
+    "timing_against_review": _N4EvidenceBinding("calc_macro_series_change", ("macro_current_observation",)),
+}
+
+
+def _complete_n4_analyst_atoms(
+    deterministic: RoleFindingSet,
+    atoms: tuple[AnalystAtom, ...],
+    role_results: tuple[ToolResult, ...],
+) -> tuple[RoleFindingSet, str | None]:
+    """Compose retained, same-role atoms without changing the downstream gates."""
+
+    role_name = deterministic.role_name
+    retained, atom_outcomes = validate_n4_atoms(
+        atoms,
+        role_name=role_name,
+        frozen_symbol=_k3_frozen_symbol(role_results),
+    )
+    required = N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    frozen_atom_outcomes = tuple(
+        (outcome.function, outcome.claim_type, outcome.outcome_code)
+        for outcome in atom_outcomes
+    )
+    if not retained or not required <= {atom.function for atom in retained}:
+        failed_required = next(
+            (
+                outcome.outcome_code
+                for outcome in atom_outcomes
+                if outcome.function in required and outcome.outcome_code != "accepted"
+            ),
+            "note_field_empty",
+        )
+        return (
+            _k3_note_withheld(
+                deterministic,
+                ANALYST_NOTE_STRUCTURE_FLAG,
+                analyst_note_failure_code=failed_required,
+                analyst_atom_outcomes=frozen_atom_outcomes,
+            ),
+            failed_required,
+        )
+    markdown = _compose_n4_analyst_section(role_name, retained, role_results)
+    if not _k3_composed_length_is_valid(role_name, markdown):
+        recovery_code = _k3_length_recovery_code(role_name, markdown)
+        return (
+            _k3_note_withheld(
+                deterministic,
+                ANALYST_NOTE_STRUCTURE_FLAG,
+                analyst_note_failure_code=recovery_code,
+                analyst_atom_outcomes=frozen_atom_outcomes,
+            ),
+            recovery_code,
+        )
+    flag = (
+        validate_p36_risk_analysis_section(markdown=markdown, role_results=role_results)
+        if role_name == "risk_management_agent"
+        else validate_p36_public_analysis_section(role_name=role_name, markdown=markdown, role_results=role_results)
+    )
+    if flag is not None:
+        return _k3_note_withheld(
+            deterministic,
+            flag,
+            analyst_atom_outcomes=frozen_atom_outcomes,
+        ), None
+    return (
+        RoleFindingSet(
+            role_name=role_name,
+            role_status="completed",
+            findings=deterministic.findings,
+            warning_codes=tuple(dict.fromkeys((*deterministic.warning_codes, "live_provider_reasoning_used"))),
+            live_report_markdown=markdown,
+            analysis_status="accepted",
+            analyst_atom_outcomes=frozen_atom_outcomes,
+        ),
+        None,
+    )
+
+
+def _compose_n4_analyst_section(
+    role_name: str,
+    atoms: tuple[AnalystAtom, ...],
+    role_results: tuple[ToolResult, ...],
+) -> str:
+    """Render N4 atoms with one terminal deterministic evidence table."""
+
+    sentences = tuple(
+        f"Computed from the saved evidence, {atom.text.rstrip('.!?')}."
+        for atom in atoms
+    )
+    table = (P36_RISK_TABLE_HEADER, *_n4_function_table_rows(role_name, atoms, role_results))
+    if role_name == "risk_management_agent":
+        sections = (
+            P36_RISK_HEADINGS[0],
+            P36_RISK_HEADINGS[1],
+            *sentences,
+            P36_RISK_HEADINGS[2],
+            P36_RISK_HEADINGS[3],
+            P36_RISK_HEADINGS[4],
+            _k3_verified_line(role_results),
+            *table,
+        )
+        return "\n\n".join(sections)
+    symbol = _k3_frozen_symbol(role_results)
+    title_prefix = {
+        "technical_analyst": "#### Technical analysis — ",
+        "fundamentals_analyst": "#### Company context — ",
+        "news_analyst": "#### Events and macro context — ",
+    }[role_name]
+    headings = {
+        "technical_analyst": ("##### Range and trend context", "##### Volatility context", "##### Gaps and caveats"),
+        "fundamentals_analyst": ("##### What was reviewed", "##### Recency and coverage"),
+        "news_analyst": ("##### Filing and release record", "##### Recency against this review"),
+    }[role_name]
+    return "\n\n".join((f"{title_prefix}{symbol or 'unavailable'}", *headings, *sentences, "##### What was verified", _k3_verified_line(role_results), *table))
+
+
+def _n4_function_table_rows(
+    role_name: str,
+    atoms: tuple[AnalystAtom, ...],
+    role_results: tuple[ToolResult, ...],
+) -> tuple[str, ...]:
+    rows: list[str] = []
+    for atom in atoms:
+        if atom.claim_type != "evidential":
+            continue
+        label = _N4_FUNCTION_DISPLAY_LABELS[atom.function]
+        binding = _N4_FUNCTION_EVIDENCE_BINDINGS[atom.function]
+        result = next(
+            (
+                candidate
+                for candidate in role_results
+                if candidate.role_name == role_name and candidate.tool_name == binding.tool_name
+            ),
+            None,
+        )
+        if result is None:
+            rows.append(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
+            continue
+        fact = next(
+            (
+                row
+                for fact_key in binding.fact_keys
+                for row in prompt_fact_labels_for_tool_result(result)
+                if row.get("fact_key") == fact_key
+                and isinstance(row.get("value_label"), str)
+                and row.get("value_label")
+            ),
+            None,
+        )
+        if fact is None:
+            rows.append(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
+            continue
+        source = result.source_label or "Frozen saved evidence"
+        as_of = result.as_of.date().isoformat() if result.as_of is not None else "as-of unavailable"
+        status = "limited" if atom.function == "dominant_limitation" else _N4_RESULT_DISPLAY_STATUSES.get(
+            result.availability,
+            "unavailable",
+        )
+        rows.append(f"| {label} | {fact['value_label']} | Computed from the saved evidence; {source} {as_of} | {status} |")
+    return tuple(rows) or ("| Frozen evidence status | No reviewed calculation value was available | Computed from the saved evidence; as-of unavailable | unavailable |",)
+
+
 def _k3_length_recovery_code(role_name: str, markdown: str) -> str:
     prose = " ".join(line for line in markdown.splitlines() if not line.strip().startswith(("#", "|")))
     count = len(re.findall(r"\b[\w'-]+\b", prose))
@@ -1149,6 +1383,7 @@ def _k3_note_withheld(
     flag: str,
     *,
     analyst_note_failure_code: str | None = None,
+    analyst_atom_outcomes: tuple[tuple[str, str, str], ...] = (),
 ) -> RoleFindingSet:
     return RoleFindingSet(
         role_name=deterministic.role_name,
@@ -1158,6 +1393,7 @@ def _k3_note_withheld(
         unavailable_reason=flag,
         analysis_status="withheld_by_review",
         analyst_note_failure_code=analyst_note_failure_code,
+        analyst_atom_outcomes=analyst_atom_outcomes,
     )
 
 
@@ -2597,6 +2833,14 @@ def _frozen_finding_set(finding_set: RoleFindingSet) -> dict:
         "live_report_markdown": replace_internal_display_tokens(finding_set.live_report_markdown),
         "analysis_status": finding_set.analysis_status,
         "analyst_note_failure_code": finding_set.analyst_note_failure_code,
+        "analyst_atom_outcomes": tuple(
+            {
+                "function": function,
+                "claim_type": claim_type,
+                "outcome_code": outcome_code,
+            }
+            for function, claim_type, outcome_code in finding_set.analyst_atom_outcomes
+        ),
     }
 
 

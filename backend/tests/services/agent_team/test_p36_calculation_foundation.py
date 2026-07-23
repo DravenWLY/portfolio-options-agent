@@ -15,7 +15,7 @@ from app.schemas.reports import (
     SavedToolMediatedRunArtifactRead,
     _render_frozen_role_section,
 )
-from app.schemas.reports import SavedPublicEvidenceFactRead, SavedPublicEvidenceSectionRead
+from app.schemas.reports import SavedPublicEvidenceFactRead, SavedPublicEvidenceSectionRead, SavedStatementPeriodRead
 from app.services.agent_team.auditing.v3_value_gates import (
     ADVICE_BOUNDARY_FLAG,
     GROUNDING_FLAG,
@@ -160,6 +160,29 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
     as_of = "Fiscal period: FY 2026; report date: 2026-06-01; currency: USD"
     prior_as_of = "Fiscal period: FY 2025; report date: 2025-06-01; currency: USD"
     source_label = FMP_FUNDAMENTALS_SOURCE_LABEL
+    current_period = SavedStatementPeriodRead(
+        statement_group="income_statement",
+        measure_kind="flow",
+        fiscal_period_end=date(2026, 3, 31),
+        period_type="annual",
+    )
+    prior_period = SavedStatementPeriodRead(
+        statement_group="income_statement",
+        measure_kind="flow",
+        fiscal_period_end=date(2025, 3, 31),
+        period_type="annual",
+    )
+    cash_flow_period = SavedStatementPeriodRead(
+        statement_group="cash_flow",
+        measure_kind="flow",
+        fiscal_period_end=date(2026, 3, 31),
+        period_type="annual",
+    )
+    balance_period = SavedStatementPeriodRead(
+        statement_group="balance_sheet",
+        measure_kind="stock",
+        fiscal_period_end=date(2026, 3, 31),
+    )
     return SavedPublicEvidenceSectionRead(
         section_key="public_fundamentals_snapshot",
         section_label="Public fundamentals snapshot",
@@ -178,6 +201,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="200 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=current_period,
             ),
             *(
                 (
@@ -187,6 +211,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                         value_label="160 USD",
                         as_of_label=prior_as_of,
                         source_label=source_label,
+                        statement_period=prior_period,
                     ),
                 )
                 if include_prior
@@ -198,6 +223,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="100 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=current_period,
             ),
             SavedPublicEvidenceFactRead(
                 fact_key="income_statement_operating_income",
@@ -205,6 +231,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="40 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=current_period,
             ),
             SavedPublicEvidenceFactRead(
                 fact_key="income_statement_net_income",
@@ -212,6 +239,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="20 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=current_period,
             ),
             SavedPublicEvidenceFactRead(
                 fact_key="cash_flow_free_cash_flow",
@@ -219,6 +247,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="30 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=cash_flow_period,
             ),
             SavedPublicEvidenceFactRead(
                 fact_key="balance_sheet_current_assets",
@@ -226,6 +255,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="80 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=balance_period,
             ),
             SavedPublicEvidenceFactRead(
                 fact_key="balance_sheet_current_liabilities",
@@ -233,6 +263,7 @@ def _fmp_fundamentals_section(*, include_prior: bool = False) -> SavedPublicEvid
                 value_label="40 USD",
                 as_of_label=as_of,
                 source_label=source_label,
+                statement_period=balance_period,
             ),
         ),
         limitations=(FMP_FUNDAMENTALS_ATTRIBUTION, "Synthetic normalized snapshot only."),
@@ -582,7 +613,6 @@ def test_p36_c6_to_c15_are_public_frozen_only_with_labeled_comparison_windows(mo
         "macro_current_observation",
         "macro_prior_observation",
     }
-
     no_lane_period = execute_tool_request(
         ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
         evidence=_calculation_evidence(),
@@ -687,6 +717,80 @@ def test_p36_c6_to_c15_are_public_frozen_only_with_labeled_comparison_windows(mo
     assert not find_internal_display_tokens(check.summary_markdown)
     assert "p36-role-analysis-v1" not in frozen.model_dump_json()
     assert "pm-synthesis" not in frozen.model_dump_json()
+
+
+def test_p36_c12_uses_structured_statement_periods_not_display_labels() -> None:
+    evidence = _public_calculation_evidence(
+        include_eod=True,
+        include_statement_prior=True,
+        include_macro_prior=True,
+    )
+    assert evidence.public_evidence is not None
+    fundamentals = evidence.public_evidence.public_fundamentals_snapshot
+    opaque_display_facts = tuple(
+        fact.model_copy(update={"as_of_label": "legacy display label without a date"})
+        for fact in fundamentals.facts
+    )
+    changed_evidence = evidence.model_copy(
+        update={
+            "public_evidence": evidence.public_evidence.model_copy(
+                update={"public_fundamentals_snapshot": fundamentals.model_copy(update={"facts": opaque_display_facts})}
+            )
+        }
+    )
+
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
+        evidence=changed_evidence,
+        registry=default_tool_registry(),
+    )
+
+    assert result.summary_payload["outcome"] == "available"
+    assert result.summary_payload["as_of_labels"] == (
+        "Fiscal period end: 2026-03-31; period type: annual",
+        "Fiscal period end: 2025-03-31; period type: annual",
+    )
+
+
+def test_p36_c12_refuses_mixed_flow_period_types() -> None:
+    evidence = _public_calculation_evidence(
+        include_eod=True,
+        include_statement_prior=True,
+        include_macro_prior=True,
+    )
+    assert evidence.public_evidence is not None
+    fundamentals = evidence.public_evidence.public_fundamentals_snapshot
+    mixed_facts = tuple(
+        fact.model_copy(
+            update={
+                "statement_period": SavedStatementPeriodRead(
+                    statement_group="income_statement",
+                    measure_kind="flow",
+                    fiscal_period_end=date(2025, 3, 31),
+                    period_type="quarter",
+                )
+            }
+        )
+        if fact.fact_key == "income_statement_revenue" and fact.value_label == "160 USD"
+        else fact
+        for fact in fundamentals.facts
+    )
+    changed_evidence = evidence.model_copy(
+        update={
+            "public_evidence": evidence.public_evidence.model_copy(
+                update={"public_fundamentals_snapshot": fundamentals.model_copy(update={"facts": mixed_facts})}
+            )
+        }
+    )
+
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
+        evidence=changed_evidence,
+        registry=default_tool_registry(),
+    )
+
+    assert result.summary_payload["outcome"] == "unable_to_verify"
+    assert "period_comparison_not_available" in result.summary_payload["caveats"]
 
 
 def test_p36_eod_window_is_frozen_before_deterministic_composition_and_readback() -> None:

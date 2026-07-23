@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 import re
 from typing import Any, Literal
 from uuid import UUID
@@ -72,6 +72,9 @@ SavedEvidenceAvailability = Literal["available", "limited", "not_available", "no
 SavedPublicEvidenceRightsStatus = Literal["reviewed", "internal_demo_only", "not_reviewed"]
 SavedPublicEvidenceFreshnessCategory = Literal["fresh", "stale", "unknown", "not_available", "not_reviewed"]
 SavedPublicEvidenceMode = Literal["not_reviewed", "synthetic_demo", "provider_reference"]
+SavedStatementGroup = Literal["income_statement", "balance_sheet", "cash_flow"]
+SavedStatementMeasureKind = Literal["stock", "flow"]
+SavedStatementPeriodType = Literal["quarter", "annual", "ttm", "other"]
 PublicEvidenceReadiness = Literal["ready", "partial", "not_ready"]
 PublicEvidenceState = Literal["prepared", "frozen"]
 AgentTeamGenerationRefusalReadiness = Literal["partial", "not_ready"]
@@ -1137,6 +1140,30 @@ def _stub_concentration_risk_drift_section(
     )
 
 
+class SavedStatementPeriodRead(BaseModel):
+    """Normalized reporting-period semantics retained with one frozen statement fact."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    statement_group: SavedStatementGroup
+    measure_kind: SavedStatementMeasureKind
+    fiscal_period_end: date
+    period_type: SavedStatementPeriodType | None = None
+    filing_date: date | None = None
+    period_start: date | None = None
+
+    @model_validator(mode="after")
+    def statement_period_must_be_semantically_complete(self) -> "SavedStatementPeriodRead":
+        if self.statement_group == "balance_sheet":
+            if self.measure_kind != "stock" or self.period_type is not None:
+                raise ValueError("balance-sheet statement periods must be stock measures without a period type")
+        elif self.measure_kind != "flow" or self.period_type is None:
+            raise ValueError("income-statement and cash-flow periods must be flow measures with a period type")
+        if self.period_start is not None and self.period_start > self.fiscal_period_end:
+            raise ValueError("statement period start must not follow its fiscal period end")
+        return self
+
+
 class SavedPublicEvidenceFactRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -1145,9 +1172,22 @@ class SavedPublicEvidenceFactRead(BaseModel):
     value_label: str | None = None
     as_of_label: str | None = None
     source_label: str | None = None
+    # Optional so historical frozen reports retain their original semantics unchanged.
+    statement_period: SavedStatementPeriodRead | None = None
 
     @model_validator(mode="after")
     def public_fact_must_be_safe(self) -> "SavedPublicEvidenceFactRead":
+        if self.statement_period is not None:
+            expected_group = next(
+                (
+                    group
+                    for group in ("income_statement", "balance_sheet", "cash_flow")
+                    if self.fact_key.startswith(f"{group}_")
+                ),
+                None,
+            )
+            if expected_group != self.statement_period.statement_group:
+                raise ValueError("statement-period group must match the normalized statement fact key")
         validate_public_evidence_payload(self.model_dump(mode="python"))
         return self
 

@@ -579,6 +579,17 @@ def _calc_period_change(
             method_label="Frozen reported-statement period comparison",
         )
     current, prior = pair
+    current_period = current.statement_period
+    prior_period = prior.statement_period
+    if current_period is None or prior_period is None:
+        return _public_snapshot_unavailable_result(
+            request=request,
+            entry=entry,
+            evidence_ref="public_fundamentals_snapshot",
+            section=section,
+            unavailable_caveat="period_comparison_not_available",
+            method_label="Frozen reported-statement period comparison",
+        )
     current_value = _fact_decimal(current)
     prior_value = _fact_decimal(prior)
     if current_value is None or prior_value in {None, Decimal("0")}:
@@ -605,11 +616,11 @@ def _calc_period_change(
             _value("statement_absolute_change", _number_with_unit(change, unit), unit),
             _value("statement_percent_change", _percent(percent_change), "percent"),
             _value("statement_change_direction", _direction(change), "direction"),
-            _value("statement_current_period", current.as_of_label or "saved current period", "period"),
-            _value("statement_prior_period", prior.as_of_label or "saved prior period", "period"),
+            _value("statement_current_period", _statement_period_label(current_period), "period"),
+            _value("statement_prior_period", _statement_period_label(prior_period), "period"),
         ),
         caveats=section.caveat_codes,
-        as_of_labels=_fact_as_of_labels(current, prior),
+        as_of_labels=(_statement_period_label(current_period), _statement_period_label(prior_period)),
     )
 
 
@@ -778,16 +789,27 @@ def _statement_comparison_pair(
 ) -> tuple[SavedPublicEvidenceFactRead, SavedPublicEvidenceFactRead] | None:
     grouped: dict[str, list[SavedPublicEvidenceFactRead]] = {}
     for fact in facts:
+        period = fact.statement_period
+        if period is None or period.measure_kind != "flow" or period.period_type is None:
+            continue
         grouped.setdefault(fact.fact_key, []).append(fact)
     ordered_keys = ("income_statement_revenue", *sorted(key for key in grouped if key != "income_statement_revenue"))
     for key in ordered_keys:
-        candidates = sorted(grouped.get(key, ()), key=_fact_period_date, reverse=True)
+        candidates = sorted(
+            grouped.get(key, ()),
+            key=lambda fact: fact.statement_period.fiscal_period_end if fact.statement_period is not None else date.min,
+            reverse=True,
+        )
         if len(candidates) < 2:
             continue
         current = candidates[0]
-        comparable_key = _statement_period_family(current)
+        comparable_key = current.statement_period.period_type if current.statement_period is not None else None
         prior = next(
-            (candidate for candidate in candidates[1:] if _statement_period_family(candidate) == comparable_key),
+            (
+                candidate
+                for candidate in candidates[1:]
+                if candidate.statement_period is not None and candidate.statement_period.period_type == comparable_key
+            ),
             None,
         )
         if prior is not None:
@@ -809,13 +831,16 @@ def _macro_comparison_pairs(
     return tuple(pairs)
 
 
-def _statement_period_family(fact: SavedPublicEvidenceFactRead) -> str | None:
-    label = fact.as_of_label or ""
-    match = re.search(r"Fiscal period:\s*([^;]+)", label, re.IGNORECASE)
-    if match is None:
-        return None
-    tokens = match.group(1).strip().upper().split()
-    return tokens[0] if tokens else None
+def _statement_period_label(period: object) -> str:
+    """Render C12's frozen period metadata without consulting display labels."""
+
+    fiscal_period_end = getattr(period, "fiscal_period_end")
+    period_type = getattr(period, "period_type")
+    return (
+        f"Fiscal period end: {fiscal_period_end.isoformat()}; period type: {period_type}"
+        if period_type is not None
+        else f"Fiscal period end: {fiscal_period_end.isoformat()}"
+    )
 
 
 def _fact_period_date(fact: SavedPublicEvidenceFactRead) -> date:

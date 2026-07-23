@@ -3491,6 +3491,61 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     A screening unit test over the closed vocabularies is required with the
     implementation. Codex C authorized to begin the atom-contract
     implementation after the independent test-only no-short-circuit harness.
+  - `P36-T7-N3-D1` frozen fundamentals period semantics: Claude G contract
+    review 2026-07-22 **BLOCKED (G-N3D1-1)** then **PASS** after correction.
+    The blocker: the amendment pinned `filing_date` provenance but left the
+    mandatory primary field `fiscal_period_end` unconstrained, while the
+    existing normalization (`source_snapshots.py:584`) already resolves a
+    report date from `reportDate`-or-`acceptedDate` - so a naive implementation
+    would have promoted the acceptance date into `fiscal_period_end`,
+    schema-valid and gate-passing but off by weeks, the exact misleading-
+    provenance error Claude H's F-1 exists to prevent. Corrected amendment now
+    sources `fiscal_period_end` only from the explicit FMP statement-row `date`
+    field after strict normalization, prohibits report/reportDate/acceptedDate/
+    fillingDate/filing/retrieval from populating it, and withholds with
+    `fundamentals_period_end_not_established` when `date` is absent or
+    malformed rather than substituting a date in hand. Required test pins the
+    failure mode: a fact carrying only a generic report/acceptance date yields a
+    withheld section, never a populated `fiscal_period_end`. Other five
+    confirmations passed on first review (fact-local additive shape; historical
+    `statement_period=None` with no backfill; C12 structured-only ordering with
+    no `as_of_label` fallback, replacing the `_statement_period_family` display
+    parse at `calculations.py:812-822`; group-scoped withhold that keeps a
+    co-present balance sheet available without permitting unsupported flow
+    calcs; no private-data/raw-payload/source/gate/provider/PM/frontend/live
+    change, both caveat codes new). Metadata question closed from code: current
+    saved fundamentals facts carry a text fiscal-period token and a report/
+    acceptance date, but no structured fiscal-period-end date - which is why
+    N3-D1 exists. Codex C receives the N3-D1 implementation prompt with
+    G-N3D1-1 carried as an explicit prohibition and its required test; the
+    amendment commits with that slice.
+  - `P36-T7-N3-D1` implementation: Claude G review 2026-07-22 **PASS** with one
+    required follow-up before N3-D2 renders C12 output. Verified against the
+    diff: `fiscal_period_end` sourced only from FMP `date` via
+    `_parse_strict_iso_date` (`source_snapshots.py:877`), `filing_date` only
+    from `fillingDate`; absent/malformed `date` withholds the group with
+    `fundamentals_period_end_not_established`, absent period type with
+    `fundamentals_period_length_not_established`, and a co-present balance sheet
+    stays available; the schema validator enforces Claude H F-1 (balance sheet
+    = stock/no period type, flow = period type required) and rejects a
+    statement_period whose group disagrees with the fact-key prefix
+    (`reports.py:1149-1190`); C12 reads structured metadata only, filters to
+    flow facts with a period type, orders by `fiscal_period_end`, compares
+    equal period types, and the `as_of_label`-parsing `_statement_period_family`
+    is removed. Full offline suite 1878 passed / 171 skipped / 6 deselected.
+    Required follow-up **G-N3D1-IMPL-1** (a gap in the contract Claude G
+    approved, not an implementation deviation): `_statement_period_type` maps
+    six-month, nine-month, and half-year tokens all to `other`, and C12 treats
+    equal `period_type` as comparable, so two different-length `other` flows
+    would compare as like-for-like - the misleading-period-length error the
+    slice exists to prevent, resurfacing inside the calc. `period_start` cannot
+    gate it because it is provider-optional. Before N3-D2 renders C12 output,
+    C12 must exclude `other` from comparability (or require an explicit equal
+    period length). Low probability for headline statements, high impact
+    (a silently wrong change figure in a report). Minor: a flow group missing
+    BOTH date and period type is labeled `period_length_not_established` though
+    the period end is also unestablished; withhold behavior is correct, only the
+    diagnostic code precedence differs from the contract's plain reading.
   - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
     review 2026-07-22 returned **PASS**, with one required pre-freeze item.
     Independently verified: protected paths (`v3_value_gates.py`,

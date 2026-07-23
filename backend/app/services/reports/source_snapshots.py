@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 import json
+import re
 import threading
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from urllib.error import HTTPError
@@ -18,7 +19,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from app.config import Settings
-from app.schemas.reports import SavedPublicEvidenceFactRead, SavedPublicEvidenceSectionRead
+from app.schemas.reports import SavedPublicEvidenceFactRead, SavedPublicEvidenceSectionRead, SavedStatementPeriodRead
 from app.services.market_data.eod_history import (
     FMP_EOD_CAVEAT_CODE,
     FMP_EOD_SOURCE_KEY,
@@ -575,10 +576,13 @@ def _normalize_fmp_statement_section(
 ) -> SavedPublicEvidenceSectionRead:
     facts: list[SavedPublicEvidenceFactRead] = []
     report_dates: list[datetime] = []
+    caveat_codes: list[str] = []
     for group in _FMP_STATEMENT_GROUPS:
         group_records = records.get(group.key)
         if not group_records:
             raise ValueError("required statement group was unavailable")
+        group_rows: list[tuple[Mapping[str, Any], str, date, str, SavedStatementPeriodRead]] = []
+        group_caveat: str | None = None
         group_fact_count = 0
         for record in group_records:
             fiscal_period = _clean_text(record.get("fiscal_period") or record.get("fiscalPeriod") or record.get("period"))
@@ -586,6 +590,18 @@ def _normalize_fmp_statement_section(
             currency = _clean_currency(record.get("currency") or record.get("reportedCurrency"))
             if fiscal_period is None or report_date is None or currency is None:
                 raise ValueError("statement group lacked fiscal period, report date, or currency")
+            if group.key != "balance_sheet" and _statement_period_type(fiscal_period) is None:
+                group_caveat = "fundamentals_period_length_not_established"
+                break
+            statement_period = _statement_period_for_record(group_key=group.key, record=record, fiscal_period=fiscal_period)
+            if statement_period is None:
+                group_caveat = "fundamentals_period_end_not_established"
+                break
+            group_rows.append((record, fiscal_period, report_date, currency, statement_period))
+        if group_caveat is not None:
+            caveat_codes.append(group_caveat)
+            continue
+        for record, fiscal_period, report_date, currency, statement_period in group_rows:
             as_of_label = f"Fiscal period: {fiscal_period}; report date: {report_date.isoformat()}; currency: {currency}"
             for fact_key, fact_label, input_keys in group.facts:
                 value_label = _decimal_label(_first_value(record, input_keys), currency=currency)
@@ -598,16 +614,22 @@ def _normalize_fmp_statement_section(
                         value_label=value_label,
                         as_of_label=as_of_label,
                         source_label=FMP_FUNDAMENTALS_SOURCE_LABEL,
+                        statement_period=statement_period,
                     )
                 )
                 group_fact_count += 1
             report_dates.append(datetime.combine(report_date, datetime.min.time(), tzinfo=UTC))
         if group_fact_count == 0:
             raise ValueError("statement group contained no approved headline facts")
+    if not facts:
+        return _unavailable_fmp_section(
+            "FMP reported-statement source did not establish the required reporting period metadata.",
+            tuple(dict.fromkeys(caveat_codes)) or ("provider_unavailable",),
+        )
     return SavedPublicEvidenceSectionRead(
         section_key="public_fundamentals_snapshot",
         section_label="Public fundamentals snapshot",
-        availability="available",
+        availability="limited" if caveat_codes else "available",
         freshness_category="fresh",
         freshness_label="Reported statement facts were collected for this saved report",
         source_label=FMP_FUNDAMENTALS_SOURCE_LABEL,
@@ -615,10 +637,14 @@ def _normalize_fmp_statement_section(
         rights_status="reviewed",
         as_of=max(report_dates),
         collected_at=collected_at,
-        summary_label="Normalized reported statement facts are available with labeled fiscal periods and report dates.",
+        summary_label=(
+            "Normalized reported statement facts are available with labeled fiscal periods and report dates."
+            if not caveat_codes
+            else "Normalized reported statement facts are available only for statement groups with established period metadata."
+        ),
         facts=tuple(facts),
         limitations=(FMP_FUNDAMENTALS_ATTRIBUTION, FMP_FUNDAMENTALS_CAVEAT),
-        caveat_codes=("fmp_reported_statement_facts_only",),
+        caveat_codes=tuple(dict.fromkeys(("fmp_reported_statement_facts_only", *caveat_codes))),
     )
 
 
@@ -668,7 +694,7 @@ def _normalize_fred_macro_series_section(
     )
 
 
-def _unavailable_fmp_section(summary_label: str, caveat_code: str) -> SavedPublicEvidenceSectionRead:
+def _unavailable_fmp_section(summary_label: str, caveat_code: str | tuple[str, ...]) -> SavedPublicEvidenceSectionRead:
     return SavedPublicEvidenceSectionRead(
         section_key="public_fundamentals_snapshot",
         section_label="Public fundamentals snapshot",
@@ -680,7 +706,7 @@ def _unavailable_fmp_section(summary_label: str, caveat_code: str) -> SavedPubli
         rights_status="reviewed",
         summary_label=summary_label,
         limitations=(FMP_FUNDAMENTALS_CAVEAT,),
-        caveat_codes=(caveat_code,),
+        caveat_codes=(caveat_code,) if isinstance(caveat_code, str) else caveat_code,
     )
 
 
@@ -846,6 +872,59 @@ def _parse_iso_date(value: object) -> date | None:
         return date.fromisoformat(value.strip()[:10])
     except ValueError:
         return None
+
+
+def _parse_strict_iso_date(value: object) -> date | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if len(text) != 10:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _statement_period_for_record(
+    *,
+    group_key: str,
+    record: Mapping[str, Any],
+    fiscal_period: str,
+) -> SavedStatementPeriodRead | None:
+    fiscal_period_end = _parse_strict_iso_date(record.get("date"))
+    if fiscal_period_end is None:
+        return None
+    if group_key == "balance_sheet":
+        return SavedStatementPeriodRead(
+            statement_group="balance_sheet",
+            measure_kind="stock",
+            fiscal_period_end=fiscal_period_end,
+            filing_date=_parse_strict_iso_date(record.get("fillingDate")),
+            period_start=_parse_strict_iso_date(record.get("periodStart") or record.get("period_start")),
+        )
+    period_type = _statement_period_type(fiscal_period)
+    return SavedStatementPeriodRead(
+        statement_group=group_key,  # type: ignore[arg-type]
+        measure_kind="flow",
+        fiscal_period_end=fiscal_period_end,
+        period_type=period_type,
+        filing_date=_parse_strict_iso_date(record.get("fillingDate")),
+        period_start=_parse_strict_iso_date(record.get("periodStart") or record.get("period_start")),
+    )
+
+
+def _statement_period_type(fiscal_period: str) -> str | None:
+    normalized = fiscal_period.upper()
+    if "TTM" in normalized:
+        return "ttm"
+    if re.search(r"\bQ[1-4]\b|\bQUARTER\b", normalized):
+        return "quarter"
+    if re.search(r"\bFY\b|\bANNUAL\b|\bYEAR\b", normalized):
+        return "annual"
+    if re.search(r"\bH[12]\b|\bHALF\b|\bSIX[- ]MONTH\b|\bNINE[- ]MONTH\b|\bOTHER\b", normalized):
+        return "other"
+    return None
 
 
 def _decimal_label(value: object, *, currency: str | None, unit: str | None = None) -> str | None:

@@ -431,3 +431,71 @@ reference selection, raw model-response persistence, or a new persistence
 surface. The K1R two-part display rule, cross-role separation, privacy
 containment, and frozen-readback zero-rerun requirements remain binding except
 for the narrow N4 Analysis composition rule above.
+
+## Amendment — N3-D1 Frozen Fundamentals Period Semantics
+
+This amendment replaces the display-label parsing used by the current
+reported-statement comparison path. `as_of_label`, section `as_of`, and
+section `collected_at` are display/freshness fields and are never a source for
+fiscal-period, filing-date, or flow-length inference.
+
+For newly frozen FMP reported-statement facts, an additive optional structured
+statement-period object is attached directly to each normalized fact. The
+direct attachment avoids a later fact-to-period join. Historical facts retain
+`statement_period=None`; they are not backfilled or reinterpreted.
+
+The structured object contains only:
+
+```text
+statement_group: income_statement | balance_sheet | cash_flow
+measure_kind: stock | flow
+fiscal_period_end: date
+period_type: quarter | annual | ttm | other | null
+filing_date: date | null
+period_start: date | null
+```
+
+`measure_kind` is mandatory and is not inferred from a missing period field.
+Balance-sheet facts are `stock`: they use `fiscal_period_end` and have
+`period_type=None`. Income-statement and cash-flow facts are `flow`: they
+require a resolvable `period_type` and render by period type plus period end,
+never as an instant "as of" value. `period_start` is captured only when the
+provider explicitly supplies one; no day count is inferred from a fiscal token
+or rendered to users.
+
+`fiscal_period_end` is populated only from the explicit FMP statement-row
+period-end field `date`, after strict date normalization. The generic
+`report_date` / `reportDate`, `acceptedDate`, `fillingDate`, filing date, and
+retrieval timestamp must never populate it. If that explicit period-end field
+is absent or malformed, the period is not established: it is withheld with
+`fundamentals_period_end_not_established`, never substituted from the generic
+or acceptance date already in hand.
+
+`filing_date` is populated only from an explicitly filing-date-semantic source
+field (FMP `fillingDate` when available). A generic report date, fiscal-period
+end, acceptance datetime, or retrieval timestamp must not populate it. N3-D1
+does not render a captured filing date; absent filing/retrieval data remains
+honestly not disclosed.
+
+If the newest reporting period cannot be established, the affected statement
+section is withheld with `fundamentals_period_end_not_established`. If a flow
+group has a period end but lacks a resolvable period type, that group is
+withheld with `fundamentals_period_length_not_established`; valid stock facts
+from a co-present balance sheet remain available. Group unavailability is
+represented by the existing section-level availability/caveat boundary; it is
+not duplicated on every fact. No retrieval time may rescue either condition.
+
+`calc_period_change` (C12) must read this structured metadata only. It orders
+by `fiscal_period_end`, compares only compatible flow period types, and returns
+the existing honest unavailable result when required metadata is absent or
+incompatible. It must not parse `as_of_label` or fall back to section dates.
+
+Required tests cover: stock versus flow rendering, text-only fiscal labels,
+missing period end with a present retrieval timestamp, missing period type for
+a flow group while a balance sheet remains usable, `acceptedDate` versus
+`fillingDate`, mixed-period snapshots, historical compatibility, and frozen
+readback with zero source/provider calls. They must also prove that a fact with
+only a generic report/acceptance date is withheld with
+`fundamentals_period_end_not_established`, rather than receiving a populated
+`fiscal_period_end`. This amendment authorizes no new source, provider, gate,
+threshold, PM, frontend, or live-run behavior.

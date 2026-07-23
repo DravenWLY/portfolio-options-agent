@@ -7,7 +7,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import build_settings
-from app.schemas.reports import SavedPublicEvidenceFactRead, SavedPublicEvidencePackageRead, SavedPublicEvidenceSectionRead
+from app.schemas.reports import (
+    SavedPublicEvidenceFactRead,
+    SavedPublicEvidencePackageRead,
+    SavedPublicEvidenceSectionRead,
+    SavedStatementPeriodRead,
+)
 from app.services.agent_team.llm_clients.contracts import find_secret_like_values
 from app.services.privacy import FORBIDDEN_TRADE_REVIEW_WORKSPACE_KEYS, find_forbidden_keys
 from app.services.reports.source_snapshots import (
@@ -59,6 +64,7 @@ class _ReplayFmpFundamentalsClient:
         return [
             {
                 "fiscal_period": "Q1 2026",
+                "date": "2026-03-31",
                 "report_date": "2026-05-01",
                 "currency": "USD",
                 "revenue": "1200",
@@ -69,6 +75,7 @@ class _ReplayFmpFundamentalsClient:
             },
             {
                 "fiscal_period": "Q1 2025",
+                "date": "2025-03-31",
                 "report_date": "2025-05-01",
                 "currency": "USD",
                 "revenue": "1000",
@@ -85,6 +92,7 @@ class _ReplayFmpFundamentalsClient:
         return [
             {
                 "fiscal_period": "Q1 2026",
+                "date": "2026-03-31",
                 "report_date": "2026-05-01",
                 "currency": "USD",
                 "totalAssets": "5000",
@@ -95,6 +103,7 @@ class _ReplayFmpFundamentalsClient:
             },
             {
                 "fiscal_period": "Q1 2025",
+                "date": "2025-03-31",
                 "report_date": "2025-05-01",
                 "currency": "USD",
                 "totalAssets": "4600",
@@ -111,6 +120,7 @@ class _ReplayFmpFundamentalsClient:
         return [
             {
                 "fiscal_period": "Q1 2026",
+                "date": "2026-03-31",
                 "report_date": None if self.malformed else "2026-05-01",
                 "currency": "USD",
                 "operatingCashFlow": "310",
@@ -119,6 +129,7 @@ class _ReplayFmpFundamentalsClient:
             },
             {
                 "fiscal_period": "Q1 2025",
+                "date": "2025-03-31",
                 "report_date": None if self.malformed else "2025-05-01",
                 "currency": "USD",
                 "operatingCashFlow": "280",
@@ -292,7 +303,157 @@ def test_fmp_fundamentals_normalizes_only_approved_labeled_fact_groups_and_cache
         "Fiscal period: Q1 2025; report date: 2025-05-01; currency: USD",
     }
     assert len(section.facts) == 26
+    income_period = next(fact.statement_period for fact in section.facts if fact.fact_key == "income_statement_revenue")
+    balance_period = next(fact.statement_period for fact in section.facts if fact.fact_key == "balance_sheet_total_assets")
+    cash_flow_period = next(fact.statement_period for fact in section.facts if fact.fact_key == "cash_flow_free_cash_flow")
+    assert income_period is not None
+    assert income_period.measure_kind == "flow"
+    assert income_period.fiscal_period_end == date(2026, 3, 31)
+    assert income_period.period_type == "quarter"
+    assert balance_period is not None
+    assert balance_period.measure_kind == "stock"
+    assert balance_period.period_type is None
+    assert cash_flow_period is not None
+    assert cash_flow_period.measure_kind == "flow"
     _assert_snapshot_is_safe(section.model_dump(mode="python"))
+
+
+def test_fmp_fundamentals_withholds_group_when_fiscal_period_end_is_not_explicit(monkeypatch) -> None:
+    client = _ReplayFmpFundamentalsClient()
+    original = client.fetch_income_statement
+
+    def _income_without_explicit_period_end(*, symbol: str):
+        rows = original(symbol=symbol)
+        for row in rows:
+            row.pop("date")
+            row["acceptedDate"] = row["report_date"]
+        return rows
+
+    monkeypatch.setattr(client, "fetch_income_statement", _income_without_explicit_period_end)
+    section = FmpFundamentalsSnapshotProvider(
+        policy=FmpFundamentalsSourcePolicy(enabled=True),
+        context=fmp_fundamentals_execution_context_for_client(client, collected_at=NOW),
+    ).section("XYZ")
+
+    assert section.availability == "limited"
+    assert "fundamentals_period_end_not_established" in section.caveat_codes
+    assert not any(fact.fact_key.startswith("income_statement_") for fact in section.facts)
+    assert any(fact.fact_key.startswith("balance_sheet_") for fact in section.facts)
+
+
+def test_fmp_fundamentals_does_not_use_acceptance_date_as_fiscal_end_or_filing_date(monkeypatch) -> None:
+    client = _ReplayFmpFundamentalsClient()
+    original = client.fetch_cash_flow
+
+    def _cash_flow_with_only_generic_dates(*, symbol: str):
+        rows = original(symbol=symbol)
+        for row in rows:
+            row.pop("date")
+            row["report_date"] = None
+            row["acceptedDate"] = "2026-05-01"
+        return rows
+
+    monkeypatch.setattr(client, "fetch_cash_flow", _cash_flow_with_only_generic_dates)
+    section = FmpFundamentalsSnapshotProvider(
+        policy=FmpFundamentalsSourcePolicy(enabled=True),
+        context=fmp_fundamentals_execution_context_for_client(client, collected_at=NOW),
+    ).section("XYZ")
+
+    assert section.availability == "limited"
+    assert "fundamentals_period_end_not_established" in section.caveat_codes
+    assert not any(fact.fact_key.startswith("cash_flow_") for fact in section.facts)
+
+
+def test_fmp_fundamentals_keeps_filing_date_distinct_from_accepted_date(monkeypatch) -> None:
+    client = _ReplayFmpFundamentalsClient()
+    original = client.fetch_income_statement
+
+    def _income_with_acceptance_date_only(*, symbol: str):
+        rows = original(symbol=symbol)
+        for row in rows:
+            row["acceptedDate"] = "2026-05-02"
+        return rows
+
+    monkeypatch.setattr(client, "fetch_income_statement", _income_with_acceptance_date_only)
+    accepted_only = FmpFundamentalsSnapshotProvider(
+        policy=FmpFundamentalsSourcePolicy(enabled=True),
+        context=fmp_fundamentals_execution_context_for_client(client, collected_at=NOW),
+    ).section("XYZ")
+    assert {
+        fact.statement_period.filing_date
+        for fact in accepted_only.facts
+        if fact.fact_key == "income_statement_revenue" and fact.statement_period is not None
+    } == {None}
+
+    filing_client = _ReplayFmpFundamentalsClient()
+    filing_original = filing_client.fetch_income_statement
+
+    def _income_with_filing_date(*, symbol: str):
+        rows = filing_original(symbol=symbol)
+        for row in rows:
+            row["acceptedDate"] = "2026-05-02"
+            row["fillingDate"] = "2026-05-01"
+        return rows
+
+    monkeypatch.setattr(filing_client, "fetch_income_statement", _income_with_filing_date)
+    section = FmpFundamentalsSnapshotProvider(
+        policy=FmpFundamentalsSourcePolicy(enabled=True),
+        context=fmp_fundamentals_execution_context_for_client(filing_client, collected_at=NOW),
+    ).section("XYZ")
+
+    filing_dates = {
+        fact.statement_period.filing_date
+        for fact in section.facts
+        if fact.fact_key == "income_statement_revenue" and fact.statement_period is not None
+    }
+    assert filing_dates == {date(2026, 5, 1)}
+
+
+def test_fmp_fundamentals_withholds_untyped_flow_but_keeps_balance_sheet(monkeypatch) -> None:
+    client = _ReplayFmpFundamentalsClient()
+    original = client.fetch_cash_flow
+
+    def _cash_flow_without_resolvable_type(*, symbol: str):
+        rows = original(symbol=symbol)
+        for row in rows:
+            row["fiscal_period"] = "Interim"
+        return rows
+
+    monkeypatch.setattr(client, "fetch_cash_flow", _cash_flow_without_resolvable_type)
+    section = FmpFundamentalsSnapshotProvider(
+        policy=FmpFundamentalsSourcePolicy(enabled=True),
+        context=fmp_fundamentals_execution_context_for_client(client, collected_at=NOW),
+    ).section("XYZ")
+
+    assert section.availability == "limited"
+    assert "fundamentals_period_length_not_established" in section.caveat_codes
+    assert not any(fact.fact_key.startswith("cash_flow_") for fact in section.facts)
+    assert any(fact.fact_key.startswith("balance_sheet_") for fact in section.facts)
+
+
+def test_statement_period_schema_preserves_historical_facts_and_rejects_invalid_stock_semantics() -> None:
+    historical = SavedPublicEvidenceFactRead(fact_key="income_statement_revenue", fact_label="Revenue")
+    assert historical.statement_period is None
+
+    with pytest.raises(ValidationError, match="balance-sheet"):
+        SavedStatementPeriodRead(
+            statement_group="balance_sheet",
+            measure_kind="flow",
+            fiscal_period_end=date(2026, 3, 31),
+            period_type="quarter",
+        )
+
+    with pytest.raises(ValidationError, match="must match"):
+        SavedPublicEvidenceFactRead(
+            fact_key="balance_sheet_total_assets",
+            fact_label="Balance sheet: Total assets",
+            statement_period=SavedStatementPeriodRead(
+                statement_group="income_statement",
+                measure_kind="flow",
+                fiscal_period_end=date(2026, 3, 31),
+                period_type="quarter",
+            ),
+        )
 
 
 def test_fmp_fundamentals_disabled_and_malformed_paths_fail_closed_without_source_fallback() -> None:
@@ -609,7 +770,7 @@ def test_edgar_policy_requires_descriptive_user_agent_and_enforces_injected_dail
     assert transport.calls == 1
 
 
-def test_public_package_round_trip_keeps_normalized_snapshots_without_client_access() -> None:
+def test_public_package_round_trip_keeps_normalized_snapshots_without_client_access(monkeypatch) -> None:
     fmp_client = _ReplayFmpFundamentalsClient()
     fmp_context = fmp_fundamentals_execution_context_for_client(
         fmp_client,
@@ -635,9 +796,24 @@ def test_public_package_round_trip_keeps_normalized_snapshots_without_client_acc
         }
     )
 
-    restored = SavedPublicEvidencePackageRead.model_validate(frozen.model_dump(mode="json"))
+    def _must_not_fetch(*args, **kwargs):
+        raise AssertionError("frozen public evidence readback must not call a source client")
+
+    monkeypatch.setattr(fmp_client, "fetch_income_statement", _must_not_fetch)
+    monkeypatch.setattr(fmp_client, "fetch_balance_sheet", _must_not_fetch)
+    monkeypatch.setattr(fmp_client, "fetch_cash_flow", _must_not_fetch)
+    monkeypatch.setattr(fred_client, "fetch_series_observation", _must_not_fetch)
+
+    payload = frozen.model_dump(mode="json")
+    restored = SavedPublicEvidencePackageRead.model_validate(payload)
+    legacy_payload = frozen.model_dump(mode="json")
+    for fact in legacy_payload["public_fundamentals_snapshot"]["facts"]:
+        fact.pop("statement_period")
+    historical = SavedPublicEvidencePackageRead.model_validate(legacy_payload)
 
     assert restored.public_fundamentals_snapshot == fundamentals
+    assert all(fact.statement_period is not None for fact in restored.public_fundamentals_snapshot.facts)
+    assert all(fact.statement_period is None for fact in historical.public_fundamentals_snapshot.facts)
     assert restored.fred_macro_series_snapshot == fred
     assert len(fmp_client.calls) == 3
     assert len(fred_client.calls) == 6

@@ -1,8 +1,8 @@
 # P36-R3 Research Brief: Conjunctive Output Validation and Partial Acceptance
 
-**Date:** 2026-07-22  
-**Owner:** Codex G  
-**Scope:** Research and design recommendations only; no implementation, provider calls, or real data  
+**Date:** 2026-07-22
+**Owner:** Codex G
+**Scope:** Research and design recommendations only; no implementation, provider calls, or real data
 **Builds on:** `RESEARCH_OUTPUT_SAFETY_GATING_2026-07-10.md`
 
 ## Executive summary

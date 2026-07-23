@@ -264,6 +264,9 @@ class RoleFindingSet:
     live_report_markdown: str | None = None
     analysis_status: str | None = None
     analyst_note_failure_code: str | None = None
+    # Backend-owned deterministic detail rendered through the existing frozen
+    # role-summary field; it is never an auditor-scanned model claim.
+    deterministic_summary_markdown: str | None = None
     # N4 retains codes only: no model-authored atom text reaches the freeze.
     analyst_atom_outcomes: tuple[tuple[str, str, str], ...] = ()
 

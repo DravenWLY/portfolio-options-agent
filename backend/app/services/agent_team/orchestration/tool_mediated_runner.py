@@ -112,6 +112,9 @@ from app.services.agent_team.auditing.analyst_note import (
 from app.services.agent_team.orchestration.p36_risk_prompt import P36_RISK_SYSTEM_PROMPT
 from app.services.agent_team.orchestration.p36_public_prompts import P36_PUBLIC_SYSTEM_PROMPTS
 from app.services.agent_team.orchestration.p36_pm_prompt import P36_PM_SYSTEM_PROMPT
+from app.services.agent_team.orchestration.fundamentals_period_composition import (
+    compose_fundamentals_period_floor,
+)
 
 _K3_RECOVERY_INSTRUCTIONS: dict[str, str] = {
     "note_unparseable": "Return only one strict JSON object with the three required keys and no other text.",
@@ -502,6 +505,15 @@ def run_tool_mediated_agent_team(
             eval_flags=tuple(dict.fromkeys((*auditor.eval_flags, *repass_auditor.eval_flags))),
         )
         open_questions = _open_questions_from_contradictions(auditor.contradictions)
+
+    # This deterministic floor is deliberately attached after the auditor: it
+    # is frozen backend rendering, not an LLM claim subject to that claim scan.
+    audited_findings = tuple(
+        _with_fundamentals_period_floor(finding, evidence=evidence, role_results=by_role.get(finding.role_name, ()))
+        if finding.role_name == "fundamentals_analyst"
+        else finding
+        for finding in audited_findings
+    )
 
     pm_synthesis: PmSynthesis | None = None
     pm_fallback_reason: str | None = None
@@ -2463,6 +2475,39 @@ def _public_role_findings(
     )
 
 
+def _with_fundamentals_period_floor(
+    finding_set: RoleFindingSet,
+    *,
+    evidence: SavedEvidencePackageRead,
+    role_results: tuple[ToolResult, ...],
+) -> RoleFindingSet:
+    """Refresh only the frozen deterministic fundamentals floor after C12 returns."""
+
+    fundamentals = evidence.public_evidence.public_fundamentals_snapshot if evidence.public_evidence is not None else None
+    if fundamentals is None or fundamentals.availability not in {"available", "limited"}:
+        return finding_set
+    frozen_c12 = next(
+        (
+            result
+            for result in role_results
+            if result.role_name == "fundamentals_analyst" and result.tool_name == "calc_period_change"
+        ),
+        None,
+    )
+    return RoleFindingSet(
+        role_name=finding_set.role_name,
+        role_status=finding_set.role_status,
+        findings=finding_set.findings,
+        warning_codes=finding_set.warning_codes,
+        unavailable_reason=finding_set.unavailable_reason,
+        live_report_markdown=finding_set.live_report_markdown,
+        analysis_status=finding_set.analysis_status,
+        analyst_note_failure_code=finding_set.analyst_note_failure_code,
+        deterministic_summary_markdown=compose_fundamentals_period_floor(fundamentals, frozen_period_change=frozen_c12),
+        analyst_atom_outcomes=finding_set.analyst_atom_outcomes,
+    )
+
+
 def _sec_event_finding_stays_deterministic(finding_set: RoleFindingSet) -> bool:
     if finding_set.role_name != "news_analyst":
         return False
@@ -2849,8 +2894,8 @@ def _role_summary_from_findings(finding_set: RoleFindingSet) -> SavedAgentTeamRo
     refs = _ordered_refs(_union_refs(finding_set.findings))
     if finding_set.role_status == "skipped" and finding_set.role_name in PUBLIC_ANALYST_ROLES:
         refs = ("trade_intent_summary",)
-    summary = None
-    if finding_set.findings:
+    summary = finding_set.deterministic_summary_markdown
+    if summary is None and finding_set.findings:
         summary = replace_internal_display_tokens(" ".join(finding.claim_text for finding in finding_set.findings))
     provider_status = "ok" if finding_set.role_status == "completed" else "skipped"
     return SavedAgentTeamRoleSummaryRead(

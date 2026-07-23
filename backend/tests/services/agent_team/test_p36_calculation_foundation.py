@@ -53,6 +53,9 @@ from app.services.agent_team.orchestration.deterministic_standalone import (
     build_deterministic_standalone_summary_check,
     freeze_deterministic_standalone_summary_check,
 )
+from app.services.agent_team.orchestration.fundamentals_period_composition import (
+    compose_fundamentals_period_floor,
+)
 from app.services.agent_team.llm_clients.contracts import AGENT_TEAM_ROLES, LLMProviderResponse
 from app.services.agent_team.llm_clients.contracts import registered_static_system_prompts
 from app.services.agent_team.orchestration import tool_mediated_runner as runner
@@ -832,6 +835,186 @@ def test_p36_c12_refuses_other_flow_periods_even_when_their_type_matches() -> No
 
     assert result.summary_payload["outcome"] == "unable_to_verify"
     assert "period_comparison_not_available" in result.summary_payload["caveats"]
+
+
+def test_p36_n3d2_renders_frozen_statement_periods_and_c12_change() -> None:
+    evidence = _public_calculation_evidence(include_statement_prior=True)
+    assert evidence.public_evidence is not None
+    section = evidence.public_evidence.public_fundamentals_snapshot
+    c12 = execute_tool_request(
+        ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
+        evidence=evidence,
+        registry=default_tool_registry(),
+    )
+
+    markdown = compose_fundamentals_period_floor(section, frozen_period_change=c12)
+
+    assert markdown.startswith("#### Company context\n\n##### Reporting period ended March 31, 2026")
+    assert "Income statement — for the fiscal year ended March 31, 2026" in markdown
+    assert "Cash flow statement — for the fiscal year ended March 31, 2026" in markdown
+    assert "Balance sheet — as of March 31, 2026" in markdown
+    assert "| Statement item | Value |" in markdown
+    assert "| Income statement: Revenue | 200 USD |" in markdown
+    assert "Income statement: Revenue change vs the fiscal year ended March 31, 2025: 25.0 percent" in markdown
+    assert markdown.count("##### Reporting period ended") == 2
+    assert "Company statement facts: newest period covered is the fiscal year ended March 31, 2026" in markdown
+    assert "Retrieved from FMP normalized reported statement facts on June 1, 2026 (UTC)." in markdown
+    assert "10-Q" not in markdown and "10-K" not in markdown
+    assert "Some flow statement figures were not reviewed" not in markdown
+
+
+def test_p36_n3d2_mixed_periods_and_unavailable_flow_length_are_honest_once() -> None:
+    evidence = _public_calculation_evidence()
+    assert evidence.public_evidence is not None
+    section = evidence.public_evidence.public_fundamentals_snapshot
+    facts = tuple(
+        fact.model_copy(
+            update={
+                "statement_period": SavedStatementPeriodRead(
+                    statement_group="income_statement",
+                    measure_kind="flow",
+                    fiscal_period_end=date(2026, 3, 31),
+                    period_type="quarter",
+                )
+            }
+        )
+        if fact.fact_key == "income_statement_gross_profit"
+        else fact.model_copy(
+            update={
+                "statement_period": SavedStatementPeriodRead(
+                    statement_group="cash_flow",
+                    measure_kind="flow",
+                    fiscal_period_end=date(2026, 3, 31),
+                    period_type="other",
+                )
+            }
+        )
+        if fact.fact_key == "cash_flow_free_cash_flow"
+        else fact
+        for fact in section.facts
+    )
+    mixed = section.model_copy(
+        update={
+            "facts": facts,
+            "caveat_codes": (*section.caveat_codes, "fundamentals_period_length_not_established"),
+        }
+    )
+
+    markdown = compose_fundamentals_period_floor(mixed)
+
+    assert markdown.count("##### Reporting period ended March 31, 2026") == 1
+    assert "Income statement — for the fiscal year ended March 31, 2026" in markdown
+    assert "Income statement — for the three months ended March 31, 2026" in markdown
+    assert "Cash flow statement" not in markdown
+    assert markdown.count("Some flow statement figures were not reviewed: the reporting period length could not be established.") == 1
+    assert "newest period covered is the reporting period ended March 31, 2026" in markdown
+
+    caveat_only = section.model_copy(
+        update={"caveat_codes": (*section.caveat_codes, "fundamentals_period_length_not_established")}
+    )
+    caveat_only_markdown = compose_fundamentals_period_floor(caveat_only)
+    assert caveat_only_markdown.count(
+        "Some flow statement figures were not reviewed: the reporting period length could not be established."
+    ) == 1
+    assert "Cash flow statement — for the fiscal year ended March 31, 2026" in caveat_only_markdown
+
+
+def test_p36_n3d2_renders_the_frozen_c12_refusal_without_a_change_row() -> None:
+    evidence = _public_calculation_evidence()
+    assert evidence.public_evidence is not None
+    c12 = execute_tool_request(
+        ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
+        evidence=evidence,
+        registry=default_tool_registry(),
+    )
+
+    markdown = compose_fundamentals_period_floor(
+        evidence.public_evidence.public_fundamentals_snapshot,
+        frozen_period_change=c12,
+    )
+
+    assert "change vs" not in markdown
+    assert "Period-over-period change was not computed: no comparable prior period of the same length was established." in markdown
+
+
+def test_p36_n3d2_withholds_unstructured_periods_and_preserves_filing_retrieval_gaps() -> None:
+    evidence = _public_calculation_evidence()
+    assert evidence.public_evidence is not None
+    section = evidence.public_evidence.public_fundamentals_snapshot
+    withheld = section.model_copy(
+        update={
+            "caveat_codes": (*section.caveat_codes, "fundamentals_period_end_not_established"),
+        }
+    )
+    assert compose_fundamentals_period_floor(withheld) == (
+        "Company statement facts were not reviewed: the reporting period for the saved figures "
+        "could not be established from the saved evidence."
+    )
+
+    filing_gap = section.model_copy(
+        update={
+            "facts": tuple(
+                fact.model_copy(
+                    update={
+                        "statement_period": fact.statement_period.model_copy(update={"filing_date": None})
+                        if fact.statement_period is not None
+                        else None,
+                    }
+                )
+                for fact in section.facts
+            ),
+            "collected_at": None,
+        }
+    )
+    markdown = compose_fundamentals_period_floor(filing_gap)
+    assert "Filing dates were not disclosed for one or more periods." in markdown
+    assert "Retrieval time was not disclosed in the saved evidence." in markdown
+    assert "report date" not in markdown.lower()
+
+
+def test_p36_n3d2_uses_frozen_c12_and_readback_never_recomputes(monkeypatch) -> None:
+    evidence = _public_calculation_evidence(include_statement_prior=True)
+    assert evidence.public_evidence is not None
+    c12 = execute_tool_request(
+        ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
+        evidence=evidence,
+        registry=default_tool_registry(),
+    )
+    frozen_markdown = compose_fundamentals_period_floor(
+        evidence.public_evidence.public_fundamentals_snapshot,
+        frozen_period_change=c12,
+    )
+    saved_role = SavedAgentTeamRoleSummaryRead(
+        role_name="fundamentals_analyst",
+        display_name="Fundamentals Analyst",
+        role_status="completed",
+        provider_status="ok",
+        summary_markdown=frozen_markdown,
+        evidence_references=("public_fundamentals_snapshot",),
+        warning_codes=(),
+    )
+
+    def _must_not_recompute(*args, **kwargs):
+        raise AssertionError("readback must not invoke C12")
+
+    monkeypatch.setattr("app.services.agent_team.tools.calculations._calc_period_change", _must_not_recompute)
+    projection = _render_frozen_role_section(saved_role)
+
+    assert "Income statement: Revenue change vs the fiscal year ended March 31, 2025: 25.0 percent" in projection
+    assert frozen_markdown in projection
+
+
+def test_p36_n3d2_wires_the_frozen_floor_into_the_fundamentals_summary() -> None:
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+    )
+    fundamentals = next(role for role in summary.role_summaries if role.role_name == "fundamentals_analyst")
+
+    assert fundamentals.summary_markdown is not None
+    assert fundamentals.summary_markdown.startswith("#### Company context")
+    assert "Balance sheet — as of March 31, 2026" in fundamentals.summary_markdown
+    assert fundamentals.live_report_markdown is None
 
 
 def test_p36_eod_window_is_frozen_before_deterministic_composition_and_readback() -> None:

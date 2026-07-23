@@ -790,7 +790,7 @@ def _statement_comparison_pair(
     grouped: dict[str, list[SavedPublicEvidenceFactRead]] = {}
     for fact in facts:
         period = fact.statement_period
-        if period is None or period.measure_kind != "flow" or period.period_type is None:
+        if period is None or period.measure_kind != "flow" or period.period_type in {None, "other"}:
             continue
         grouped.setdefault(fact.fact_key, []).append(fact)
     ordered_keys = ("income_statement_revenue", *sorted(key for key in grouped if key != "income_statement_revenue"))

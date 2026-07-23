@@ -793,6 +793,47 @@ def test_p36_c12_refuses_mixed_flow_period_types() -> None:
     assert "period_comparison_not_available" in result.summary_payload["caveats"]
 
 
+def test_p36_c12_refuses_other_flow_periods_even_when_their_type_matches() -> None:
+    evidence = _public_calculation_evidence(
+        include_eod=True,
+        include_statement_prior=True,
+        include_macro_prior=True,
+    )
+    assert evidence.public_evidence is not None
+    fundamentals = evidence.public_evidence.public_fundamentals_snapshot
+    other_facts = tuple(
+        fact.model_copy(
+            update={
+                "statement_period": SavedStatementPeriodRead(
+                    statement_group="income_statement",
+                    measure_kind="flow",
+                    fiscal_period_end=(date(2026, 3, 31) if fact.value_label == "200 USD" else date(2025, 3, 31)),
+                    period_type="other",
+                )
+            }
+        )
+        if fact.fact_key == "income_statement_revenue"
+        else fact
+        for fact in fundamentals.facts
+    )
+    changed_evidence = evidence.model_copy(
+        update={
+            "public_evidence": evidence.public_evidence.model_copy(
+                update={"public_fundamentals_snapshot": fundamentals.model_copy(update={"facts": other_facts})}
+            )
+        }
+    )
+
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),
+        evidence=changed_evidence,
+        registry=default_tool_registry(),
+    )
+
+    assert result.summary_payload["outcome"] == "unable_to_verify"
+    assert "period_comparison_not_available" in result.summary_payload["caveats"]
+
+
 def test_p36_eod_window_is_frozen_before_deterministic_composition_and_readback() -> None:
     client = _FrozenOnlyEodClient()
     context = market_context_execution_context_for_client(

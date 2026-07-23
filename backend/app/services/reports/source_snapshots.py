@@ -590,6 +590,9 @@ def _normalize_fmp_statement_section(
             currency = _clean_currency(record.get("currency") or record.get("reportedCurrency"))
             if fiscal_period is None or report_date is None or currency is None:
                 raise ValueError("statement group lacked fiscal period, report date, or currency")
+            if _parse_strict_iso_date(record.get("date")) is None:
+                group_caveat = "fundamentals_period_end_not_established"
+                break
             if group.key != "balance_sheet" and _statement_period_type(fiscal_period) is None:
                 group_caveat = "fundamentals_period_length_not_established"
                 break

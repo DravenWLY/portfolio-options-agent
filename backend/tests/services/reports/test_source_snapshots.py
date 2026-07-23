@@ -431,6 +431,27 @@ def test_fmp_fundamentals_withholds_untyped_flow_but_keeps_balance_sheet(monkeyp
     assert any(fact.fact_key.startswith("balance_sheet_") for fact in section.facts)
 
 
+def test_fmp_fundamentals_prioritizes_missing_period_end_over_missing_flow_type(monkeypatch) -> None:
+    client = _ReplayFmpFundamentalsClient()
+    original = client.fetch_cash_flow
+
+    def _cash_flow_without_period_metadata(*, symbol: str):
+        rows = original(symbol=symbol)
+        for row in rows:
+            row.pop("date")
+            row["fiscal_period"] = "Interim"
+        return rows
+
+    monkeypatch.setattr(client, "fetch_cash_flow", _cash_flow_without_period_metadata)
+    section = FmpFundamentalsSnapshotProvider(
+        policy=FmpFundamentalsSourcePolicy(enabled=True),
+        context=fmp_fundamentals_execution_context_for_client(client, collected_at=NOW),
+    ).section("XYZ")
+
+    assert "fundamentals_period_end_not_established" in section.caveat_codes
+    assert "fundamentals_period_length_not_established" not in section.caveat_codes
+
+
 def test_statement_period_schema_preserves_historical_facts_and_rejects_invalid_stock_semantics() -> None:
     historical = SavedPublicEvidenceFactRead(fact_key="income_statement_revenue", fact_label="Revenue")
     assert historical.statement_period is None

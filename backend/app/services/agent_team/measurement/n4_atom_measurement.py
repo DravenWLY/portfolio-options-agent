@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
-from typing import Iterable, Literal, Protocol
+from typing import Callable, Iterable, Literal, Protocol
 
 from app.services.agent_team.auditing.analyst_note import (
     AnalystAtom,
@@ -52,6 +52,8 @@ N4_MEASUREMENT_ROLES = (
     "news_analyst",
 )
 N4_MEASUREMENT_PARTITIONS = ("development", "sealed")
+N4_MEASUREMENT_PROVIDER_SELECTIONS = ("fake", "gemini")
+N4_MEASUREMENT_CALL_CAP = 120
 N4_MEASUREMENT_RECORD_FIELDS = (
     "role_name",
     "attempt_index",
@@ -73,6 +75,7 @@ N4_MEASUREMENT_RECORD_FIELDS = (
 
 _ROLE_CODES = frozenset(N4_MEASUREMENT_ROLES)
 _PARTITION_CODES = frozenset(N4_MEASUREMENT_PARTITIONS)
+_PROVIDER_SELECTION_CODES = frozenset(N4_MEASUREMENT_PROVIDER_SELECTIONS)
 _FUNCTION_CODES = frozenset((*{code for values in N4_ROLE_FUNCTIONS.values() for code in values}, "unknown"))
 _CLAIM_TYPE_CODES = frozenset({"evidential", "connective", "unknown"})
 _OUTCOME_CODES = frozenset(
@@ -115,6 +118,41 @@ class N4MeasurementProvider(Protocol):
 
     def complete(self, request: LLMProviderRequest) -> LLMProviderResponse:
         """Return one provider response."""
+
+
+@dataclass(frozen=True)
+class N4MeasurementExecutionContext:
+    """Explicit containment declaration for a measurement-only provider batch."""
+
+    synthetic_evidence: bool = True
+    report_thread_attached: bool = False
+    artifact_write_requested: bool = False
+    saved_review_write_requested: bool = False
+    database_write_requested: bool = False
+
+
+@dataclass(frozen=True)
+class N4MeasurementRunMetadata:
+    """Closed execution metadata kept separately from the per-case export."""
+
+    provider_selection: Literal["fake", "gemini"]
+    provider_resolution: Literal["not_requested", "resolved"]
+    execution_enabled: bool
+    synthetic_evidence_verified: bool
+    case_count: int
+    call_cap: int = N4_MEASUREMENT_CALL_CAP
+
+    def as_dict(self) -> dict[str, object]:
+        payload = {
+            "provider_selection": self.provider_selection,
+            "provider_resolution": self.provider_resolution,
+            "execution_enabled": self.execution_enabled,
+            "synthetic_evidence_verified": self.synthetic_evidence_verified,
+            "case_count": self.case_count,
+            "call_cap": self.call_cap,
+        }
+        _validate_run_metadata_payload(payload)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -206,19 +244,73 @@ def run_n4_atom_measurement(
     *,
     provider: N4MeasurementProvider | None = None,
     execute: bool = False,
+    execution_context: N4MeasurementExecutionContext | None = None,
 ) -> tuple[N4AtomMeasurementRecord, ...]:
     """Run only when explicitly enabled; the default path cannot call a provider."""
 
+    case_set = tuple(cases)
+    if len(case_set) > N4_MEASUREMENT_CALL_CAP:
+        raise ValueError("N4 measurement call cap exceeded")
     if execute and provider is None:
         raise ValueError("an injected provider is required when execute is enabled")
+    if execute:
+        _validate_execution_containment(execution_context or N4MeasurementExecutionContext())
     records: list[N4AtomMeasurementRecord] = []
-    for attempt_index, case in enumerate(cases, start=1):
+    for attempt_index, case in enumerate(case_set, start=1):
         if not execute:
             records.append(_not_executed_record(case, attempt_index))
             continue
         assert provider is not None
         records.append(_execute_case(case, attempt_index, provider))
     return tuple(records)
+
+
+def select_n4_measurement_provider(
+    selection: Literal["fake", "gemini"],
+    *,
+    fake_provider: N4MeasurementProvider,
+    gemini_provider_resolver: Callable[[], N4MeasurementProvider],
+) -> N4MeasurementProvider:
+    """Resolve Gemini only for the explicit selection; never silently fall back."""
+
+    if selection == "fake":
+        return fake_provider
+    if selection != "gemini":
+        raise ValueError("unsupported N4 measurement provider selection")
+    provider = gemini_provider_resolver()
+    if provider.provider_name != "google":
+        raise ValueError("explicit Gemini measurement provider is unavailable")
+    return provider
+
+
+def teardown_n4_measurement_provider(provider: N4MeasurementProvider | None) -> None:
+    """Close a future adapter resource when it exposes a synchronous close hook."""
+
+    close = getattr(provider, "close", None)
+    if callable(close):
+        close()
+
+
+def build_n4_measurement_run_metadata(
+    *,
+    provider_selection: Literal["fake", "gemini"],
+    execution_enabled: bool,
+    provider_resolved: bool,
+    case_count: int,
+    execution_context: N4MeasurementExecutionContext,
+) -> N4MeasurementRunMetadata:
+    """Return safe metadata that records the explicit provider selection only."""
+
+    _validate_execution_containment(execution_context)
+    if case_count > N4_MEASUREMENT_CALL_CAP:
+        raise ValueError("N4 measurement call cap exceeded")
+    return N4MeasurementRunMetadata(
+        provider_selection=provider_selection,
+        provider_resolution="resolved" if provider_resolved else "not_requested",
+        execution_enabled=execution_enabled,
+        synthetic_evidence_verified=True,
+        case_count=case_count,
+    )
 
 
 def serialize_n4_measurement_records(
@@ -610,3 +702,39 @@ def _validate_record_payload(record: dict[str, object]) -> None:
         if key not in {"role_name", "corpus_partition", "provider_status", "finish_reason", "section_outcome_code", "per_atom_function_codes", "per_atom_claim_types", "per_atom_outcome_codes"}:
             if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
                 raise ValueError("measurement record contains a non-integer metric")
+
+
+def _validate_execution_containment(context: N4MeasurementExecutionContext) -> None:
+    if not context.synthetic_evidence:
+        raise ValueError("N4 measurement requires synthetic evidence")
+    if any(
+        (
+            context.report_thread_attached,
+            context.artifact_write_requested,
+            context.saved_review_write_requested,
+            context.database_write_requested,
+        )
+    ):
+        raise ValueError("N4 measurement cannot attach to persisted report state")
+
+
+def _validate_run_metadata_payload(metadata: dict[str, object]) -> None:
+    if tuple(metadata) != (
+        "provider_selection",
+        "provider_resolution",
+        "execution_enabled",
+        "synthetic_evidence_verified",
+        "case_count",
+        "call_cap",
+    ):
+        raise ValueError("N4 measurement metadata contains unsupported fields")
+    if metadata["provider_selection"] not in _PROVIDER_SELECTION_CODES:
+        raise ValueError("N4 measurement metadata contains an unsupported provider selection")
+    if metadata["provider_resolution"] not in {"not_requested", "resolved"}:
+        raise ValueError("N4 measurement metadata contains an unsupported provider resolution")
+    if not isinstance(metadata["execution_enabled"], bool) or not isinstance(metadata["synthetic_evidence_verified"], bool):
+        raise ValueError("N4 measurement metadata contains an invalid execution flag")
+    for key in ("case_count", "call_cap"):
+        value = metadata[key]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError("N4 measurement metadata contains a non-integer value")

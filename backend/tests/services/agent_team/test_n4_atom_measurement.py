@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from app.services.agent_team.llm_clients.contracts import LLMProviderResponse
 from app.services.agent_team.measurement.n4_atom_measurement import (
+    N4MeasurementExecutionContext,
     N4_MEASUREMENT_RECORD_FIELDS,
+    N4_MEASUREMENT_CALL_CAP,
     N4SyntheticMeasurementCase,
+    build_n4_measurement_run_metadata,
     build_synthetic_n4_cases,
     run_n4_atom_measurement,
+    select_n4_measurement_provider,
     serialize_n4_measurement_records,
     synthetic_response_for_measurement_request,
+    teardown_n4_measurement_provider,
 )
 from app.services.agent_team.measurement import n4_atom_measurement as measurement
 from app.services.agent_team.orchestration.p36_risk_prompt import P36_RISK_SYSTEM_PROMPT
@@ -145,6 +152,105 @@ def test_n4_measurement_does_not_call_provider_without_explicit_execute_flag() -
     assert provider.requests == []
     assert record.provider_status == "skipped"
     assert record.section_outcome_code == "provider_unavailable"
+
+
+def test_n4_measurement_provider_selection_defaults_to_fake_and_gemini_is_explicit() -> None:
+    fake_provider = _FakeMeasurementProvider(_valid_atom_response())
+    gemini_provider = _FakeMeasurementProvider(_valid_atom_response())
+    gemini_provider.provider_name = "google"
+    resolver_calls = 0
+
+    def resolve_gemini():
+        nonlocal resolver_calls
+        resolver_calls += 1
+        return gemini_provider
+
+    selected_default = select_n4_measurement_provider(
+        "fake",
+        fake_provider=fake_provider,
+        gemini_provider_resolver=resolve_gemini,
+    )
+    assert selected_default is fake_provider
+    assert resolver_calls == 0
+
+    selected_gemini = select_n4_measurement_provider(
+        "gemini",
+        fake_provider=fake_provider,
+        gemini_provider_resolver=resolve_gemini,
+    )
+    assert selected_gemini is gemini_provider
+    assert resolver_calls == 1
+    assert gemini_provider.requests == []
+
+
+def test_n4_measurement_aborts_before_provider_call_when_containment_is_not_synthetic() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+
+    with pytest.raises(ValueError, match="requires synthetic evidence"):
+        run_n4_atom_measurement(
+            (_case(),),
+            provider=provider,
+            execute=True,
+            execution_context=N4MeasurementExecutionContext(synthetic_evidence=False),
+        )
+
+    assert provider.requests == []
+
+
+def test_n4_measurement_aborts_before_provider_call_when_persisted_state_is_requested() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+
+    with pytest.raises(ValueError, match="cannot attach to persisted report state"):
+        run_n4_atom_measurement(
+            (_case(),),
+            provider=provider,
+            execute=True,
+            execution_context=N4MeasurementExecutionContext(report_thread_attached=True),
+        )
+
+    assert provider.requests == []
+
+
+def test_n4_measurement_call_cap_aborts_before_provider_call() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    cases = tuple(_case(f"Use synthetic scenario {index}.") for index in range(N4_MEASUREMENT_CALL_CAP + 1))
+
+    with pytest.raises(ValueError, match="call cap exceeded"):
+        run_n4_atom_measurement(cases, provider=provider, execute=True)
+
+    assert provider.requests == []
+
+
+def test_n4_measurement_run_metadata_is_closed_and_records_explicit_provider_selection() -> None:
+    metadata = build_n4_measurement_run_metadata(
+        provider_selection="gemini",
+        execution_enabled=True,
+        provider_resolved=True,
+        case_count=N4_MEASUREMENT_CALL_CAP,
+        execution_context=N4MeasurementExecutionContext(),
+    ).as_dict()
+
+    assert metadata == {
+        "provider_selection": "gemini",
+        "provider_resolution": "resolved",
+        "execution_enabled": True,
+        "synthetic_evidence_verified": True,
+        "case_count": N4_MEASUREMENT_CALL_CAP,
+        "call_cap": N4_MEASUREMENT_CALL_CAP,
+    }
+
+
+def test_n4_measurement_teardown_closes_only_an_injected_closable_provider() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    provider.closed = False
+
+    def close() -> None:
+        provider.closed = True
+
+    provider.close = close
+    teardown_n4_measurement_provider(provider)
+
+    assert provider.closed is True
 
 
 def test_n4_measurement_sealed_export_contains_no_synthetic_atom_prose() -> None:

@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from app.services.agent_team.llm_clients.contracts import LLMProviderResponse
 from app.services.agent_team.measurement.n4_atom_measurement import (
+    N4_FIRST_RECORD_DIAGNOSTIC_FIELDS,
     N4MeasurementExecutionContext,
     N4_MEASUREMENT_RECORD_FIELDS,
     N4_MEASUREMENT_CALL_CAP,
     N4SyntheticMeasurementCase,
+    build_n4_first_record_diagnostic,
     build_n4_measurement_run_metadata,
     build_synthetic_n4_cases,
+    resolve_n4_measurement_reports_root,
     run_n4_atom_measurement,
     select_n4_measurement_provider,
     serialize_n4_measurement_records,
@@ -131,6 +135,65 @@ def test_n4_measurement_malformed_response_records_only_closed_metadata() -> Non
     assert record.atom_count == 0
     assert malformed not in serialized
     assert set(json.loads(serialized)[0]) == set(N4_MEASUREMENT_RECORD_FIELDS)
+
+
+def test_n4_measurement_first_record_diagnostic_keeps_only_closed_structural_metadata() -> None:
+    content = "Preamble that must not persist.\n```json\n{\"atoms\":[]}\n```\nTrailing text."
+    response = LLMProviderResponse(
+        request_id="n4-diagnostic",
+        role_name="risk_management_agent",
+        status="ok",
+        provider="synthetic",
+        model="synthetic",
+        prompt_version="p36-role-analysis-v1",
+        content_markdown=content,
+        is_mock=True,
+        finish_reason="stop",
+    )
+
+    diagnostic = build_n4_first_record_diagnostic(response).as_dict()
+
+    assert tuple(diagnostic) == N4_FIRST_RECORD_DIAGNOSTIC_FIELDS
+    assert diagnostic == {
+        "parser_failure_code": "note_unparseable",
+        "finish_reason": "stop",
+        "provider_status": "ok",
+        "content_empty": False,
+        "json_object_found": True,
+        "wrapped_in_code_fence": False,
+        "has_leading_or_trailing_text": True,
+        "content_length_bucket": "tiny",
+    }
+    assert content not in repr(diagnostic)
+    assert "Preamble" not in json.dumps(diagnostic)
+
+
+def test_n4_measurement_first_record_diagnostic_handles_empty_content_without_a_fragment() -> None:
+    response = LLMProviderResponse(
+        request_id="n4-empty",
+        role_name="risk_management_agent",
+        status="failed",
+        provider="synthetic",
+        model="synthetic",
+        prompt_version="p36-role-analysis-v1",
+        content_markdown=None,
+        is_mock=True,
+        finish_reason="unknown",
+    )
+
+    diagnostic = build_n4_first_record_diagnostic(response).as_dict()
+
+    assert diagnostic["content_empty"] is True
+    assert diagnostic["json_object_found"] is False
+    assert diagnostic["content_length_bucket"] == "empty"
+
+
+def test_n4_measurement_reports_root_requires_an_explicit_absolute_repository_root(tmp_path) -> None:
+    root = resolve_n4_measurement_reports_root(tmp_path)
+
+    assert root == tmp_path / "reports"
+    with pytest.raises(ValueError, match="absolute repository root"):
+        resolve_n4_measurement_reports_root(Path("."))
 
 
 def test_n4_measurement_provider_timeout_records_closed_metadata_only() -> None:

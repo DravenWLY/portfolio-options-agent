@@ -3696,6 +3696,17 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     RS-1's attestation on the prose path), BATCH-2 (validate the resolved Google
     provider request/response shape on one case before the full run), and per-
     batch founder authorization.**
+  - `P36-T7-N4-M-BATCH` narrow BATCH-2 remediation: Claude G review 2026-07-23
+    **PASS**. The measurement-only first-record diagnostic retains exactly eight
+    closed structural fields (parser result, provider/finish state, empty flag,
+    JSON/fence/preamble flags, and a content-length bucket); response content
+    and extracted JSON remain transient and cannot enter the diagnostic or its
+    export. Capture-root resolution now requires an explicit absolute repository
+    root and writes only beneath its `reports/` directory, fixing the
+    container-CWD path slip. Focused tests and the full offline suite passed.
+    One corrected Gemini validation call is authorized to emit only that closed
+    diagnostic and must stop before any remaining batch cases; no parser or
+    prompt change is authorized in this remediation.
   - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
     review 2026-07-22 returned **PASS**, with one required pre-freeze item.
     Independently verified: protected paths (`v3_value_gates.py`,

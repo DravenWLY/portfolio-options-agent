@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 from typing import Callable, Iterable, Literal, Protocol
 
@@ -54,6 +55,16 @@ N4_MEASUREMENT_ROLES = (
 N4_MEASUREMENT_PARTITIONS = ("development", "sealed")
 N4_MEASUREMENT_PROVIDER_SELECTIONS = ("fake", "gemini")
 N4_MEASUREMENT_CALL_CAP = 120
+N4_FIRST_RECORD_DIAGNOSTIC_FIELDS = (
+    "parser_failure_code",
+    "finish_reason",
+    "provider_status",
+    "content_empty",
+    "json_object_found",
+    "wrapped_in_code_fence",
+    "has_leading_or_trailing_text",
+    "content_length_bucket",
+)
 N4_MEASUREMENT_RECORD_FIELDS = (
     "role_name",
     "attempt_index",
@@ -107,6 +118,7 @@ _OUTCOME_CODES = frozenset(
     }
 )
 _FINISH_REASONS = frozenset({"none", "stop", "length", "unknown"})
+_CONTENT_LENGTH_BUCKETS = frozenset({"empty", "tiny", "short", "medium", "long"})
 _WORD_RE = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)?")
 
 
@@ -213,6 +225,38 @@ class N4AtomMeasurementRecord:
         }
 
 
+@dataclass(frozen=True)
+class N4FirstRecordDiagnostic:
+    """Closed structural metadata for the one-case real-provider shape gate.
+
+    The provider content is inspected transiently and is never stored on this
+    object, its dict projection, or the measurement-record export.
+    """
+
+    parser_failure_code: str
+    finish_reason: str
+    provider_status: str
+    content_empty: bool
+    json_object_found: bool
+    wrapped_in_code_fence: bool
+    has_leading_or_trailing_text: bool
+    content_length_bucket: str
+
+    def as_dict(self) -> dict[str, object]:
+        payload = {
+            "parser_failure_code": self.parser_failure_code,
+            "finish_reason": self.finish_reason,
+            "provider_status": self.provider_status,
+            "content_empty": self.content_empty,
+            "json_object_found": self.json_object_found,
+            "wrapped_in_code_fence": self.wrapped_in_code_fence,
+            "has_leading_or_trailing_text": self.has_leading_or_trailing_text,
+            "content_length_bucket": self.content_length_bucket,
+        }
+        _validate_first_record_diagnostic(payload)
+        return payload
+
+
 def build_synthetic_n4_cases(*, case_count: int = 120) -> tuple[N4SyntheticMeasurementCase, ...]:
     """Return a deterministic, balanced, transient corpus of 100–150 cases."""
 
@@ -237,6 +281,43 @@ def build_synthetic_n4_cases(*, case_count: int = 120) -> tuple[N4SyntheticMeasu
             )
         )
     return tuple(cases)
+
+
+def build_n4_first_record_diagnostic(response: LLMProviderResponse) -> N4FirstRecordDiagnostic:
+    """Classify a first provider response without retaining any content or fragment."""
+
+    content = response.content_markdown or ""
+    stripped = content.strip()
+    parsed = parse_analyst_note_diagnostic(content)
+    first_object = stripped.find("{")
+    last_object = stripped.rfind("}")
+    object_text = stripped[first_object : last_object + 1] if first_object >= 0 and last_object >= first_object else ""
+    try:
+        json_object_found = isinstance(json.loads(object_text), dict) if object_text else False
+    except json.JSONDecodeError:
+        json_object_found = False
+    wrapped_in_code_fence = stripped.startswith("```") and stripped.endswith("```")
+    has_leading_or_trailing_text = bool(
+        object_text and (stripped[:first_object].strip() or stripped[last_object + 1 :].strip())
+    )
+    return N4FirstRecordDiagnostic(
+        parser_failure_code=parsed.failure_code or "parsed",
+        finish_reason=_finish_reason(response.finish_reason),
+        provider_status=response.status if response.status in LLM_PROVIDER_STATUSES else "failed",
+        content_empty=not bool(stripped),
+        json_object_found=json_object_found,
+        wrapped_in_code_fence=wrapped_in_code_fence,
+        has_leading_or_trailing_text=has_leading_or_trailing_text,
+        content_length_bucket=_content_length_bucket(len(content)),
+    )
+
+
+def resolve_n4_measurement_reports_root(repo_root: Path) -> Path:
+    """Require an absolute repository root; never derive capture storage from cwd."""
+
+    if not repo_root.is_absolute():
+        raise ValueError("N4 measurement requires an absolute repository root")
+    return repo_root.resolve() / "reports"
 
 
 def run_n4_atom_measurement(
@@ -675,6 +756,18 @@ def _finish_reason(value: object) -> str:
     return value if isinstance(value, str) and value in _FINISH_REASONS else "none"
 
 
+def _content_length_bucket(length: int) -> str:
+    if length == 0:
+        return "empty"
+    if length <= 80:
+        return "tiny"
+    if length <= 512:
+        return "short"
+    if length <= 2048:
+        return "medium"
+    return "long"
+
+
 def _word_count(value: str) -> int:
     return len(_WORD_RE.findall(value))
 
@@ -738,3 +831,18 @@ def _validate_run_metadata_payload(metadata: dict[str, object]) -> None:
         value = metadata[key]
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError("N4 measurement metadata contains a non-integer value")
+
+
+def _validate_first_record_diagnostic(payload: dict[str, object]) -> None:
+    if tuple(payload) != N4_FIRST_RECORD_DIAGNOSTIC_FIELDS:
+        raise ValueError("first-record diagnostic contains unsupported fields")
+    if payload["parser_failure_code"] not in (_OUTCOME_CODES | frozenset({"parsed"})):
+        raise ValueError("first-record diagnostic contains an unsupported parser result")
+    if payload["finish_reason"] not in _FINISH_REASONS:
+        raise ValueError("first-record diagnostic contains an unsupported finish reason")
+    if payload["provider_status"] not in LLM_PROVIDER_STATUSES:
+        raise ValueError("first-record diagnostic contains an unsupported provider status")
+    if payload["content_length_bucket"] not in _CONTENT_LENGTH_BUCKETS:
+        raise ValueError("first-record diagnostic contains an unsupported content-length bucket")
+    if not all(isinstance(payload[key], bool) for key in ("content_empty", "json_object_found", "wrapped_in_code_fence", "has_leading_or_trailing_text")):
+        raise ValueError("first-record diagnostic contains an invalid structural flag")

@@ -67,6 +67,12 @@ P36PmGateFailureCode = Literal[
     "advice_boundary_blocked",
     "structure_contract_blocked",
     "grounding_blocked",
+    "private_leak_blocked",
+    "source_leak_blocked",
+    "invented_metric_blocked",
+    "display_token_blocked",
+    "evidence_reference_blocked",
+    "read_contract_validation_blocked",
 ]
 SavedEvidenceAvailability = Literal["available", "limited", "not_available", "not_reviewed", "not_applicable"]
 SavedPublicEvidenceRightsStatus = Literal["reviewed", "internal_demo_only", "not_reviewed"]

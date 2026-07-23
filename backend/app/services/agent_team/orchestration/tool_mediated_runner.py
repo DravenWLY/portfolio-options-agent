@@ -41,6 +41,7 @@ from app.services.agent_team.safety.report_output_safety import (
     REPORT_PROHIBITED_PHRASES,
     ROLE_ALLOWED_EVIDENCE_KEYS,
     SOURCE_LEAK_PATTERNS,
+    validate_agent_team_report_output,
 )
 from app.services.agent_team.agents.roles import PUBLIC_ANALYST_ROLES, role_definition
 from app.services.agent_team.tools import (
@@ -354,6 +355,7 @@ def run_tool_mediated_agent_team(
     p36_public_live_enabled: bool = False,
     p36_pm_live_enabled: bool = False,
     market_context: MarketContextExecutionContext | None = None,
+    report_generated_at: datetime | None = None,
 ) -> ToolMediatedRunState:
     catalog = build_evidence_catalog(evidence, registry)
     plan = build_planner_plan(catalog)
@@ -547,11 +549,25 @@ def run_tool_mediated_agent_team(
         pm_gate_failure_code = pm_loop.gate_failure_code
 
     pm_finding = _portfolio_manager_finding_set(audited_findings, open_questions)
+    candidate_findings = (*audited_findings, pm_finding)
+    if pm_synthesis is not None:
+        pm_candidate_failure = _p36_pm_candidate_scan_failure_code(
+            evidence=evidence,
+            audited_findings=candidate_findings,
+            open_questions=open_questions,
+            tool_results=tuple(tool_results),
+            report_generated_at=report_generated_at or _now_utc(),
+            pm_synthesis=pm_synthesis,
+        )
+        if pm_candidate_failure is not None:
+            pm_synthesis = None
+            pm_fallback_reason = "gate_drop"
+            pm_gate_failure_code = pm_candidate_failure
     return ToolMediatedRunState(
         catalog=catalog,
         plan=plan,
         tool_results=tuple(tool_results),
-        audited_findings=(*audited_findings, pm_finding),
+        audited_findings=candidate_findings,
         auditor=auditor,
         open_questions=open_questions,
         provider_mode=provider_mode,
@@ -2317,6 +2333,7 @@ def build_tool_mediated_agent_team_summary(
             p36_public_live_enabled=p36_public_live_enabled,
             p36_pm_live_enabled=p36_pm_live_enabled,
             market_context=market_context,
+            report_generated_at=generated_at,
         )
         payload = _summary_payload_from_run_state(run_state, evidence, report_generated_at=generated_at)
         return _validate_or_fallback(payload, evidence, report_generated_at=generated_at)
@@ -3065,6 +3082,58 @@ def _pm_synthesis_lines(
         "",
         synthesis.trust_assessment,
     )
+
+
+def _p36_pm_candidate_scan_failure_code(
+    *,
+    evidence: SavedEvidencePackageRead,
+    audited_findings: tuple[RoleFindingSet, ...],
+    open_questions: tuple[str, ...],
+    tool_results: tuple[ToolResult, ...],
+    report_generated_at: datetime,
+    pm_synthesis: PmSynthesis,
+) -> str | None:
+    """Validate the exact PM-bearing document before its typed content can freeze."""
+
+    try:
+        synthesis_references = _synthesis_evidence_references(audited_findings)
+        candidate = _synthesis_markdown(
+            evidence,
+            audited_findings,
+            synthesis_references,
+            open_questions,
+            tool_results=tool_results,
+            report_generated_at=report_generated_at,
+            pm_synthesis=pm_synthesis,
+        )
+        validate_agent_team_report_output(
+            {
+                "final_synthesis_markdown": candidate,
+                "evidence_references": synthesis_references,
+            },
+            label="p36 PM final-synthesis candidate",
+            evidence_package=evidence,
+        )
+    except (TypeError, ValueError) as exc:
+        return _p36_pm_read_contract_failure_code(exc)
+    return None
+
+
+def _p36_pm_read_contract_failure_code(error: Exception) -> str:
+    """Map candidate-scan errors to the closed frozen PM diagnostic vocabulary."""
+
+    message = str(error).lower()
+    if "forbidden private" in message or "private identifier" in message or "secret-like" in message:
+        return "private_leak_blocked"
+    if "source url" in message or "raw source reference" in message:
+        return "source_leak_blocked"
+    if "invented technical level" in message:
+        return "invented_metric_blocked"
+    if "display_token_blocked" in message or "internal display token" in message:
+        return "display_token_blocked"
+    if "evidence outside" in message or "cites unavailable" in message or "not citable" in message:
+        return "evidence_reference_blocked"
+    return "read_contract_validation_blocked"
 
 
 def _trade_review_title(evidence: SavedEvidencePackageRead) -> str:

@@ -3546,6 +3546,81 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     BOTH date and period type is labeled `period_length_not_established` though
     the period end is also unestablished; withhold behavior is correct, only the
     diagnostic code precedence differs from the contract's plain reading.
+  - `P36-T7-N3-D2` fundamentals period composition design (Claude H, rev 3):
+    Claude G independent architecture/privacy review 2026-07-22 **PASS** with
+    two required conditions and one cross-slice dependency; author recused.
+    Q-D2-2 (neutral `Reporting period ended {end}` block keyed on
+    fiscal_period_end, with `(statement_group, measure_kind, period_type)`
+    subheadings) and Q-D2-3 (one deterministic provenance paragraph in the
+    Company-context surface) both CONFIRMED - the block key is the structural
+    guarantee against the flow/stock category error and the stock-split-from-
+    flow error. Contract protections verified against code: source_label is the
+    static constant "FMP normalized reported statement facts"
+    (`source_snapshots.py:42`), never templated; frozen item/value labels are
+    sanitized at N3-D1 freeze by `validate_public_evidence_payload`
+    (`reports.py:466`), so verbatim D2 rendering is safe; no label parsing;
+    flow facts never render "as of"; annual/quarterly flows at one end stay in
+    separate tables; provenance uses a type qualifier only when all retained
+    flow facts at an end share one period_type; unavailable groups use only the
+    generic line. Required condition RC-1: §4c must state that path (ii)
+    (never-retained group) is triggered by the frozen
+    `fundamentals_period_length_not_established` caveat, NOT by D2 inferring a
+    group's absence, and that when path (i) render-suppression and path (ii)
+    co-occur the generic line renders exactly once - a test must pin single
+    emission. Required condition RC-2: a test must pin C12 change-row zero-rerun
+    (frozen C12 output re-rendered on readback, never recomputed); current
+    test 25 covers no-refetch and no-date-recompute but not C12 recomputation.
+    Cross-slice dependency: §3 change rows assume C12 refuses period_type=other
+    (§1 "given"); that is the still-open G-N3D1-IMPL-1, which must land before
+    N3-D2 renders any C12 change row, or D2 would render a wrong
+    other-vs-other comparison. Deferred polish: consolidate the two §4c
+    sub-cases into one stated trigger table; add an explicit test for the
+    both-paths-plus-filing-gap composite; state date-format helper reuse.
+    Codex C may implement sections 2-6 and the section 8 suite with RC-1 and
+    RC-2 folded in, after G-N3D1-IMPL-1 lands.
+  - `P36-T7-N3-D2` implementation: Claude G review 2026-07-22 **PASS**. New
+    renderer `fundamentals_period_composition.py` formats frozen N3-D1 metadata
+    only; protected paths (v3_value_gates, safety/, prompts/, reports.py schema,
+    source_snapshots) all zero-diff. RC-1 verified: the generic period-length
+    line is `or`-combined from a retained `period_type=other` fact and the
+    frozen `fundamentals_period_length_not_established` caveat with a single
+    append, and its test asserts `count == 1` with both paths firing. RC-2
+    verified: the renderer reads a frozen C12 ToolResult and never calls the
+    calc; its test monkeypatches `_calc_period_change` to raise and asserts
+    readback still renders. Highest-risk check (the N3-C failure class): the C12
+    change row renders a percent into `summary_markdown`, and a percent matches
+    the tool-freeze generated-metric pattern - but the floor is stored via
+    `deterministic_summary_markdown` -> role `summary_markdown` only, which is
+    validated by the summary-level validators (both pass percents), and is
+    excluded from `_frozen_finding_set`, so it never reaches
+    `validate_saved_tool_freeze_payload` (which does reject percents). Confirmed
+    empirically. Full offline suite 1886 passed / 171 skipped / 6 deselected.
+    Deferred polish: when every fact at a period is `period_type=other`,
+    `visible` is empty and the section returns the withheld line ("period could
+    not be established") though the period end was in fact established - a rare
+    edge with imprecise wording, safe outcome. Codex C may commit N3-D2, then
+    proceed to N3-C implementation (already assigned).
+  - `P36-T7-N3-C` PM pre-freeze read-contract validation: Claude G review
+    2026-07-22 **PASS**. This closes the last N2 root-cause track. Protected
+    paths zero-diff. Verified: the candidate is composed by the SAME
+    `_synthesis_markdown` function persistence uses (2782 vs 3100), with the
+    same audited_findings, references, tool_results, and the newly-threaded
+    `report_generated_at`; the only differing arg, `pm_fallback_reason`, is
+    None in both when a synthesis is present, so the scanned document is byte-
+    identical to the persisted one (asserted by a dedicated test). On failure
+    the runner sets `pm_synthesis=None` before constructing the run state, so
+    rejected PM prose never freezes; `_p36_pm_read_contract_failure_code` maps
+    only to the six closed codes and retains no exception text, matched phrase,
+    or URL, with the error-key substrings confirmed against the validators'
+    real messages (source url / invented technical level / evidence outside /
+    cites unavailable / forbidden private) plus a fail-closed catch-all. The
+    existing post-freeze read-time scan is unchanged and independently rejects
+    unsafe payloads. Full offline suite 1894 passed / 171 skipped / 6 deselected.
+    Deferred polish: the candidate try/except catches only TypeError/ValueError,
+    so an unexpected composition error would propagate rather than fail-closed;
+    consider dropping PM on any candidate-composition exception. Codex C may
+    commit N3-C. All four N2 tracks (N3-A, N3-B, N3-C, N3-D) are now landed or
+    cleared.
   - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
     review 2026-07-22 returned **PASS**, with one required pre-freeze item.
     Independently verified: protected paths (`v3_value_gates.py`,

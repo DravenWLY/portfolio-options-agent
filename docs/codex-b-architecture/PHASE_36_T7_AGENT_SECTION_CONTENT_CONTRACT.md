@@ -499,3 +499,89 @@ only a generic report/acceptance date is withheld with
 `fundamentals_period_end_not_established`, rather than receiving a populated
 `fiscal_period_end`. This amendment authorizes no new source, provider, gate,
 threshold, PM, frontend, or live-run behavior.
+
+## Amendment -- N3-C Portfolio Manager Pre-Freeze Read-Contract Validation
+
+### Purpose
+
+The Portfolio Manager's typed synthesis is currently validated by its v3 gate
+before it is frozen. The final composed synthesis document is also subject to
+the report read-contract safety scan, but discovering a failure only after the
+typed synthesis has been accepted creates a non-recoverable post-freeze
+failure. N3-C moves that same final-document safety decision before freeze. It
+does not remove, weaken, defer, or exempt the existing read-time scan.
+
+### Binding Behavior
+
+After a PM response has passed `validate_p36_pm_synthesis`, the runner must
+compose the exact candidate final-synthesis Markdown using the same frozen
+evidence, audited findings, tool results, evidence references, and report
+generation timestamp that the saved report would use. Before accepting or
+freezing the typed PM synthesis, it must run
+`validate_agent_team_report_output` over that composed candidate in the same
+evidence-package context used by saved-report validation.
+
+The candidate scan covers the final composed synthesis document, not merely
+the PM's individual typed fields. It must therefore include backend-composed
+headings, deterministic frames, fallback-free PM content, and all rendered PM
+typed fields. The implementation must not substitute a partial string, an
+uncomposed typed payload, a readback projection, or a scan with absent evidence
+context.
+
+If the candidate scan passes, the PM synthesis remains accepted and follows
+the existing persistence path. If it fails, the runner must discard the
+candidate before freeze, persist no PM model prose or typed PM content, set
+`pm_fallback_reason="gate_drop"`, and render the existing deterministic PM
+fallback. The normal saved-report/readback validation still runs on that
+fallback document. No retry beyond the PM loop's existing bounded behavior is
+authorized by a candidate-scan failure.
+
+### Closed Diagnostics
+
+Every N3-C candidate-scan failure must populate `pm_gate_failure_code` with a
+closed, backend-owned category. It must never retain exception text, model
+text, matched phrases, identifiers, URLs, source payloads, or raw scan paths.
+The existing PM gate values remain unchanged. The closed vocabulary expands
+only as needed for the final read-contract scan:
+
+```text
+private_leak_blocked
+source_leak_blocked
+invented_metric_blocked
+display_token_blocked
+evidence_reference_blocked
+read_contract_validation_blocked
+```
+
+The implementation must classify known scan categories deterministically. A
+validation error that cannot be assigned to a known category maps only to
+`read_contract_validation_blocked`; it still fails closed. The diagnostic is
+metadata-only and is not added to user-visible synthesis prose. Historical
+artifacts retain `pm_gate_failure_code=None` unless already populated under the
+existing N1 contract; no migration, backfill, provider rerun, or source fetch
+is allowed.
+
+### Required Tests and Boundaries
+
+Tests must prove all of the following with fake PM responses and frozen
+synthetic evidence only:
+
+1. a candidate that passes the v3 PM gate but fails each representative
+   read-contract category is rejected before freeze, has
+   `pm_fallback_reason="gate_drop"`, records only its closed failure code, and
+   produces the deterministic PM fallback;
+2. no rejected PM typed field or model prose appears in the frozen tool-run
+   artifact, final synthesis, readback, diagnostics, or logs;
+3. an accepted PM candidate is composed and persisted unchanged, and frozen
+   readback remains byte-stable with zero provider/source calls;
+4. the existing read-time `validate_agent_team_report_output` call remains in
+   place and still rejects an independently constructed unsafe frozen payload;
+5. legacy artifacts with no new diagnostic value validate unchanged.
+
+N3-C authorizes no gate or threshold change, no PM prompt change, no source or
+provider change, no new persistence field, no frontend work, and no live run.
+The only schema change permitted is the additive expansion of the existing
+closed `P36PmGateFailureCode` vocabulary required above. If implementation
+cannot run the exact final-synthesis scan before freeze using existing frozen
+fields, it must stop and return the smallest contract proposal for Codex B and
+Claude G review.

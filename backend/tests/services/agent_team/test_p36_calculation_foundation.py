@@ -4057,6 +4057,104 @@ def test_p36_pm_loop_drops_the_whole_block_to_the_deterministic_floor(
     )
 
 
+@pytest.mark.parametrize(
+    ("validation_error", "expected_code"),
+    (
+        ("candidate contains forbidden private fields", "private_leak_blocked"),
+        ("candidate contains a source URL or raw source reference", "source_leak_blocked"),
+        ("candidate contains an invented technical level or price target", "invented_metric_blocked"),
+        ("candidate display_token_blocked: ['final_synthesis_markdown']", "display_token_blocked"),
+        ("candidate cites evidence outside the role boundary", "evidence_reference_blocked"),
+        ("candidate rejected by an unclassified read contract", "read_contract_validation_blocked"),
+    ),
+)
+def test_p36_n3c_candidate_scan_drops_pm_before_freeze_with_closed_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+    validation_error: str,
+    expected_code: str,
+) -> None:
+    pm_marker = "The deterministic findings and accepted sections provide frozen context for this report."
+
+    def reject_candidate(payload, *, label, evidence_package=None, allow_p36_live_markdown=False):
+        assert label == "p36 PM final-synthesis candidate"
+        assert evidence_package is not None
+        assert pm_marker in payload["final_synthesis_markdown"]
+        raise ValueError(validation_error)
+
+    monkeypatch.setattr(runner, "validate_agent_team_report_output", reject_candidate)
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=_P36PmLoopProvider(),
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+
+    assert summary.final_synthesis_authored_by == "deterministic_template"
+    assert summary.tool_run_artifact is not None
+    assert summary.tool_run_artifact.pm_synthesis is None
+    assert summary.tool_run_artifact.pm_fallback_reason == "gate_drop"
+    assert summary.tool_run_artifact.pm_gate_failure_code == expected_code
+    assert pm_marker not in repr(summary.model_dump(mode="python"))
+    assert "did not pass its safety checks and was omitted" in (summary.final_synthesis_markdown or "")
+
+
+def test_p36_n3c_readback_keeps_an_accepted_candidate_without_provider_or_source_rerun() -> None:
+    provider = _P36PmLoopProvider()
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+    assert summary.final_synthesis_authored_by == "portfolio_manager_agent"
+    assert summary.tool_run_artifact is not None
+    frozen_document = summary.final_synthesis_markdown
+    calls_before_readback = len(provider.calls)
+
+    restored = SavedToolMediatedRunArtifactRead.model_validate(summary.tool_run_artifact.model_dump(mode="json"))
+
+    assert restored.pm_synthesis == summary.tool_run_artifact.pm_synthesis
+    assert summary.final_synthesis_markdown == frozen_document
+    assert len(provider.calls) == calls_before_readback
+
+
+def test_p36_n3c_scans_the_exact_document_that_is_persisted_and_keeps_read_time_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _P36PmLoopProvider()
+    original_validator = runner.validate_agent_team_report_output
+    candidates: list[dict[str, object]] = []
+
+    def record_candidate(payload, **kwargs):
+        candidates.append(dict(payload))
+        return original_validator(payload, **kwargs)
+
+    monkeypatch.setattr(runner, "validate_agent_team_report_output", record_candidate)
+    evidence = _public_calculation_evidence(include_eod=True)
+    summary = build_tool_mediated_agent_team_summary(
+        evidence,
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0]["final_synthesis_markdown"] == summary.final_synthesis_markdown
+    assert candidates[0]["evidence_references"] == summary.evidence_references
+
+    unsafe_frozen_payload = summary.model_dump(mode="python")
+    unsafe_frozen_payload["final_synthesis_markdown"] = "https://unsafe.example.invalid/raw-reference"
+    with pytest.raises(ValueError, match="source URL"):
+        validate_agent_team_report_output(
+            unsafe_frozen_payload,
+            label="agent-team saved report",
+            evidence_package=evidence,
+        )
+
+
 def test_p36_n1_legacy_artifacts_default_new_diagnostics_to_none() -> None:
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),

@@ -3621,6 +3621,81 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     consider dropping PM on any candidate-composition exception. Codex C may
     commit N3-C. All four N2 tracks (N3-A, N3-B, N3-C, N3-D) are now landed or
     cleared.
+  - `P36-T7-N4-M-ADAPTER` real-provider execution seam: Claude G review
+    2026-07-22 **PASS**. Out-of-scope paths (orchestration, auditing, schemas,
+    reports) zero-diff; the reviewed closed-code per-case export
+    (`_validate_record_payload`) unchanged. Verified against code and tests:
+    `--execute` alone with default `--provider=fake` returns the fake provider
+    and NEVER invokes the Gemini resolver (test asserts resolver_calls == 0);
+    Gemini is reached only by explicit `--provider=gemini`, resolved through
+    `resolve_llm_provider_from_env` and fail-closed twice (unavailable/not
+    "google" raises); the fixed 120 cap and the containment check both run
+    before any provider resolution in the CLI and again at the top of
+    `run_n4_atom_measurement`, ahead of the per-case `provider.complete`; run
+    metadata is a closed 6-key payload validated on every `as_dict`, separate
+    from the per-case export. Full offline suite 1900 passed / 171 skipped /
+    6 deselected. Batch-authorization precondition (recorded, not a slice
+    blocker): the synthetic-evidence guard is a caller DECLARATION
+    (`N4MeasurementExecutionContext` defaults `synthetic_evidence=True`), which
+    is accurate here only because the sole evidence source is
+    `build_synthetic_n4_cases()` with no real-data ingress; before the real
+    founder-authorized batch runs, synthetic-ness must be confirmed
+    structurally, and the resolved Google provider's request/response
+    compatibility must be validated at batch time since no test exercises a
+    real call. Codex C may commit the adapter, then take N4-M-PROSE.
+  - `P36-T7-N4-M-PROSE` (G-N4M-1) sealed synthetic-prose capture: Claude G
+    contract review 2026-07-22 **PASS** with two required strengthenings, per
+    the §9.1 gate. Contract at
+    docs/claude-e-agentic/PHASE_36_T7_N4M1_PROSE_CAPTURE_CONTRACT.md (Claude E).
+    The §2 attestation gate makes synthetic-ness a property of the run - a
+    synthetic marker on the evidence, no saved-review/account binding, no live
+    lanes, opt-in flag, "operator intent is never sufficient" - which directly
+    resolves the BATCH-1 declaration-vs-verification gap for the prose path.
+    §6's load-bearing distinction (note-validator failures RETAINED because
+    readability review needs them; safety-scan failures DISCARDED) is correct.
+    Storage is gitignored reports/ with the sealed half Codex-G-only; the
+    prose output is out of Claude G's read boundary by design, so review covers
+    the mechanism only. Required strengthening RS-1: the §2.1 synthetic
+    attestation marker must be settable ONLY by the synthetic-fixture
+    constructor and structurally impossible on a real SavedEvidencePackage (a
+    separate wrapper/type or a non-settable provenance, not a defaultable
+    boolean), so real evidence can never carry it. RS-2: the §6 write-gate must
+    run the safety scans ONLY for the discard decision, never the note
+    validators, so a note that legitimately fails "may"/advice/structure is
+    retained while a secret-shaped string is discarded - the implementation
+    must not conflate the two gates. Next per §9: Codex B confirms no
+    read-contract/schema/artifact surface expansion, then Codex C implements
+    with the §10 matrix (case 12 injection canary is the load-bearing proof)
+    plus RS-1 and RS-2; Codex G takes sealed-half custody at generation time.
+  - `P36-T7-N4-M-PROSE` implementation: Claude G review 2026-07-22 **PASS**.
+    Pure new module (`n4_synthetic_prose_capture.py`), nothing in `app/` imports
+    it (an explicit test asserts this), so VERIFY 5 holds by construction - no
+    Saved*/schema/route/provider/report-generation surface touched. RS-1
+    EXCEEDED: the attestation is a module-private sentinel object minted only by
+    `build_n4_synthetic_prose_capture_run` (the run type's `__init__` raises;
+    cases must be exactly `N4SyntheticMeasurementCase` via `type() is`), and
+    `_validated_run` checks identity against that sentinel - a capability object,
+    not a defaultable boolean, and there is no SavedEvidencePackage ingress at
+    all. RS-2 HELD: `_safety_rejection_code` runs only secret-like,
+    private/identifier, and source/URL scans and never the note/advice/structure
+    validators; a test proves prose that would fail note/advice validation is
+    CAPTURED while a secret yields discard with the string absent from stdout,
+    receipt, and disk. Allowlist is the 6 approved fields asserted on build;
+    writes confined to `reports/p36-n4m-1/prose/{development,sealed}/`; prose
+    files carry no outcome codes or scores and the measurement export carries no
+    prose; deterministic pre-seeded split; development-only founder sample that
+    never reads sealed; enforced 14-day expiry and teardown that verifies no
+    stray batch file. The prose output is out of Claude G's read scope by
+    CLAUDE.md, so this review covered the mechanism only. Full offline suite
+    reproduced 1917 passed / 171 skipped / 6 deselected. Deferred polish: the
+    source-leak regex matches bare tokens (sec/fmp/etc.) and may over-discard
+    incidental synthetic prose, slightly reducing sample yield - never unsafe.
+    **Both measurement-batch prerequisites (adapter + prose capture) are now
+    cleared. The N4-M synthetic Gemini batch is ready for founder authorization,
+    carrying preconditions BATCH-1 (structural synthetic confirmation - met by
+    RS-1's attestation on the prose path), BATCH-2 (validate the resolved Google
+    provider request/response shape on one case before the full run), and per-
+    batch founder authorization.**
   - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
     review 2026-07-22 returned **PASS**, with one required pre-freeze item.
     Independently verified: protected paths (`v3_value_gates.py`,

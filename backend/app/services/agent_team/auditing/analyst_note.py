@@ -159,15 +159,65 @@ class AnalystNoteDiagnostic:
         }
 
 
-def parse_analyst_note_diagnostic(content: str) -> AnalystNoteParseResult:
-    """Parse recognized fields only; unknown keys are counted then discarded."""
+def extract_one_object(content: str) -> tuple[dict[str, object] | None, str | None]:
+    """Return exactly one JSON object, ignoring only an unambiguous envelope."""
 
     try:
         payload = json.loads(content)
     except (TypeError, json.JSONDecodeError):
-        return AnalystNoteParseResult(None, "note_unparseable")
+        pass
+    else:
+        if isinstance(payload, dict):
+            return payload, None
+        return None, "note_unparseable"
+
+    if not isinstance(content, str):
+        return None, "note_unparseable"
+
+    spans: list[tuple[int, int]] = []
+    depth = 0
+    start: int | None = None
+    in_string = False
+    escaped = False
+    for index, character in enumerate(content):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif character == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start is not None:
+                spans.append((start, index + 1))
+                start = None
+
+    if len(spans) != 1:
+        return None, "note_unparseable"
+    span_start, span_end = spans[0]
+    try:
+        payload = json.loads(content[span_start:span_end])
+    except (TypeError, json.JSONDecodeError):
+        return None, "note_unparseable"
     if not isinstance(payload, dict):
-        return AnalystNoteParseResult(None, "note_unparseable")
+        return None, "note_unparseable"
+    return payload, None
+
+
+def parse_analyst_note_diagnostic(content: str) -> AnalystNoteParseResult:
+    """Parse recognized fields only; unknown keys are counted then discarded."""
+
+    payload, failure_code = extract_one_object(content)
+    if payload is None:
+        return AnalystNoteParseResult(None, failure_code or "note_unparseable")
     if "atoms" in payload:
         atoms_raw = payload.get("atoms")
         if not isinstance(atoms_raw, list) or not atoms_raw:

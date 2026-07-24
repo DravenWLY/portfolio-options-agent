@@ -155,7 +155,7 @@ def test_n4_measurement_first_record_diagnostic_keeps_only_closed_structural_met
 
     assert tuple(diagnostic) == N4_FIRST_RECORD_DIAGNOSTIC_FIELDS
     assert diagnostic == {
-        "parser_failure_code": "note_unparseable",
+        "parser_failure_code": "note_field_empty",
         "finish_reason": "stop",
         "provider_status": "ok",
         "content_empty": False,

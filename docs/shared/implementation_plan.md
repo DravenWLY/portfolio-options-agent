@@ -3707,6 +3707,26 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     One corrected Gemini validation call is authorized to emit only that closed
     diagnostic and must stop before any remaining batch cases; no parser or
     prompt change is authorized in this remediation.
+  - `P36-T7-N4M1-PARSER` analyst-note response extraction (Claude E design,
+    committed `e023c9f`; Codex B surface PASS): a bounded string-aware
+    single-object `extract_one_object` primitive ahead of the shared
+    `parse_analyst_note_diagnostic`, so fenced/prose-wrapped provider output
+    parses to the same atoms as bare JSON while the envelope is discarded.
+    **Scope (corrected after Codex B's 1119/1851 finding):** this narrow fix
+    covers the MEASUREMENT path and the `tool_mediated_runner.py:1127`
+    fall-through only. It does NOT cover full production report generation,
+    which forks earlier at `:1119` (analyst) and `:1851` (PM) with their own
+    bare `json.loads`. Codex C implements the primitive + the 12-case §5
+    matrix (incl. 8b/8c escape cases and the boundary-2 poison test); then
+    Claude G diff review → fresh one-case Gemini re-validation → founder go for
+    the paid 120-case batch. Batch stays stopped until re-validation.
+  - `P36-T7-N4M1-RUNNER-GATE` QUEUED FOLLOW-UP: route
+    `tool_mediated_runner.py:1119` (analyst) and `:1851` (PM) through the same
+    `extract_one_object` primitive, re-proving boundary 2 (envelope discarded)
+    at each site. **REQUIRED before another live PRODUCTION report; NOT required
+    before the synthetic measurement batch.** Owner TBD; sequenced after the
+    batch clears. Full spec in
+    `docs/claude-e-agentic/PHASE_36_T7_N4M1_PARSER_EXTRACTION_CONTRACT.md` §8.
   - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
     review 2026-07-22 returned **PASS**, with one required pre-freeze item.
     Independently verified: protected paths (`v3_value_gates.py`,

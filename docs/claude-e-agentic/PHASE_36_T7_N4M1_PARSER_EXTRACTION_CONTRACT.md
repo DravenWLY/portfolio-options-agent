@@ -14,11 +14,30 @@ one-case live validation returned `finish_reason=stop`, `provider_status=ok`,
 `has_leading_or_trailing_text=true`: valid atoms inside a markdown fence with
 surrounding prose. `json.loads` rejects that at the first backtick.
 
-This is a **production** gap. The same parser runs in the report-generation
-path, and the atomic redesign was only ever exercised against a fake provider
-emitting bare JSON. A real live N4 run fails identically. The measurement gate
+The atomic redesign was only ever exercised against a fake provider emitting
+bare JSON, so this class of failure had never been seen. The measurement gate
 surfaced it at a handful of diagnostic calls, before the paid batch — which is
 what it was for.
+
+**Scope of this fix (corrected after Codex B's surface check, 1119/1851
+confirmed).** Repairing `parse_analyst_note_diagnostic` does **not** by itself
+cover the production report-generation path. The runner has two earlier fork
+points that call their own bare `json.loads` and reject fenced content *before*
+the shared parser is ever reached:
+
+- `tool_mediated_runner.py:1119` — the analyst tool-request / note fork. Fenced
+  content raises at `:1119` and returns `note_unparseable`, never reaching
+  `parse_analyst_note_diagnostic` at `:1127`.
+- `tool_mediated_runner.py:1851` — the PM response fork, identical shape:
+  fenced content returns `None` at `:1852` before any shared parse.
+
+So this slice repairs the **measurement path** (which calls the shared parser
+directly) and the **`:1127` fall-through only** — the latter reached only by
+content that already survived the `:1119` bare `json.loads`, i.e. non-fenced.
+**Full production report coverage requires the runner-gate follow-up (§8):**
+routing `:1119` and `:1851` through the same `extract_one_object` primitive.
+That follow-up is REQUIRED before another live *production* report, and is NOT
+required before the synthetic measurement batch this contract unblocks.
 
 ## 2. The extraction primitive
 
@@ -145,3 +164,28 @@ diff → a fresh one-case Gemini validation confirms real output parses
 end-to-end → Claude G brings the founder the explicit go for the paid 120-case
 batch. The batch stays stopped until then. The §4 prompt nudge follows as its
 own reviewed slice.
+
+## 8. Queued follow-up — runner-gate slice (production coverage)
+
+Logged after Codex B's surface check surfaced the 1119/1851 fork points (§1).
+
+**Slice:** route the runner's analyst response handling
+(`tool_mediated_runner.py:1119`) and PM response handling (`:1851`) through the
+same `extract_one_object` primitive, so fenced provider output is unwrapped
+before their bare `json.loads`, exactly as the shared parser now does. Every
+safety boundary in §2–§3 applies unchanged at both fork points — most
+importantly boundary 2 (envelope discarded; only the parsed dict flows
+forward), which must be re-proven at each site because each composes prose
+independently.
+
+**Gating:**
+- **REQUIRED before another live *production* report.** Until it lands, a real
+  production report with fenced analyst or PM output still fails at `:1119` /
+  `:1851` — a fail-*safe* outcome (reject, not leak), but a functional gap.
+- **NOT required before the synthetic measurement batch** this contract
+  unblocks. The batch drives the measurement path, which already reaches the
+  fixed shared parser.
+
+**Owner:** TBD. **Sequence:** after the batch clears, not folded into the
+narrow parser slice. Mirror this entry in `implementation_plan.md` as a queued
+follow-up so it is not lost once the batch completes.

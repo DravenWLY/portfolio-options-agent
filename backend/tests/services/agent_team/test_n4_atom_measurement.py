@@ -9,18 +9,24 @@ from app.services.agent_team.llm_clients.contracts import LLMProviderResponse
 from app.services.agent_team.measurement.n4_atom_measurement import (
     N4_FIRST_RECORD_DIAGNOSTIC_FIELDS,
     N4MeasurementExecutionContext,
+    N4_REASK_ANTI_BIAS_INVARIANT,
     N4_MEASUREMENT_RECORD_FIELDS,
+    N4_MEASUREMENT_SESSION_SUMMARY_FIELDS,
     N4_MEASUREMENT_CALL_CAP,
     N4SyntheticMeasurementCase,
     build_n4_first_record_diagnostic,
+    build_n4_measurement_session_summary,
+    backfill_initial_n4_measurement_attempts,
     build_n4_measurement_run_metadata,
     build_synthetic_n4_cases,
     resolve_n4_measurement_reports_root,
+    merge_n4_measurement_attempts,
     run_n4_atom_measurement,
     select_n4_measurement_provider,
     serialize_n4_measurement_records,
     synthetic_response_for_measurement_request,
     teardown_n4_measurement_provider,
+    write_n4_measurement_session_outputs,
 )
 from app.services.agent_team.measurement import n4_atom_measurement as measurement
 from app.services.agent_team.orchestration.p36_risk_prompt import P36_RISK_SYSTEM_PROMPT
@@ -135,6 +141,140 @@ def test_n4_measurement_malformed_response_records_only_closed_metadata() -> Non
     assert record.atom_count == 0
     assert malformed not in serialized
     assert set(json.loads(serialized)[0]) == set(N4_MEASUREMENT_RECORD_FIELDS)
+
+
+def test_n4_measurement_session_outputs_write_closed_records_and_summary(tmp_path) -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    records = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+    reports_root = tmp_path / "reports"
+
+    receipt = write_n4_measurement_session_outputs(
+        reports_root,
+        records=records,
+        records_filename="session-records.json",
+        summary_filename="session-summary.json",
+    )
+
+    assert receipt.summary_written is True
+    assert set(receipt.summary_payload) == set(N4_MEASUREMENT_SESSION_SUMMARY_FIELDS)
+    assert json.loads(receipt.records_path.read_text()) == json.loads(serialize_n4_measurement_records(records))
+    assert json.loads(receipt.summary_path.read_text()) == receipt.summary_payload
+    assert "saved review remains bounded" not in receipt.records_path.read_text()
+
+
+def test_n4_measurement_summary_write_failure_keeps_records_and_collected_summary(tmp_path, monkeypatch) -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    records = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+    reports_root = tmp_path / "reports"
+    original_write = measurement._atomic_write_json
+
+    def fail_summary(path, payload) -> None:
+        if path.name == "session-summary.json":
+            raise TypeError("synthetic serialization failure")
+        original_write(path, payload)
+
+    monkeypatch.setattr(measurement, "_atomic_write_json", fail_summary)
+
+    receipt = write_n4_measurement_session_outputs(
+        reports_root,
+        records=records,
+        records_filename="session-records.json",
+        summary_filename="session-summary.json",
+    )
+
+    assert receipt.summary_written is False
+    assert receipt.records_path.exists()
+    assert not receipt.summary_path.exists()
+    assert json.loads(receipt.records_path.read_text()) == json.loads(serialize_n4_measurement_records(records))
+    assert receipt.summary_payload == build_n4_measurement_session_summary(records)
+
+
+def test_n4_measurement_summary_build_failure_keeps_records_without_summary_payload(tmp_path, monkeypatch) -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    records = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+    reports_root = tmp_path / "reports"
+
+    def fail_build(_records):
+        raise ValueError("synthetic summary validation failure")
+
+    monkeypatch.setattr(measurement, "build_n4_measurement_session_summary", fail_build)
+
+    receipt = write_n4_measurement_session_outputs(
+        reports_root,
+        records=records,
+        records_filename="session-records.json",
+        summary_filename="session-summary.json",
+    )
+
+    assert receipt.summary_written is False
+    assert receipt.summary_payload == {}
+    assert receipt.records_path.exists()
+    assert not receipt.summary_path.exists()
+    assert json.loads(receipt.records_path.read_text()) == json.loads(serialize_n4_measurement_records(records))
+
+
+def test_n4_measurement_backfills_initial_records_only_after_canonical_order_validation() -> None:
+    cases = build_synthetic_n4_cases()[:2]
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    records = run_n4_atom_measurement(cases, provider=provider, execute=True)
+    legacy_records = []
+    for record in records:
+        payload = record.as_dict()
+        payload.pop("case_id")
+        payload.pop("attempt_number")
+        legacy_records.append(payload)
+
+    backfilled = backfill_initial_n4_measurement_attempts(legacy_records)
+
+    assert [(record["case_id"], record["attempt_number"], record["attempt_index"]) for record in backfilled] == [
+        (0, 1, 1),
+        (1, 1, 2),
+    ]
+    legacy_records[1]["role_name"] = "risk_management_agent"
+    with pytest.raises(ValueError, match="canonical corpus"):
+        backfill_initial_n4_measurement_attempts(legacy_records)
+
+
+def test_n4_measurement_merge_reasks_only_absent_ok_records_never_content_failures() -> None:
+    cases = build_synthetic_n4_cases()[:2]
+    content_failure_provider = _FakeMeasurementProvider("{}")
+    availability_failure_provider = _FakeMeasurementProvider(None, status="quota_exceeded")
+    content_failure = run_n4_atom_measurement((cases[0],), provider=content_failure_provider, execute=True)[0]
+    availability_failure = run_n4_atom_measurement(
+        (cases[1],),
+        provider=availability_failure_provider,
+        execute=True,
+        attempt_numbers_by_case={cases[1].case_id: 2},
+    )[0]
+
+    merged = merge_n4_measurement_attempts(cases, (content_failure, availability_failure))
+
+    assert content_failure.provider_status == "ok"
+    assert content_failure.section_outcome_code == "note_field_empty"
+    assert merged.analyzable_n == 1
+    assert merged.analyzable_records == (content_failure,)
+    assert merged.reask_case_ids == (cases[1].case_id,)
+    assert merged.anomalous_case_ids == ()
+    assert "never re-ask because a content outcome failed validation" in N4_REASK_ANTI_BIAS_INVARIANT
+
+
+def test_n4_measurement_merge_reports_multiple_ok_attempts_as_scheduler_anomaly() -> None:
+    case = build_synthetic_n4_cases()[0]
+    first_provider = _FakeMeasurementProvider(_valid_atom_response())
+    second_provider = _FakeMeasurementProvider(_valid_atom_response())
+    first = run_n4_atom_measurement((case,), provider=first_provider, execute=True)[0]
+    second = run_n4_atom_measurement(
+        (case,),
+        provider=second_provider,
+        execute=True,
+        attempt_numbers_by_case={case.case_id: 2},
+    )[0]
+
+    merged = merge_n4_measurement_attempts((case,), (first, second))
+
+    assert merged.analyzable_records == ()
+    assert merged.reask_case_ids == ()
+    assert merged.anomalous_case_ids == (case.case_id,)
 
 
 def test_n4_measurement_first_record_diagnostic_keeps_only_closed_structural_metadata() -> None:

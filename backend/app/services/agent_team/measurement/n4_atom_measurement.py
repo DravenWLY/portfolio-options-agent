@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
-from typing import Callable, Iterable, Literal, Protocol
+from typing import Callable, Iterable, Literal, Mapping, Protocol
 
 from app.services.agent_team.auditing.analyst_note import (
     AnalystAtom,
@@ -67,6 +67,8 @@ N4_FIRST_RECORD_DIAGNOSTIC_FIELDS = (
 )
 N4_MEASUREMENT_RECORD_FIELDS = (
     "role_name",
+    "case_id",
+    "attempt_number",
     "attempt_index",
     "corpus_partition",
     "provider_status",
@@ -82,6 +84,19 @@ N4_MEASUREMENT_RECORD_FIELDS = (
     "composed_words_post_drop",
     "window_low",
     "window_high",
+)
+N4_REASK_ANTI_BIAS_INVARIANT = (
+    "Re-ask only when a case has no provider_status=ok record; never re-ask "
+    "because a content outcome failed validation."
+)
+N4_MEASUREMENT_SESSION_SUMMARY_FIELDS = (
+    "record_count",
+    "session_sequence_low",
+    "session_sequence_high",
+    "per_partition_counts",
+    "per_role_counts",
+    "provider_status_counts",
+    "section_outcome_counts",
 )
 
 _ROLE_CODES = frozenset(N4_MEASUREMENT_ROLES)
@@ -185,9 +200,16 @@ class N4SyntheticMeasurementCase:
 
 @dataclass(frozen=True)
 class N4AtomMeasurementRecord:
-    """The complete metadata-only record exported by the measurement runner."""
+    """The complete metadata-only record exported by the measurement runner.
+
+    ``case_id`` is the corpus identity. ``attempt_number`` is the one-based
+    re-ask count for that case. ``attempt_index`` is only a within-session
+    sequence and has no analytic or merge meaning.
+    """
 
     role_name: str
+    case_id: int
+    attempt_number: int
     attempt_index: int
     corpus_partition: str
     provider_status: str
@@ -207,6 +229,8 @@ class N4AtomMeasurementRecord:
     def as_dict(self) -> dict[str, object]:
         return {
             "role_name": self.role_name,
+            "case_id": self.case_id,
+            "attempt_number": self.attempt_number,
             "attempt_index": self.attempt_index,
             "corpus_partition": self.corpus_partition,
             "provider_status": self.provider_status,
@@ -223,6 +247,35 @@ class N4AtomMeasurementRecord:
             "window_low": self.window_low,
             "window_high": self.window_high,
         }
+
+
+@dataclass(frozen=True)
+class N4MeasurementSessionWriteReceipt:
+    """Metadata-only result of independently persisted session outputs.
+
+    ``summary_payload`` is retained in memory only when summary writing fails.
+    A summary-build failure has no payload to retain, but records are already
+    durable and can be used for an offline rebuild without provider content or
+    exception text.
+    """
+
+    records_path: Path
+    summary_path: Path
+    summary_written: bool
+    summary_payload: dict[str, object]
+
+
+@dataclass(frozen=True)
+class N4MeasurementAttemptMerge:
+    """Closed-code merge result for immutable N4 measurement attempts."""
+
+    analyzable_records: tuple[N4AtomMeasurementRecord, ...]
+    reask_case_ids: tuple[int, ...]
+    anomalous_case_ids: tuple[int, ...]
+
+    @property
+    def analyzable_n(self) -> int:
+        return len(self.analyzable_records)
 
 
 @dataclass(frozen=True)
@@ -326,6 +379,7 @@ def run_n4_atom_measurement(
     provider: N4MeasurementProvider | None = None,
     execute: bool = False,
     execution_context: N4MeasurementExecutionContext | None = None,
+    attempt_numbers_by_case: Mapping[int, int] | None = None,
 ) -> tuple[N4AtomMeasurementRecord, ...]:
     """Run only when explicitly enabled; the default path cannot call a provider."""
 
@@ -338,12 +392,90 @@ def run_n4_atom_measurement(
         _validate_execution_containment(execution_context or N4MeasurementExecutionContext())
     records: list[N4AtomMeasurementRecord] = []
     for attempt_index, case in enumerate(case_set, start=1):
+        attempt_number = (attempt_numbers_by_case or {}).get(case.case_id, 1)
+        if not isinstance(attempt_number, int) or isinstance(attempt_number, bool) or attempt_number < 1:
+            raise ValueError("N4 measurement attempt number must be a positive integer")
         if not execute:
-            records.append(_not_executed_record(case, attempt_index))
+            records.append(_not_executed_record(case, attempt_index, attempt_number))
             continue
         assert provider is not None
-        records.append(_execute_case(case, attempt_index, provider))
+        records.append(_execute_case(case, attempt_index, attempt_number, provider))
     return tuple(records)
+
+
+def merge_n4_measurement_attempts(
+    cases: Iterable[N4SyntheticMeasurementCase],
+    attempts: Iterable[N4AtomMeasurementRecord],
+) -> N4MeasurementAttemptMerge:
+    """Merge immutable attempts without re-asking content-gated responses.
+
+    The anti-bias invariant is deliberate: only absence of an ``ok`` provider
+    response schedules a re-ask. A validation or parser result on an ``ok``
+    response stays in the analyzable corpus and is never rolled again.
+    """
+
+    case_sequence = tuple(cases)
+    case_by_id = {case.case_id: case for case in case_sequence}
+    if len(case_by_id) != len(case_sequence):
+        raise ValueError("N4 measurement corpus contains duplicate case ids")
+    grouped: dict[int, list[N4AtomMeasurementRecord]] = {}
+    for record in attempts:
+        case = case_by_id.get(record.case_id)
+        if case is None or case.role_name != record.role_name or case.corpus_partition != record.corpus_partition:
+            raise ValueError("N4 measurement attempt does not match the canonical corpus")
+        grouped.setdefault(record.case_id, []).append(record)
+
+    analyzable: list[N4AtomMeasurementRecord] = []
+    reask_case_ids: list[int] = []
+    anomalous_case_ids: list[int] = []
+    for case_id in sorted(case_by_id):
+        successful = sorted(
+            (record for record in grouped.get(case_id, ()) if record.provider_status == "ok"),
+            key=lambda record: record.attempt_number,
+        )
+        if len(successful) > 1:
+            anomalous_case_ids.append(case_id)
+            continue
+        if successful:
+            analyzable.append(successful[-1])
+        else:
+            reask_case_ids.append(case_id)
+    return N4MeasurementAttemptMerge(
+        analyzable_records=tuple(analyzable),
+        reask_case_ids=tuple(reask_case_ids),
+        anomalous_case_ids=tuple(anomalous_case_ids),
+    )
+
+
+def backfill_initial_n4_measurement_attempts(
+    legacy_records: Iterable[Mapping[str, object]],
+) -> tuple[dict[str, object], ...]:
+    """Backfill the canonical first session only after strict-order validation.
+
+    The initial runner used ``attempt_index = case_id + 1`` while iterating the
+    immutable synthetic corpus in canonical order. This helper proves that
+    relationship against role and partition before adding the ledger fields.
+    """
+
+    cases = build_synthetic_n4_cases()
+    backfilled: list[dict[str, object]] = []
+    for legacy in legacy_records:
+        payload = dict(legacy)
+        attempt_index = payload.get("attempt_index")
+        if not isinstance(attempt_index, int) or isinstance(attempt_index, bool):
+            raise ValueError("legacy N4 attempt index is invalid")
+        case_id = attempt_index - 1
+        if not 0 <= case_id < len(cases):
+            raise ValueError("legacy N4 attempt index is outside the canonical corpus")
+        case = cases[case_id]
+        if payload.get("role_name") != case.role_name or payload.get("corpus_partition") != case.corpus_partition:
+            raise ValueError("legacy N4 attempt order does not match the canonical corpus")
+        payload["case_id"] = case_id
+        payload["attempt_number"] = 1
+        payload = {key: payload[key] for key in N4_MEASUREMENT_RECORD_FIELDS}
+        _validate_record_payload(payload)
+        backfilled.append(payload)
+    return tuple(backfilled)
 
 
 def select_n4_measurement_provider(
@@ -411,27 +543,97 @@ def serialize_n4_measurement_records(
     return json.dumps(selected, sort_keys=True, separators=(",", ":"))
 
 
+def build_n4_measurement_session_summary(
+    records: Iterable[N4AtomMeasurementRecord],
+) -> dict[str, object]:
+    """Build a closed-code session summary from already-collected records."""
+
+    collected = tuple(records)
+    payload = {
+        "record_count": len(collected),
+        "session_sequence_low": min((record.attempt_index for record in collected), default=0),
+        "session_sequence_high": max((record.attempt_index for record in collected), default=0),
+        "per_partition_counts": _closed_count_map(record.corpus_partition for record in collected),
+        "per_role_counts": _closed_count_map(record.role_name for record in collected),
+        "provider_status_counts": _closed_count_map(record.provider_status for record in collected),
+        "section_outcome_counts": _closed_count_map(record.section_outcome_code for record in collected),
+    }
+    _validate_session_summary_payload(payload)
+    return payload
+
+
+def write_n4_measurement_session_outputs(
+    reports_root: Path,
+    *,
+    records: Iterable[N4AtomMeasurementRecord],
+    records_filename: str,
+    summary_filename: str,
+) -> N4MeasurementSessionWriteReceipt:
+    """Write records before summary output so a summary failure is recoverable.
+
+    Both outputs are closed-code JSON. Records persist before either summary
+    construction or summary writing. A summary-write failure preserves the
+    built payload for a later offline retry; a summary-build failure returns an
+    empty payload while leaving records durable for reconstruction.
+    """
+
+    _validate_measurement_reports_root(reports_root)
+    collected = tuple(records)
+    records_path = reports_root / "p36-n4m-1" / "metrics" / records_filename
+    summary_path = reports_root / "p36-n4m-1" / "metrics" / summary_filename
+    record_payload = [record.as_dict() for record in collected]
+    for record in record_payload:
+        _validate_record_payload(record)
+    _atomic_write_json(records_path, record_payload)
+    try:
+        summary_payload = build_n4_measurement_session_summary(collected)
+    except (TypeError, ValueError):
+        return N4MeasurementSessionWriteReceipt(
+            records_path=records_path,
+            summary_path=summary_path,
+            summary_written=False,
+            summary_payload={},
+        )
+    try:
+        _atomic_write_json(summary_path, summary_payload)
+    except (OSError, TypeError, ValueError):
+        return N4MeasurementSessionWriteReceipt(
+            records_path=records_path,
+            summary_path=summary_path,
+            summary_written=False,
+            summary_payload=summary_payload,
+        )
+    return N4MeasurementSessionWriteReceipt(
+        records_path=records_path,
+        summary_path=summary_path,
+        summary_written=True,
+        summary_payload=summary_payload,
+    )
+
+
 def _execute_case(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
+    attempt_number: int,
     provider: N4MeasurementProvider,
 ) -> N4AtomMeasurementRecord:
     try:
-        response = provider.complete(_measurement_request(case, attempt_index, provider))
+        response = provider.complete(_measurement_request(case, attempt_index, attempt_number, provider))
     except TimeoutError:
-        return _provider_record(case, attempt_index, "provider_timeout", "none")
+        return _provider_record(case, attempt_index, attempt_number, "provider_timeout", "none")
     except Exception:
-        return _provider_record(case, attempt_index, "failed", "unknown")
+        return _provider_record(case, attempt_index, attempt_number, "failed", "unknown")
     if response.status != "ok":
-        return _provider_record(case, attempt_index, response.status, _finish_reason(response.finish_reason))
+        return _provider_record(case, attempt_index, attempt_number, response.status, _finish_reason(response.finish_reason))
     finish_reason = _finish_reason(response.finish_reason)
     if finish_reason == "length":
-        return _provider_record(case, attempt_index, "ok", finish_reason, section_outcome_code="note_incomplete_response")
+        return _provider_record(case, attempt_index, attempt_number, "ok", finish_reason, section_outcome_code="note_incomplete_response")
     parsed = parse_analyst_note_diagnostic(response.content_markdown or "")
     if parsed.note is None or not parsed.note.atoms:
         return _provider_record(
             case,
             attempt_index,
+            attempt_number,
             "ok",
             finish_reason,
             section_outcome_code=parsed.failure_code or "note_unparseable",
@@ -439,6 +641,7 @@ def _execute_case(
     return _evaluate_atoms(
         case,
         attempt_index,
+        attempt_number,
         provider_status="ok",
         finish_reason=finish_reason,
         atoms=parsed.note.atoms,
@@ -448,6 +651,7 @@ def _execute_case(
 def _evaluate_atoms(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
+    attempt_number: int,
     *,
     provider_status: str,
     finish_reason: str,
@@ -470,6 +674,8 @@ def _evaluate_atoms(
     )
     return N4AtomMeasurementRecord(
         role_name=case.role_name,
+        case_id=case.case_id,
+        attempt_number=attempt_number,
         attempt_index=attempt_index,
         corpus_partition=case.corpus_partition,
         provider_status=provider_status,
@@ -488,13 +694,18 @@ def _evaluate_atoms(
     )
 
 
-def _not_executed_record(case: N4SyntheticMeasurementCase, attempt_index: int) -> N4AtomMeasurementRecord:
-    return _provider_record(case, attempt_index, "skipped", "none")
+def _not_executed_record(
+    case: N4SyntheticMeasurementCase,
+    attempt_index: int,
+    attempt_number: int,
+) -> N4AtomMeasurementRecord:
+    return _provider_record(case, attempt_index, attempt_number, "skipped", "none")
 
 
 def _provider_record(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
+    attempt_number: int,
     provider_status: str,
     finish_reason: str,
     *,
@@ -502,6 +713,8 @@ def _provider_record(
 ) -> N4AtomMeasurementRecord:
     return N4AtomMeasurementRecord(
         role_name=case.role_name,
+        case_id=case.case_id,
+        attempt_number=attempt_number,
         attempt_index=attempt_index,
         corpus_partition=case.corpus_partition,
         provider_status=provider_status if provider_status in LLM_PROVIDER_STATUSES else "failed",
@@ -523,10 +736,14 @@ def _provider_record(
 def _measurement_request(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
+    attempt_number: int,
     provider: N4MeasurementProvider,
 ) -> LLMProviderRequest:
     return LLMProviderRequest(
-        request_id=f"p36_n4_measurement_{case.role_name}_{attempt_index}",
+        request_id=(
+            f"p36_n4_measurement_{case.role_name}_case_{case.case_id}_"
+            f"attempt_{attempt_number}_sequence_{attempt_index}"
+        ),
         role_name=case.role_name,  # type: ignore[arg-type]
         messages=(
             LLMProviderMessage(role="system", content=_system_prompt(case.role_name)),
@@ -793,8 +1010,17 @@ def _validate_record_payload(record: dict[str, object]) -> None:
         if key == "per_atom_outcome_codes" and not all(item in _OUTCOME_CODES for item in value):
             raise ValueError("measurement record contains an unsupported atom outcome")
         if key not in {"role_name", "corpus_partition", "provider_status", "finish_reason", "section_outcome_code", "per_atom_function_codes", "per_atom_claim_types", "per_atom_outcome_codes"}:
-            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+            nullable = {"composed_words_pre_drop", "composed_words_post_drop", "window_low", "window_high"}
+            if (value is None and key not in nullable) or (
+                value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0)
+            ):
                 raise ValueError("measurement record contains a non-integer metric")
+    if not 0 <= record["case_id"] < N4_MEASUREMENT_CALL_CAP:
+        raise ValueError("measurement record contains an invalid case id")
+    if record["attempt_number"] < 1:
+        raise ValueError("measurement record contains an invalid attempt number")
+    if record["attempt_index"] < 1:
+        raise ValueError("measurement record contains an invalid session sequence")
 
 
 def _validate_execution_containment(context: N4MeasurementExecutionContext) -> None:
@@ -846,3 +1072,48 @@ def _validate_first_record_diagnostic(payload: dict[str, object]) -> None:
         raise ValueError("first-record diagnostic contains an unsupported content-length bucket")
     if not all(isinstance(payload[key], bool) for key in ("content_empty", "json_object_found", "wrapped_in_code_fence", "has_leading_or_trailing_text")):
         raise ValueError("first-record diagnostic contains an invalid structural flag")
+
+
+def _closed_count_map(values: Iterable[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _validate_measurement_reports_root(reports_root: Path) -> None:
+    if not reports_root.is_absolute() or reports_root.name != "reports":
+        raise ValueError("N4 measurement outputs require an absolute reports root")
+
+
+def _validate_session_summary_payload(payload: dict[str, object]) -> None:
+    if tuple(payload) != N4_MEASUREMENT_SESSION_SUMMARY_FIELDS:
+        raise ValueError("measurement session summary contains unsupported fields")
+    for key in ("record_count", "session_sequence_low", "session_sequence_high"):
+        value = payload[key]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError("measurement session summary contains an invalid count")
+    allowed_by_field = {
+        "per_partition_counts": _PARTITION_CODES,
+        "per_role_counts": _ROLE_CODES,
+        "provider_status_counts": frozenset(LLM_PROVIDER_STATUSES),
+        "section_outcome_counts": _OUTCOME_CODES,
+    }
+    for key, allowed_values in allowed_by_field.items():
+        counts = payload[key]
+        if not isinstance(counts, dict) or not all(
+            isinstance(code, str)
+            and code in allowed_values
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and count >= 0
+            for code, count in counts.items()
+        ):
+            raise ValueError("measurement session summary contains an invalid closed count map")
+
+
+def _atomic_write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+    temporary.replace(path)

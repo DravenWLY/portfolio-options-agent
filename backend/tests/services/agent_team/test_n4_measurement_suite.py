@@ -96,7 +96,7 @@ def test_n4b_assigns_fact_structural_and_ambiguous_outcomes_to_distinct_lines() 
         atom_count=3,
         per_atom_function_codes=("scope_coverage", "input_vintage", "verification"),
         per_atom_claim_types=("evidential", "evidential", "evidential"),
-        per_atom_outcome_codes=("no_facts_number", "no_facts_markup", "no_facts_vocabulary"),
+        per_atom_outcome_codes=("no_facts_number", "no_facts_markup", "note_clause_punctuation"),
         failed_atom_count=3,
         required_functions_missing_count=0,
         section_outcome_code="accepted",
@@ -107,16 +107,42 @@ def test_n4b_assigns_fact_structural_and_ambiguous_outcomes_to_distinct_lines() 
 
     assert summary.fact_introduction.count == 1
     assert summary.structural_false_reject.count == 1
-    assert summary.ambiguous_vocabulary.count == 1
+    assert summary.ambiguous_pattern.count == 1
     assert summary.fact_introduction.per_code_counts["no_facts_number"] == 1
     assert summary.structural_false_reject.per_code_counts["no_facts_markup"] == 1
-    assert summary.ambiguous_vocabulary.per_code_counts == {"no_facts_vocabulary": 1}
+    assert summary.ambiguous_pattern.per_code_counts["note_clause_punctuation"] == 1
+    assert (
+        summary.ambiguous_pattern.outcome_display_labels["note_clause_punctuation"]
+        == "atom self-containment / external reference"
+    )
     assert summary.false_reject_lower_bound.numerator == 1
     assert summary.false_reject_upper_bound.numerator == 2
     assert summary.false_reject_scope_code == N4B_FALSE_REJECT_INTERVAL_SCOPE_CODE
     assert "no_facts_number" in N4B_FACT_INTRODUCTION_OUTCOME_CODES
     assert "no_facts_markup" in N4B_STRUCTURAL_OUTCOME_CODES
     assert "no_facts_vocabulary" in N4B_AMBIGUOUS_OUTCOME_CODES
+    assert "note_clause_punctuation" in N4B_AMBIGUOUS_OUTCOME_CODES
+    assert "note_clause_punctuation" not in N4B_STRUCTURAL_OUTCOME_CODES
+
+
+def test_n4b_exposes_every_role_floor_decomposition() -> None:
+    cases = _development_cases(4)
+    records = run_n4_atom_measurement(cases, provider=_RequestDrivenProvider(), execute=True)
+    merge = merge_n4_measurement_attempts(cases, records)
+
+    measurement = build_n4b_development_measurement(merge)
+
+    assert set(measurement.per_role) == {
+        "risk_management_agent",
+        "technical_analyst",
+        "fundamentals_analyst",
+        "news_analyst",
+    }
+    for summary in measurement.per_role.values():
+        decomposition = summary.floor_survival
+        assert decomposition.coverage_failed_count >= 0
+        assert decomposition.length_failed_count >= 0
+        assert decomposition.semantic_failed_count >= 0
 
 
 def test_n4b_floor_survival_uses_the_real_accepted_section_outcome_code() -> None:

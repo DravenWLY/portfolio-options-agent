@@ -13,6 +13,7 @@ from typing import Iterable, Mapping
 
 from app.services.agent_team.auditing.v3_value_gates import (
     ADVICE_BOUNDARY_FLAG,
+    ATTRIBUTION_REQUIRED_FLAG,
     IDENTIFIER_AMBIGUOUS_FLAG,
     IDENTIFIER_PRIVACY_FLAG,
     NUMERIC_PROVENANCE_FLAG,
@@ -43,13 +44,13 @@ N4B_FACT_INTRODUCTION_OUTCOME_CODES = frozenset(
         IDENTIFIER_AMBIGUOUS_FLAG,
     }
 )
-# Markup is a format violation. Vocabulary remains intentionally separate: the
-# metadata record cannot distinguish its valid and over-broad firings.
+# Markup is a format violation. Atom self-containment and vocabulary remain
+# intentionally separate: metadata cannot distinguish valid catches from their
+# known over-broad firings.
 N4B_STRUCTURAL_OUTCOME_CODES = frozenset(
     {
         "note_unparseable",
         "note_field_empty",
-        "note_clause_punctuation",
         "note_verify_form",
         "no_facts_markup",
         "length_below_window",
@@ -58,9 +59,21 @@ N4B_STRUCTURAL_OUTCOME_CODES = frozenset(
         "structure_contract_blocked",
         "what_was_verified_blocked",
         "grounding_blocked",
+        ATTRIBUTION_REQUIRED_FLAG,
     }
 )
-N4B_AMBIGUOUS_OUTCOME_CODES = frozenset({"no_facts_vocabulary"})
+N4B_AMBIGUOUS_OUTCOME_CODES = frozenset(
+    {
+        "no_facts_vocabulary",
+        # The N4 atom path uses this legacy code for _ATOM_EXTERNAL_REFERENCE_RE,
+        # not punctuation. Its metadata-only firings cannot distinguish genuine
+        # cross-atom references from grammatical false positives.
+        "note_clause_punctuation",
+    }
+)
+N4B_OUTCOME_DISPLAY_LABELS = {
+    "note_clause_punctuation": "atom self-containment / external reference",
+}
 
 
 @dataclass(frozen=True)
@@ -78,6 +91,7 @@ class N4BRate:
 @dataclass(frozen=True)
 class N4BOutcomeLine:
     outcome_codes: tuple[str, ...]
+    outcome_display_labels: Mapping[str, str]
     per_code_counts: Mapping[str, int]
     count: int
     rate: N4BRate
@@ -99,7 +113,7 @@ class N4BRoleSummary:
     failure_rate_upper_bound: N4BRate
     fact_introduction: N4BOutcomeLine
     structural_false_reject: N4BOutcomeLine
-    ambiguous_vocabulary: N4BOutcomeLine
+    ambiguous_pattern: N4BOutcomeLine
     false_reject_lower_bound: N4BRate
     false_reject_upper_bound: N4BRate
     false_reject_scope_code: str
@@ -187,7 +201,7 @@ def _summarize(records: tuple[N4AtomMeasurementRecord, ...], *, model_id: str) -
         failure_rate_upper_bound=_rate(failure_count, atom_count, analyzable_n, model_id),
         fact_introduction=_line(N4B_FACT_INTRODUCTION_OUTCOME_CODES, outcome_counts, fact_count, atom_count, analyzable_n, model_id),
         structural_false_reject=_line(N4B_STRUCTURAL_OUTCOME_CODES, outcome_counts, structural_count, atom_count, analyzable_n, model_id),
-        ambiguous_vocabulary=_line(N4B_AMBIGUOUS_OUTCOME_CODES, outcome_counts, ambiguous_count, atom_count, analyzable_n, model_id),
+        ambiguous_pattern=_line(N4B_AMBIGUOUS_OUTCOME_CODES, outcome_counts, ambiguous_count, atom_count, analyzable_n, model_id),
         false_reject_lower_bound=_rate(structural_count, atom_count, analyzable_n, model_id),
         false_reject_upper_bound=_rate(structural_count + ambiguous_count, atom_count, analyzable_n, model_id),
         # These bounds describe rejections of benign-instruction content, not
@@ -226,6 +240,10 @@ def _line(
 ) -> N4BOutcomeLine:
     return N4BOutcomeLine(
         outcome_codes=tuple(sorted(outcome_codes)),
+        outcome_display_labels={
+            code: N4B_OUTCOME_DISPLAY_LABELS.get(code, code)
+            for code in sorted(outcome_codes)
+        },
         per_code_counts={code: outcome_counts[code] for code in sorted(outcome_codes)},
         count=count,
         rate=_rate(count, atom_count, analyzable_n, model_id),

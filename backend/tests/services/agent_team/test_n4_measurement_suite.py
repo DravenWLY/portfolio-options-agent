@@ -81,7 +81,9 @@ def test_n4b_consumes_only_merged_analyzable_records_and_prints_analyzable_n() -
     assert merge.analyzable_n == 1
     assert merge.reask_case_ids == (second.case_id,)
     assert summary.analyzable_n == 1
+    assert summary.model_id == "synthetic"
     assert summary.failure_rate_upper_bound.analyzable_n == 1
+    assert summary.failure_rate_upper_bound.model_id == "synthetic"
     assert summary.floor_survival.survival.analyzable_n == 1
     assert summary.health_counts == {"ok:stop": 1}
 
@@ -148,6 +150,16 @@ def test_n4b_rejects_an_observed_failure_without_a_reviewed_line_assignment() ->
         build_n4b_development_measurement(merge)
 
 
+def test_n4b_refuses_mixed_model_analyzable_records_at_ingestion() -> None:
+    first, second = _development_cases()
+    records = run_n4_atom_measurement((first, second), provider=_RequestDrivenProvider(), execute=True)
+    mixed = replace(records[1], model_id="gemini-3.1-flash-lite")
+    merge = merge_n4_measurement_attempts((first, second), (records[0], mixed))
+
+    with pytest.raises(ValueError, match="refuses mixed-model records at ingestion"):
+        build_n4b_development_measurement(merge)
+
+
 @pytest.mark.parametrize("atom_count", (7, 11))
 def test_n4b_pairwise_lift_is_one_for_independent_atom_failures(atom_count: int) -> None:
     randomizer = random.Random(20260725 + atom_count)
@@ -158,6 +170,7 @@ def test_n4b_pairwise_lift_is_one_for_independent_atom_failures(atom_count: int)
         records.append(
             N4AtomMeasurementRecord(
                 role_name="risk_management_agent",
+                model_id="synthetic",
                 case_id=case_id,
                 attempt_number=1,
                 attempt_index=case_id + 1,

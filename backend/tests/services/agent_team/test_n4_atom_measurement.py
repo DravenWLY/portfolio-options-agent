@@ -9,6 +9,7 @@ from app.services.agent_team.llm_clients.contracts import LLMProviderResponse
 from app.services.agent_team.measurement.n4_atom_measurement import (
     N4_FIRST_RECORD_DIAGNOSTIC_FIELDS,
     N4MeasurementExecutionContext,
+    N4_MEASUREMENT_MODEL_IDS,
     N4_REASK_ANTI_BIAS_INVARIANT,
     N4_MEASUREMENT_RECORD_FIELDS,
     N4_MEASUREMENT_SESSION_SUMMARY_FIELDS,
@@ -17,6 +18,7 @@ from app.services.agent_team.measurement.n4_atom_measurement import (
     build_n4_first_record_diagnostic,
     build_n4_measurement_session_summary,
     backfill_initial_n4_measurement_attempts,
+    backfill_n4_measurement_model_id,
     build_n4_measurement_run_metadata,
     build_synthetic_n4_cases,
     resolve_n4_measurement_reports_root,
@@ -122,12 +124,35 @@ def test_n4_measurement_fake_provider_records_accepted_atom_metadata_only() -> N
     (record,) = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
 
     assert record.section_outcome_code == "accepted"
+    assert record.model_id == "synthetic"
     assert record.per_atom_outcome_codes == ("accepted",) * 4
     assert record.required_functions_missing_count == 0
     assert record.composed_words_pre_drop is not None
     assert record.composed_words_post_drop is not None
     assert (record.window_low, record.window_high) == (125, 450)
     assert provider.requests[0].messages[0].content == P36_RISK_SYSTEM_PROMPT
+
+
+def test_n4_measurement_records_only_a_reviewed_google_model_id_before_the_call() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    provider.provider_name = "google"
+    provider.model = "gemini-3.1-flash-lite"
+
+    (record,) = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+
+    assert record.model_id == "gemini-3.1-flash-lite"
+    assert len(provider.requests) == 1
+
+
+def test_n4_measurement_rejects_an_unreviewed_google_model_before_the_call() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    provider.provider_name = "google"
+    provider.model = "unreviewed-google-model"
+
+    with pytest.raises(ValueError, match="unreviewed model"):
+        run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+
+    assert provider.requests == []
 
 
 def test_n4_measurement_malformed_response_records_only_closed_metadata() -> None:
@@ -230,9 +255,35 @@ def test_n4_measurement_backfills_initial_records_only_after_canonical_order_val
         (0, 1, 1),
         (1, 1, 2),
     ]
+    assert {record["model_id"] for record in backfilled} == {"gemini-2.5-flash-lite"}
     legacy_records[1]["role_name"] = "risk_management_agent"
     with pytest.raises(ValueError, match="canonical corpus"):
         backfill_initial_n4_measurement_attempts(legacy_records)
+
+
+def test_n4_measurement_backfills_one_closed_model_id_without_mutating_legacy_records() -> None:
+    provider = _FakeMeasurementProvider(_valid_atom_response())
+    (record,) = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+    legacy = record.as_dict()
+    legacy.pop("model_id")
+
+    (backfilled,) = backfill_n4_measurement_model_id((legacy,), model_id="gemini-2.5-flash-lite")
+
+    assert "model_id" not in legacy
+    assert backfilled["model_id"] == "gemini-2.5-flash-lite"
+    assert set(backfilled) == set(N4_MEASUREMENT_RECORD_FIELDS)
+    with pytest.raises(ValueError, match="already model-labeled"):
+        backfill_n4_measurement_model_id((backfilled,), model_id="gemini-2.5-flash-lite")
+    with pytest.raises(ValueError, match="reviewed live model"):
+        backfill_n4_measurement_model_id((legacy,), model_id="unreviewed-model")
+    malformed = dict(legacy, role_name="news_analyst")
+    with pytest.raises(ValueError, match="canonical corpus"):
+        backfill_n4_measurement_model_id((malformed,), model_id="gemini-2.5-flash-lite")
+    assert N4_MEASUREMENT_MODEL_IDS == {
+        "synthetic",
+        "gemini-2.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    }
 
 
 def test_n4_measurement_merge_reasks_only_absent_ok_records_never_content_failures() -> None:

@@ -67,6 +67,7 @@ N4_FIRST_RECORD_DIAGNOSTIC_FIELDS = (
 )
 N4_MEASUREMENT_RECORD_FIELDS = (
     "role_name",
+    "model_id",
     "case_id",
     "attempt_number",
     "attempt_index",
@@ -84,6 +85,13 @@ N4_MEASUREMENT_RECORD_FIELDS = (
     "composed_words_post_drop",
     "window_low",
     "window_high",
+)
+N4_MEASUREMENT_MODEL_IDS = frozenset(
+    {
+        "synthetic",
+        "gemini-2.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    }
 )
 N4_REASK_ANTI_BIAS_INVARIANT = (
     "Re-ask only when a case has no provider_status=ok record; never re-ask "
@@ -208,6 +216,7 @@ class N4AtomMeasurementRecord:
     """
 
     role_name: str
+    model_id: str
     case_id: int
     attempt_number: int
     attempt_index: int
@@ -229,6 +238,7 @@ class N4AtomMeasurementRecord:
     def as_dict(self) -> dict[str, object]:
         return {
             "role_name": self.role_name,
+            "model_id": self.model_id,
             "case_id": self.case_id,
             "attempt_number": self.attempt_number,
             "attempt_index": self.attempt_index,
@@ -396,7 +406,7 @@ def run_n4_atom_measurement(
         if not isinstance(attempt_number, int) or isinstance(attempt_number, bool) or attempt_number < 1:
             raise ValueError("N4 measurement attempt number must be a positive integer")
         if not execute:
-            records.append(_not_executed_record(case, attempt_index, attempt_number))
+            records.append(_not_executed_record(case, attempt_index, attempt_number, model_id="synthetic"))
             continue
         assert provider is not None
         records.append(_execute_case(case, attempt_index, attempt_number, provider))
@@ -449,6 +459,8 @@ def merge_n4_measurement_attempts(
 
 def backfill_initial_n4_measurement_attempts(
     legacy_records: Iterable[Mapping[str, object]],
+    *,
+    model_id: str = "gemini-2.5-flash-lite",
 ) -> tuple[dict[str, object], ...]:
     """Backfill the canonical first session only after strict-order validation.
 
@@ -457,6 +469,8 @@ def backfill_initial_n4_measurement_attempts(
     relationship against role and partition before adding the ledger fields.
     """
 
+    if model_id not in N4_MEASUREMENT_MODEL_IDS or model_id == "synthetic":
+        raise ValueError("N4 measurement backfill requires a reviewed live model id")
     cases = build_synthetic_n4_cases()
     backfilled: list[dict[str, object]] = []
     for legacy in legacy_records:
@@ -472,6 +486,40 @@ def backfill_initial_n4_measurement_attempts(
             raise ValueError("legacy N4 attempt order does not match the canonical corpus")
         payload["case_id"] = case_id
         payload["attempt_number"] = 1
+        payload["model_id"] = model_id
+        payload = {key: payload[key] for key in N4_MEASUREMENT_RECORD_FIELDS}
+        _validate_record_payload(payload)
+        backfilled.append(payload)
+    return tuple(backfilled)
+
+
+def backfill_n4_measurement_model_id(
+    legacy_records: Iterable[Mapping[str, object]],
+    *,
+    model_id: str,
+) -> tuple[dict[str, object], ...]:
+    """Add one reviewed model id to legacy records without mutating them.
+
+    A fresh labeled ledger is returned so the original collected records remain
+    immutable. The caller must select a single reviewed model id for the entire
+    source ledger; mixed-model pooling is rejected by N4-B at ingestion.
+    """
+
+    if model_id not in N4_MEASUREMENT_MODEL_IDS or model_id == "synthetic":
+        raise ValueError("N4 measurement backfill requires a reviewed live model id")
+    cases_by_id = {case.case_id: case for case in build_synthetic_n4_cases()}
+    backfilled: list[dict[str, object]] = []
+    for legacy in legacy_records:
+        payload = dict(legacy)
+        if "model_id" in payload:
+            raise ValueError("N4 measurement record is already model-labeled")
+        case_id = payload.get("case_id")
+        if not isinstance(case_id, int) or isinstance(case_id, bool) or case_id not in cases_by_id:
+            raise ValueError("legacy N4 model backfill has an invalid canonical case id")
+        case = cases_by_id[case_id]
+        if payload.get("role_name") != case.role_name or payload.get("corpus_partition") != case.corpus_partition:
+            raise ValueError("legacy N4 model backfill does not match the canonical corpus")
+        payload["model_id"] = model_id
         payload = {key: payload[key] for key in N4_MEASUREMENT_RECORD_FIELDS}
         _validate_record_payload(payload)
         backfilled.append(payload)
@@ -617,23 +665,25 @@ def _execute_case(
     attempt_number: int,
     provider: N4MeasurementProvider,
 ) -> N4AtomMeasurementRecord:
+    model_id = _measurement_model_id(provider)
     try:
         response = provider.complete(_measurement_request(case, attempt_index, attempt_number, provider))
     except TimeoutError:
-        return _provider_record(case, attempt_index, attempt_number, "provider_timeout", "none")
+        return _provider_record(case, attempt_index, attempt_number, model_id, "provider_timeout", "none")
     except Exception:
-        return _provider_record(case, attempt_index, attempt_number, "failed", "unknown")
+        return _provider_record(case, attempt_index, attempt_number, model_id, "failed", "unknown")
     if response.status != "ok":
-        return _provider_record(case, attempt_index, attempt_number, response.status, _finish_reason(response.finish_reason))
+        return _provider_record(case, attempt_index, attempt_number, model_id, response.status, _finish_reason(response.finish_reason))
     finish_reason = _finish_reason(response.finish_reason)
     if finish_reason == "length":
-        return _provider_record(case, attempt_index, attempt_number, "ok", finish_reason, section_outcome_code="note_incomplete_response")
+        return _provider_record(case, attempt_index, attempt_number, model_id, "ok", finish_reason, section_outcome_code="note_incomplete_response")
     parsed = parse_analyst_note_diagnostic(response.content_markdown or "")
     if parsed.note is None or not parsed.note.atoms:
         return _provider_record(
             case,
             attempt_index,
             attempt_number,
+            model_id,
             "ok",
             finish_reason,
             section_outcome_code=parsed.failure_code or "note_unparseable",
@@ -642,6 +692,7 @@ def _execute_case(
         case,
         attempt_index,
         attempt_number,
+        model_id,
         provider_status="ok",
         finish_reason=finish_reason,
         atoms=parsed.note.atoms,
@@ -652,6 +703,7 @@ def _evaluate_atoms(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
     attempt_number: int,
+    model_id: str,
     *,
     provider_status: str,
     finish_reason: str,
@@ -674,6 +726,7 @@ def _evaluate_atoms(
     )
     return N4AtomMeasurementRecord(
         role_name=case.role_name,
+        model_id=model_id,
         case_id=case.case_id,
         attempt_number=attempt_number,
         attempt_index=attempt_index,
@@ -698,14 +751,17 @@ def _not_executed_record(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
     attempt_number: int,
+    *,
+    model_id: str,
 ) -> N4AtomMeasurementRecord:
-    return _provider_record(case, attempt_index, attempt_number, "skipped", "none")
+    return _provider_record(case, attempt_index, attempt_number, model_id, "skipped", "none")
 
 
 def _provider_record(
     case: N4SyntheticMeasurementCase,
     attempt_index: int,
     attempt_number: int,
+    model_id: str,
     provider_status: str,
     finish_reason: str,
     *,
@@ -713,6 +769,7 @@ def _provider_record(
 ) -> N4AtomMeasurementRecord:
     return N4AtomMeasurementRecord(
         role_name=case.role_name,
+        model_id=model_id,
         case_id=case.case_id,
         attempt_number=attempt_number,
         attempt_index=attempt_index,
@@ -763,6 +820,16 @@ def _measurement_request(
         temperature=0.0,
         metadata={"runner_mode": "n4_measurement"},
     )
+
+
+def _measurement_model_id(provider: N4MeasurementProvider) -> str:
+    """Return the closed measurement model code before any provider call."""
+
+    if provider.provider_name != "google":
+        return "synthetic"
+    if provider.model not in N4_MEASUREMENT_MODEL_IDS - {"synthetic"}:
+        raise ValueError("N4 measurement provider has an unreviewed model id")
+    return provider.model
 
 
 def _system_prompt(role_name: str) -> str:
@@ -995,6 +1062,8 @@ def _validate_record_payload(record: dict[str, object]) -> None:
     for key, value in record.items():
         if key in {"role_name"} and value not in _ROLE_CODES:
             raise ValueError("measurement record contains an unsupported role")
+        if key == "model_id" and value not in N4_MEASUREMENT_MODEL_IDS:
+            raise ValueError("measurement record contains an unsupported model")
         if key == "corpus_partition" and value not in _PARTITION_CODES:
             raise ValueError("measurement record contains an unsupported partition")
         if key == "provider_status" and value not in LLM_PROVIDER_STATUSES:
@@ -1009,7 +1078,7 @@ def _validate_record_payload(record: dict[str, object]) -> None:
             raise ValueError("measurement record contains an unsupported claim type")
         if key == "per_atom_outcome_codes" and not all(item in _OUTCOME_CODES for item in value):
             raise ValueError("measurement record contains an unsupported atom outcome")
-        if key not in {"role_name", "corpus_partition", "provider_status", "finish_reason", "section_outcome_code", "per_atom_function_codes", "per_atom_claim_types", "per_atom_outcome_codes"}:
+        if key not in {"role_name", "model_id", "corpus_partition", "provider_status", "finish_reason", "section_outcome_code", "per_atom_function_codes", "per_atom_claim_types", "per_atom_outcome_codes"}:
             nullable = {"composed_words_pre_drop", "composed_words_post_drop", "window_low", "window_high"}
             if (value is None and key not in nullable) or (
                 value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0)

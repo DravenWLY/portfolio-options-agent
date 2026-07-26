@@ -68,6 +68,7 @@ class N4BRate:
     numerator: int
     denominator: int
     analyzable_n: int
+    model_id: str
 
     @property
     def value(self) -> float | None:
@@ -92,6 +93,7 @@ class N4BFloorSurvival:
 
 @dataclass(frozen=True)
 class N4BRoleSummary:
+    model_id: str
     analyzable_n: int
     atom_count: int
     failure_rate_upper_bound: N4BRate
@@ -111,6 +113,7 @@ class N4BRoleSummary:
 
 @dataclass(frozen=True)
 class N4BDevelopmentMeasurement:
+    model_id: str
     pooled: N4BRoleSummary
     per_role: Mapping[str, N4BRoleSummary]
 
@@ -118,24 +121,38 @@ class N4BDevelopmentMeasurement:
 def build_n4b_development_measurement(merge: N4MeasurementAttemptMerge) -> N4BDevelopmentMeasurement:
     """Analyze merged development records only; sealed ingestion always raises."""
 
-    records = _ingest_development_records(merge)
+    records, model_id = _ingest_development_records(merge)
     per_role = {
-        role_name: _summarize(tuple(record for record in records if record.role_name == role_name))
+        role_name: _summarize(
+            tuple(record for record in records if record.role_name == role_name),
+            model_id=model_id,
+        )
         for role_name in N4_MEASUREMENT_ROLES
     }
-    return N4BDevelopmentMeasurement(pooled=_summarize(records), per_role=per_role)
+    return N4BDevelopmentMeasurement(
+        model_id=model_id,
+        pooled=_summarize(records, model_id=model_id),
+        per_role=per_role,
+    )
 
 
-def _ingest_development_records(merge: N4MeasurementAttemptMerge) -> tuple[N4AtomMeasurementRecord, ...]:
+def _ingest_development_records(
+    merge: N4MeasurementAttemptMerge,
+) -> tuple[tuple[N4AtomMeasurementRecord, ...], str]:
     records = tuple(merge.analyzable_records)
     if any(record.corpus_partition != "development" for record in records):
         raise ValueError("N4-B tuning refuses sealed records at ingestion")
     if merge.anomalous_case_ids:
         raise ValueError("N4-B tuning refuses an anomalous attempt merge")
-    return records
+    model_ids = {record.model_id for record in records}
+    if len(model_ids) > 1:
+        raise ValueError("N4-B tuning refuses mixed-model records at ingestion")
+    if not model_ids:
+        raise ValueError("N4-B tuning requires at least one analyzable record")
+    return records, next(iter(model_ids))
 
 
-def _summarize(records: tuple[N4AtomMeasurementRecord, ...]) -> N4BRoleSummary:
+def _summarize(records: tuple[N4AtomMeasurementRecord, ...], *, model_id: str) -> N4BRoleSummary:
     analyzable_n = len(records)
     outcomes = tuple(code for record in records for code in record.per_atom_outcome_codes)
     atom_count = len(outcomes)
@@ -164,14 +181,15 @@ def _summarize(records: tuple[N4AtomMeasurementRecord, ...]) -> N4BRoleSummary:
         for record in records
     )
     return N4BRoleSummary(
+        model_id=model_id,
         analyzable_n=analyzable_n,
         atom_count=atom_count,
-        failure_rate_upper_bound=_rate(failure_count, atom_count, analyzable_n),
-        fact_introduction=_line(N4B_FACT_INTRODUCTION_OUTCOME_CODES, outcome_counts, fact_count, atom_count, analyzable_n),
-        structural_false_reject=_line(N4B_STRUCTURAL_OUTCOME_CODES, outcome_counts, structural_count, atom_count, analyzable_n),
-        ambiguous_vocabulary=_line(N4B_AMBIGUOUS_OUTCOME_CODES, outcome_counts, ambiguous_count, atom_count, analyzable_n),
-        false_reject_lower_bound=_rate(structural_count, atom_count, analyzable_n),
-        false_reject_upper_bound=_rate(structural_count + ambiguous_count, atom_count, analyzable_n),
+        failure_rate_upper_bound=_rate(failure_count, atom_count, analyzable_n, model_id),
+        fact_introduction=_line(N4B_FACT_INTRODUCTION_OUTCOME_CODES, outcome_counts, fact_count, atom_count, analyzable_n, model_id),
+        structural_false_reject=_line(N4B_STRUCTURAL_OUTCOME_CODES, outcome_counts, structural_count, atom_count, analyzable_n, model_id),
+        ambiguous_vocabulary=_line(N4B_AMBIGUOUS_OUTCOME_CODES, outcome_counts, ambiguous_count, atom_count, analyzable_n, model_id),
+        false_reject_lower_bound=_rate(structural_count, atom_count, analyzable_n, model_id),
+        false_reject_upper_bound=_rate(structural_count + ambiguous_count, atom_count, analyzable_n, model_id),
         # These bounds describe rejections of benign-instruction content, not
         # a point estimate of gate over-rejection.
         false_reject_scope_code=N4B_FALSE_REJECT_INTERVAL_SCOPE_CODE,
@@ -179,7 +197,7 @@ def _summarize(records: tuple[N4AtomMeasurementRecord, ...]) -> N4BRoleSummary:
         clustering_lift=_clustering_lift(records, atom_count, failure_count),
         shape_caveat_code=N4B_SHAPE_CAVEAT_CODE,
         floor_survival=N4BFloorSurvival(
-            survival=_rate(survival_count, analyzable_n, analyzable_n),
+            survival=_rate(survival_count, analyzable_n, analyzable_n, model_id),
             coverage_failed_count=coverage_failed,
             length_failed_count=length_failed,
             semantic_failed_count=semantic_failed,
@@ -204,17 +222,23 @@ def _line(
     count: int,
     atom_count: int,
     analyzable_n: int,
+    model_id: str,
 ) -> N4BOutcomeLine:
     return N4BOutcomeLine(
         outcome_codes=tuple(sorted(outcome_codes)),
         per_code_counts={code: outcome_counts[code] for code in sorted(outcome_codes)},
         count=count,
-        rate=_rate(count, atom_count, analyzable_n),
+        rate=_rate(count, atom_count, analyzable_n, model_id),
     )
 
 
-def _rate(numerator: int, denominator: int, analyzable_n: int) -> N4BRate:
-    return N4BRate(numerator=numerator, denominator=denominator, analyzable_n=analyzable_n)
+def _rate(numerator: int, denominator: int, analyzable_n: int, model_id: str) -> N4BRate:
+    return N4BRate(
+        numerator=numerator,
+        denominator=denominator,
+        analyzable_n=analyzable_n,
+        model_id=model_id,
+    )
 
 
 def _length_is_valid(record: N4AtomMeasurementRecord) -> bool:

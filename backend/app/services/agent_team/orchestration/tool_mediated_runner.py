@@ -104,6 +104,7 @@ from app.services.agent_team.auditing.analyst_note import (
     AnalystNote,
     N4_REQUIRED_ROLE_FUNCTIONS,
     build_analyst_note_diagnostic,
+    check_n4_redundancy_floor,
     parse_analyst_note,
     parse_analyst_note_diagnostic,
     validate_analyst_note,
@@ -136,6 +137,7 @@ _K3_RECOVERY_INSTRUCTIONS: dict[str, str] = {
 _N4_RECOVERY_INSTRUCTIONS: dict[str, str] = {
     "note_unparseable": "Return only the atom JSON object required by the system prompt and no other text.",
     "note_field_empty": "Return atom JSON using only the closed function codes listed in the system prompt, with every required function present.",
+    "note_redundancy_floor": "Provide at least two atoms for each required function listed in the system prompt.",
     "note_clause_punctuation": "Make each atom a self-contained statement with no reference to another atom.",
     "note_verify_form": "Return only atom JSON with the required function, claim-type, and text fields.",
     "no_facts_number": "Write no digits and no spelled quantities. The backend supplies every figure.",
@@ -1250,6 +1252,16 @@ def _complete_n4_analyst_atoms(
     """Compose retained, same-role atoms without changing the downstream gates."""
 
     role_name = deterministic.role_name
+    recovery_code = check_n4_redundancy_floor(atoms, role_name=role_name)
+    if recovery_code is not None:
+        return (
+            _k3_note_withheld(
+                deterministic,
+                ANALYST_NOTE_STRUCTURE_FLAG,
+                analyst_note_failure_code=recovery_code,
+            ),
+            recovery_code,
+        )
     retained, atom_outcomes = validate_n4_atoms(
         atoms,
         role_name=role_name,
@@ -1359,6 +1371,13 @@ def _n4_function_table_rows(
     role_results: tuple[ToolResult, ...],
 ) -> tuple[str, ...]:
     rows: list[str] = []
+    rendered_rows: set[str] = set()
+
+    def append_row(row: str) -> None:
+        if row not in rendered_rows:
+            rows.append(row)
+            rendered_rows.add(row)
+
     for atom in atoms:
         if atom.claim_type != "evidential":
             continue
@@ -1373,7 +1392,7 @@ def _n4_function_table_rows(
             None,
         )
         if result is None:
-            rows.append(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
+            append_row(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
             continue
         fact = next(
             (
@@ -1387,7 +1406,7 @@ def _n4_function_table_rows(
             None,
         )
         if fact is None:
-            rows.append(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
+            append_row(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
             continue
         source = result.source_label or "Frozen saved evidence"
         as_of = result.as_of.date().isoformat() if result.as_of is not None else "as-of unavailable"
@@ -1395,7 +1414,7 @@ def _n4_function_table_rows(
             result.availability,
             "unavailable",
         )
-        rows.append(f"| {label} | {fact['value_label']} | Computed from the saved evidence; {source} {as_of} | {status} |")
+        append_row(f"| {label} | {fact['value_label']} | Computed from the saved evidence; {source} {as_of} | {status} |")
     return tuple(rows) or ("| Frozen evidence status | No reviewed calculation value was available | Computed from the saved evidence; as-of unavailable | unavailable |",)
 
 

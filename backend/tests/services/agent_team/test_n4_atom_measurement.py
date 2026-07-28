@@ -83,7 +83,16 @@ def _valid_atom_response() -> str:
                         "coverage scope and missing context visible for the manual reviewer"
                     ),
                 }
-                for function in ("scope_coverage", "input_vintage", "dominant_limitation", "verification")
+                for function in (
+                    "scope_coverage",
+                    "input_vintage",
+                    "dominant_limitation",
+                    "verification",
+                    "scope_coverage",
+                    "input_vintage",
+                    "dominant_limitation",
+                    "verification",
+                )
             ]
         }
     )
@@ -125,7 +134,7 @@ def test_n4_measurement_fake_provider_records_accepted_atom_metadata_only() -> N
 
     assert record.section_outcome_code == "accepted"
     assert record.model_id == "synthetic"
-    assert record.per_atom_outcome_codes == ("accepted",) * 4
+    assert record.per_atom_outcome_codes == ("accepted",) * 8
     assert record.required_functions_missing_count == 0
     assert record.composed_words_pre_drop is not None
     assert record.composed_words_post_drop is not None
@@ -634,7 +643,7 @@ def test_n4_measurement_uses_current_composer_and_unchanged_validator(monkeypatc
     assert record.section_outcome_code == "accepted"
 
 
-def test_n4_measurement_known_invalid_atom_uses_existing_closed_outcome() -> None:
+def test_n4_measurement_one_invalid_duplicate_preserves_required_coverage() -> None:
     invalid = json.loads(_valid_atom_response())
     invalid["atoms"][0]["text"] = "the saved review contains 7 bounded observations"
     provider = _FakeMeasurementProvider(json.dumps(invalid))
@@ -642,5 +651,20 @@ def test_n4_measurement_known_invalid_atom_uses_existing_closed_outcome() -> Non
     (record,) = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
 
     assert record.per_atom_outcome_codes[0] == "no_facts_number"
-    assert record.required_functions_missing_count == 1
-    assert record.section_outcome_code == "no_facts_number"
+    assert record.required_functions_missing_count == 0
+    assert record.section_outcome_code == "accepted"
+
+
+def test_n4_measurement_redundancy_floor_records_once_without_atom_diagnostics() -> None:
+    payload = json.loads(_valid_atom_response())
+    payload["atoms"] = payload["atoms"][:4]
+    provider = _FakeMeasurementProvider(json.dumps(payload))
+
+    (record,) = run_n4_atom_measurement((_case(),), provider=provider, execute=True)
+
+    assert record.provider_status == "ok"
+    assert record.section_outcome_code == "note_redundancy_floor"
+    assert record.per_atom_function_codes == ()
+    assert record.per_atom_claim_types == ()
+    assert record.per_atom_outcome_codes == ()
+    assert len(provider.requests) == 1

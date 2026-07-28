@@ -253,10 +253,14 @@ connective atom is still a claim and receives the same restrictions."""
 P36_N4_RISK_ROLE_BLOCK = """Return atom JSON for the risk and exposure
 section. Use these closed function codes: scope_coverage, input_vintage,
 dominant_limitation, verification, structure_shape, concentration_context.
-Include at least one atom for scope_coverage, input_vintage,
-dominant_limitation, and verification. The optional functions may be omitted.
-Describe only what the saved review scope can establish and what limits it;
-the backend attaches the corresponding frozen evidence."""
+Include at least two atoms for each required function: scope_coverage,
+input_vintage, dominant_limitation, and verification. The optional functions
+may be omitted. Each required-function atom must be self-contained; the two
+atoms may use either allowed claim type, and claim-type variation is not a
+substitute for the required count. The two atoms for a required function must
+address different aspects or different evidence for that function; do not
+restate the same point. Describe only what the saved review scope can establish
+and what limits it; the backend attaches the corresponding frozen evidence."""
 
 
 def render_p36_risk_system_prompt() -> str:

@@ -15,6 +15,7 @@ from typing import Callable, Iterable, Literal, Mapping, Protocol
 
 from app.services.agent_team.auditing.analyst_note import (
     AnalystAtom,
+    check_n4_redundancy_floor,
     N4_REQUIRED_ROLE_FUNCTIONS,
     N4_ROLE_FUNCTIONS,
     parse_analyst_note_diagnostic,
@@ -117,6 +118,7 @@ _OUTCOME_CODES = frozenset(
         "accepted",
         "note_unparseable",
         "note_field_empty",
+        "note_redundancy_floor",
         "note_clause_punctuation",
         "note_verify_form",
         "no_facts_number",
@@ -688,6 +690,17 @@ def _execute_case(
             finish_reason,
             section_outcome_code=parsed.failure_code or "note_unparseable",
         )
+    redundancy_failure = check_n4_redundancy_floor(parsed.note.atoms, role_name=case.role_name)
+    if redundancy_failure is not None:
+        return _provider_record(
+            case,
+            attempt_index,
+            attempt_number,
+            model_id,
+            "ok",
+            finish_reason,
+            section_outcome_code=redundancy_failure,
+        )
     return _evaluate_atoms(
         case,
         attempt_index,
@@ -851,7 +864,7 @@ def synthetic_response_for_measurement_request(request: LLMProviderRequest) -> s
             "claim_type": "evidential",
             "text": _synthetic_atom_text(function, variant),
         }
-        for function in functions
+        for function in (*functions, *functions)
     ]
     return json.dumps({"atoms": atoms}, separators=(",", ":"))
 

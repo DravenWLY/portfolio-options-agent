@@ -1,9 +1,9 @@
 # Phase 36 T7-N4-R — Required-Function Redundancy Amendment
 
-Status: BLOCKED by Claude G pending B1-B5. B3 is resolved with no claim-type
-constraint. B1 distinctness text is confirmed but awaits incorporation, and
-the exact-duplicate evidence-row suppression rule remains outstanding.
-Design only; no implementation or live calls.
+Status: PASS — Claude G approved the B1 distinctness wording, B3 no-claim-type
+constraint, and exact-duplicate evidence-row suppression rule. Implementation
+is complete in the working tree and awaits Claude G's required diff review
+before commit. No remeasurement or live calls are authorized.
 Owner: Claude E
 Amends: the N4-A atomic contract (redundancy is the survivability mechanism)
 and the K3B/N4 analyst prompts.
@@ -100,12 +100,17 @@ withheld safely.
 ## 2. Optional functions
 
 Optional functions may repeat, appear once, or be absent — Stage 1 does not
-constrain them, Stage 2 never applied to them. Duplicate atoms of any function
-(required or optional) must remain **independently ordered, composed,
-table-routed, and recorded** through the existing closed atom-outcome metadata
-(`per_atom_function_codes` / `per_atom_claim_types` / `per_atom_outcome_codes`,
-in order, no dedup). Codex B's parity review confirmed each consumer tolerates
-duplicates; this amendment adds no dedup and must not introduce one.
+constrain them, Stage 2 never applies to them. Duplicate atoms of any function
+(required or optional) remain independently ordered, composed, and recorded in
+the existing closed atom-outcome metadata (`per_atom_function_codes` /
+`per_atom_claim_types` / `per_atom_outcome_codes`, in parsed order, no dedup).
+
+The deterministic Route D evidence table is the narrow exception: when two
+evidential atoms compose to byte-identical rendered rows, retain the first row
+and suppress each later exact duplicate. This preserves input order for all
+distinct rows and cannot lose information because the suppressed row is
+identical. It does not deduplicate atoms, atom outcomes, diagnostics, or rows
+that differ in any rendered column.
 
 ## 3. Recovery for a Stage-1 failure — production path (closed, static)
 
@@ -164,10 +169,72 @@ enforced as in K2B. The prompt is the *cooperation* mechanism; Stage 1 is the
 prompt without Stage 1 is advisory; Stage 1 without the prompt would just raise
 the re-ask rate (production) and the recorded-failure rate (measurement).
 
+### 4.1 Exact role-block additions
+
+Each analyst role block requests at least two atoms for each required function,
+permits either allowed claim type for either copy, and appends this exact
+advisory sentence:
+
+> The two atoms for a required function must address different aspects or
+> different evidence for that function; do not restate the same point.
+
+The required-function lists are:
+
+| Role | Required functions |
+| --- | --- |
+| Risk Manager | `scope_coverage`, `input_vintage`, `dominant_limitation`, `verification` |
+| Technical Analyst | `window_adequacy`, `recency_against_review`, `dominant_limitation`, `verification` |
+| Fundamentals Analyst | `record_coverage`, `record_recency`, `dominant_limitation`, `verification` |
+| News Analyst | `record_composition`, `record_absence`, `dominant_limitation`, `verification` |
+
+The exact role-block text is:
+
+```text
+Risk Manager
+Include at least two atoms for each required function: scope_coverage,
+input_vintage, dominant_limitation, and verification. The optional functions
+may be omitted. Each required-function atom must be self-contained; the two
+atoms may use either allowed claim type, and claim-type variation is not a
+substitute for the required count. The two atoms for a required function must
+address different aspects or different evidence for that function; do not
+restate the same point.
+
+Technical Analyst
+Include at least two atoms for each required function: window_adequacy,
+recency_against_review, dominant_limitation, and verification. The optional
+functions may be omitted. Each required-function atom must be self-contained;
+the two atoms may use either allowed claim type, and claim-type variation is
+not a substitute for the required count. The two atoms for a required function
+must address different aspects or different evidence for that function; do not
+restate the same point.
+
+Fundamentals Analyst
+Include at least two atoms for each required function: record_coverage,
+record_recency, dominant_limitation, and verification. The optional functions
+may be omitted. Each required-function atom must be self-contained; the two
+atoms may use either allowed claim type, and claim-type variation is not a
+substitute for the required count. The two atoms for a required function must
+address different aspects or different evidence for that function; do not
+restate the same point.
+
+News Analyst
+Include at least two atoms for each required function: record_composition,
+record_absence, dominant_limitation, and verification. The optional functions
+may be omitted. Each required-function atom must be self-contained; the two
+atoms may use either allowed claim type, and claim-type variation is not a
+substitute for the required count. The two atoms for a required function must
+address different aspects or different evidence for that function; do not
+restate the same point.
+```
+
+This is advisory-only. No mechanical near-duplicate validator is authorized;
+the later measurement reports the both-copies-failed rate per required function.
+
 ## 5. Scope — what does NOT change (Codex B's boundary, restated)
 
-- **No Route D composition or evidence-binding change.** Rows stay per-atom,
-  bindings read-only, ordering preserved.
+- **No Route D evidence-binding change.** Bindings remain read-only and
+  function-keyed. Composition suppresses only exact duplicate rendered evidence
+  rows, preserving first occurrence and input order for distinct rows (§2).
 - **No output-gate / existing validator threshold change.** Stage 1 is a *new
   additive list-level structural check*; it alters no per-atom
   no-facts/advice/length rule and no gate constant. (Flagged for Codex B:
@@ -178,7 +245,8 @@ the re-ask rate (production) and the recorded-failure rate (measurement).
   (production) and `_OUTCOME_CODES` (measurement export) — not a schema field.
   The N4 measurement record shape is unchanged; the frozen artifact model is
   untouched.
-- **No dedup, no reordering, no composition of duplicates differently.**
+- **No atom, outcome, or diagnostic dedup and no reordering.** The only
+  presentation-level suppression is exact duplicate evidence rows (§2).
 
 ## 6. Required committed regression tests
 
@@ -200,10 +268,11 @@ committed regressions below.
    is clean).
 4. **Both-copies-lost** — losing both copies of a required function (both fail
    atom-local) withholds safely at Stage 2, no partial/hollow composition.
-5. **Duplicate table rows preserve input order and do not overwrite** — a 2×
-   note's composed table has one row per evidential atom in atom order; no
-   dict-keyed overwrite; the `P36_RISK_TABLE_HEADER` first-pipe-line and
-   single-header rules hold.
+5. **Exact duplicate evidence rows are suppressed without losing order** — a
+   note with two evidential atoms of one function yields exactly one row for
+   that function; no duplicate `(label, value)` pair remains; distinct rows keep
+   first-occurrence/input order; and the `P36_RISK_TABLE_HEADER` first-pipe-line
+   and single-header rules hold.
 6. **Historical frozen artifacts unchanged** — a pre-amendment frozen artifact
    round-trips byte-identical; `analysis_status`/`analyst_atom_outcomes`
    defaults preserved; no migration.
@@ -244,12 +313,9 @@ measurement export vocabulary:
 
 ## 8. Sequence
 
-Codex B re-review (§1 two-stage rule + one-helper/two-consumers, §3.1 the
-measurement record-no-reask path and `_OUTCOME_CODES` addition, §3 the additive
-closed code, §5 the "no validator threshold change" boundary call) → Claude G
-architecture/privacy review (§4 static-prompt amendment content, §3 no-echo
-recovery, §3.1 measurement records no model text, and the survivability claim
-now being enforced rather than advised) → Codex C implements §1/§3/§3.1/§4/§7 +
-the §6 committed regressions → Claude G diff review → the amended prompt + floor
-is what the re-measured 120-case batch tests, and the batch now *measures* the
-floor it enforces.
+Codex B drafted this revision during Claude E's unavailability → Claude G
+architecture/privacy review (§2 exact-duplicate suppression, §4 static-prompt
+wording, §3 no-echo recovery, §3.1 measurement records no model text, and the
+survivability claim) → Codex C implements §1/§3/§3.1/§4/§7 plus the §6 committed
+regressions → Claude G diff review → the amended prompt and floor are what a
+separately authorized re-measured 120-case batch tests.

@@ -49,6 +49,7 @@ _NOTE_FAILURE_CODES = frozenset(
     {
         "note_unparseable",
         "note_field_empty",
+        "note_redundancy_floor",
         "note_clause_punctuation",
         "note_verify_form",
         "no_facts_number",
@@ -370,6 +371,21 @@ def validate_n4_atoms(
         if flag is None:
             retained.append(atom)
     return tuple(retained), tuple(outcomes)
+
+
+def check_n4_redundancy_floor(
+    atoms: tuple[AnalystAtom, ...],
+    *,
+    role_name: str,
+) -> str | None:
+    """Require two raw atoms for every required N4 function before local drops."""
+
+    required = N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    supplied = {function: 0 for function in required}
+    for atom in atoms:
+        if atom.function in supplied:
+            supplied[atom.function] += 1
+    return None if all(count >= 2 for count in supplied.values()) else "note_redundancy_floor"
 
 
 def build_analyst_note_diagnostic(

@@ -242,21 +242,34 @@ P36_N4_PUBLIC_ROLE_BLOCKS: dict[str, str] = {
     "technical_analyst": """Return atom JSON for the saved market-history
 section. Use these closed function codes: window_adequacy,
 recency_against_review, dominant_limitation, verification, range_context,
-volatility_context. Include at least one atom for window_adequacy,
-recency_against_review, dominant_limitation, and verification. The backend
+volatility_context. Include at least two atoms for each required function:
+window_adequacy, recency_against_review, dominant_limitation, and
+verification. The optional functions may be omitted. Each required-function
+atom must be self-contained; the two atoms may use either allowed claim type,
+and claim-type variation is not a substitute for the required count. The two
+atoms for a required function must address different aspects or different
+evidence for that function; do not restate the same point. The backend
 attaches only the matching frozen market-history evidence.""",
     "fundamentals_analyst": """Return atom JSON for the saved reported-record
 section. Use these closed function codes: record_coverage, record_recency,
 dominant_limitation, verification, profile_statement_relation. Include at
-least one atom for record_coverage, record_recency, dominant_limitation, and
-verification. The backend attaches only the matching frozen reported-record
-evidence.""",
+least two atoms for each required function: record_coverage, record_recency,
+dominant_limitation, and verification. The optional functions may be omitted.
+Each required-function atom must be self-contained; the two atoms may use either
+allowed claim type, and claim-type variation is not a substitute for the
+required count. The two atoms for a required function must address different
+aspects or different evidence for that function; do not restate the same point.
+The backend attaches only the matching frozen reported-record evidence.""",
     "news_analyst": """Return atom JSON for the dated record and macro context
 section. Use these closed function codes: record_composition, record_absence,
-dominant_limitation, verification, timing_against_review. Include at least
-one atom for record_composition, record_absence, dominant_limitation, and
-verification. The backend attaches only the matching frozen dated-record
-evidence.""",
+dominant_limitation, verification, timing_against_review. Include at least two
+atoms for each required function: record_composition, record_absence,
+dominant_limitation, and verification. The optional functions may be omitted.
+Each required-function atom must be self-contained; the two atoms may use either
+allowed claim type, and claim-type variation is not a substitute for the
+required count. The two atoms for a required function must address different
+aspects or different evidence for that function; do not restate the same point.
+The backend attaches only the matching frozen dated-record evidence.""",
 }
 
 

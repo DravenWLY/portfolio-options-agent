@@ -105,6 +105,7 @@ from app.services.agent_team.auditing.analyst_note import (
     N4_REQUIRED_ROLE_FUNCTIONS,
     build_analyst_note_diagnostic,
     check_n4_redundancy_floor,
+    extract_one_object,
     parse_analyst_note,
     parse_analyst_note_diagnostic,
     validate_analyst_note,
@@ -1117,16 +1118,15 @@ def _parse_p36_analyst_response_with_failure(
 
     if not content:
         return (), None, "note_unparseable"
-    try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        return (), None, "note_unparseable"
-    if isinstance(parsed, dict) and set(parsed) == {"tool_requests"}:
+    parsed, failure_code = extract_one_object(content)
+    if parsed is None:
+        return (), None, failure_code or "note_unparseable"
+    if set(parsed) == {"tool_requests"}:
         requests = parsed.get("tool_requests")
         if isinstance(requests, list) and requests and all(isinstance(item, dict) for item in requests):
             return tuple(requests), None, None
         return (), None, "note_unparseable"
-    parsed_note = parse_analyst_note_diagnostic(content)
+    parsed_note = parse_analyst_note_diagnostic(json.dumps(parsed, separators=(",", ":")))
     return (), parsed_note.note, parsed_note.failure_code
 
 
@@ -1866,11 +1866,8 @@ def _p36_pm_provider_request(
 def _parse_p36_pm_response(content: str) -> tuple[tuple[dict[str, object], ...], PmSynthesis | None] | None:
     if not content:
         return None
-    try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict):
+    parsed, _failure_code = extract_one_object(content)
+    if parsed is None:
         return None
     if set(parsed) == {"tool_requests"}:
         requests = parsed.get("tool_requests")

@@ -3786,6 +3786,68 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   - Status: triage complete 2026-07-22 by Claude G. N3-A through N3-C ready for
     implementation one slice at a time; N3-D blocked.
 
+### P36-T7 Blackout Checkpoint
+
+- **Blackout review completed by Claude G; its holds remain active except for
+  the separately reviewed R4 regex slice.** Parser extraction is complete at `dbec1e6`; the
+  paid synthetic measurement batch already ran successfully; N4-B is complete
+  at `c2d0973` / `307a62b`. Do not queue them again.
+- `P36-T7-N4-R1` remains blocked on the B1-B5 design inputs and a renewed
+  Claude gate. Codex B may review the parity correction only; no R1 wiring,
+  static-prompt change, or merge is authorized during blackout.
+- **Permitted work only:** R4 external-reference-regex false-positive
+  measurement and narrowing proposal; B1 prompt-replacement draft; B3
+  claim-type-pair viability evaluation; structure-contract diagnosis from
+  existing development records; development-prose adjudication; R3
+  self-containment outcome-code draft; and Codex C drafts of N4-R1 regressions
+  1, 2, 4, 6, and 7. These remain offline, synthetic-only, zero-provider-call,
+  and subject to later Claude review.
+- `P36-T7-N4-R B1/B3`: Codex B blackout draft recorded at
+  `docs/codex-b-architecture/PHASE_36_T7_N4R_B1_B3_BLACKOUT_DRAFT.md`.
+  Claude G accepted B3: redundancy counts atoms irrespective of claim type,
+  because requiring one evidential and one connective copy could leave a
+  retained function without its Route D evidence row. B1 now includes the
+  confirmed advisory distinctness sentence; no mechanical similarity gate is
+  authorized. The amendment still awaits incorporation of B1 and the rule that
+  exact-duplicate evidence rows are suppressed while preserving first
+  occurrence and input order.
+- `P36-T7-N4-R3`: Codex B blackout draft recorded at
+  `docs/codex-b-architecture/PHASE_36_T7_N4_R3_SELF_CONTAINMENT_OUTCOME_DRAFT.md`.
+  It proposes the additive closed code `note_external_reference` while keeping
+  the existing regex, drop behavior, recovery budget, and ambiguous measurement
+  classification unchanged. Implementation remains held for Claude review.
+- `P36-T7-N4-R4` blackout measurement: Codex C completed the permitted
+  development-only false-positive measurement and candidate-pattern probe with
+  zero provider calls and no production edits at
+  `docs/codex-c-architecture/PHASE_36_T7_N4_R4_REGEX_MEASUREMENT.md`. Claude G
+  accepted the methodology as development-only, not sealed validation, and
+  authorized R4 as the next separately reviewed slice: the regex change plus
+  paired benign/external canaries only, with no remeasurement and a diff review
+  before commit. Claude G did not independently inspect the underlying prose.
+- `P36-T7-N4 development adjudication`: Codex G completed the permitted
+  development-only review without accessing the sealed holdout at
+  `docs/codex-g-evaluation/PHASE_36_T7_N4_DEVELOPMENT_ADJUDICATION.md`. Claude G
+  accepted its methodology and cross-document consistency but did not verify
+  the individual adjudications. The structure code is entirely the
+  insufficient-composed-length cause, not a third independent problem. The two
+  root causes are atom under-yield and the over-broad regex. Future development
+  measurements must persist their complete metadata partition; this process
+  correction does not authorize remeasurement.
+- `P36-T7-N4-R1 regression drafts`: Codex C drafted regressions 1, 2, 4, 6,
+  and 7 only at
+  `docs/codex-c-architecture/PHASE_36_T7_N4R_REGRESSION_DRAFTS.md`; regression
+  5 remains intentionally omitted. Codex B corrected the historical-readback
+  example to use the actual frozen atom-outcome model, exclude the intentionally
+  fresh `report_built_at` field from projection equality, and avoid
+  disconnected provider/source monkeypatches. The document remains a
+  non-executable blackout draft; no test or production wiring is authorized.
+- **Hard holds:** no sealed-holdout access, no re-measurement batch, no live
+  provider call, no live production report, no static-prompt or runner-gate
+  change, and no founder-facing number or interpretation. The sealed acceptance
+  pass is one-shot and must remain unopened until the amended suite is reviewed.
+  The sole exception is the separately reviewed R4 regex edit with paired
+  regressions and Claude G diff review before commit.
+
 ## Coordination Checkpoint
 
 Checkpoint status: the accepted P29B public-evidence, Reports, Skyframe, and

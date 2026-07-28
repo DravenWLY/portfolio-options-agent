@@ -469,8 +469,17 @@ def _has_noninitial_proper_noun(value: str) -> bool:
 
 
 _ATOM_EXTERNAL_REFERENCE_RE = re.compile(
-    r"(?:\b(?:this|that|these|those|it|they|the former|first|second|finally)\b|"
-    r"^(?:however|by contrast|therefore|as a result|in addition)\b)",
+    r"(?:"
+    r"\b(?:the\s+former|the\s+latter)\b|"
+    r"\b(?:previous|preceding|prior|earlier|above|below|next|following)\s+"
+    r"(?:atom|point|statement|section|item|observation)\b|"
+    r"\b(?:first|second|third)\s+"
+    r"(?:atom|point|statement|section|item|observation)\b|"
+    r"\b(?:as\s+)?(?:noted|stated|mentioned|discussed|outlined|described)\s+"
+    r"(?:above|below|earlier|previously)\b|"
+    r"\b(?:atom|point|statement|section|item|observation)\s+"
+    r"(?:above|below|earlier|previously)\b"
+    r")",
     re.IGNORECASE,
 )
 

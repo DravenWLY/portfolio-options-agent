@@ -46,6 +46,7 @@ from app.services.agent_team.auditing.analyst_note import (
     replay_analyst_note_attempt,
     validate_analyst_note,
     validate_analyst_note_diagnostic,
+    validate_analyst_atom,
     validate_n4_atoms,
 )
 from app.services.agent_team.auditing.p36_constants import P36_F6_VOCABULARY_ONLY_TOKENS
@@ -2023,6 +2024,56 @@ def test_p36_n4_atomic_backend_function_and_status_vocabularies_are_document_saf
     assert all(not any(pattern.search(value) for pattern in INVENTED_LEVEL_PATTERNS) for value in vocabulary)
 
 
+@pytest.mark.parametrize(
+    "text",
+    (
+        "This limitation remains bounded within the saved evidence scope",
+        "The review shows that uncertainty remains within the saved evidence scope",
+        "These caveats describe uncertainty within the same saved evidence scope",
+        "Those constraints remain internal to the saved evidence context",
+        "It remains uncertain within the saved evidence scope",
+        "They describe uncertainty arising within the same saved evidence scope",
+        "However uncertainty remains bounded within the same saved evidence context",
+        "By contrast variability remains internal to the same saved evidence context",
+        "Therefore manual verification remains appropriate within the saved evidence scope",
+        "As a result uncertainty remains unresolved within the saved evidence scope",
+        "In addition context remains limited within the saved evidence scope",
+    ),
+)
+def test_p36_n4_self_contained_demonstratives_pronouns_and_connectives_are_accepted(
+    text: str,
+) -> None:
+    flag, failure_code = validate_analyst_atom(
+        AnalystAtom(function="dominant_limitation", claim_type="connective", text=text),
+        role_name="risk_management_agent",
+    )
+
+    assert flag is None
+    assert failure_code is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "The previous atom describes uncertainty within the saved evidence scope",
+        "The statement above describes uncertainty within the saved evidence scope",
+        "The former remains uncertain within the saved evidence scope",
+        "The second statement describes uncertainty within the saved evidence scope",
+        "As discussed below uncertainty remains within the saved evidence scope",
+    ),
+)
+def test_p36_n4_explicit_external_reference_categories_use_existing_rejection(
+    text: str,
+) -> None:
+    flag, failure_code = validate_analyst_atom(
+        AnalystAtom(function="dominant_limitation", claim_type="connective", text=text),
+        role_name="risk_management_agent",
+    )
+
+    assert flag == ANALYST_NOTE_STRUCTURE_FLAG
+    assert failure_code == "note_clause_punctuation"
+
+
 def test_p36_n4_invalid_optional_atom_is_dropped_without_retaining_its_text() -> None:
     atoms = (*_n4_atoms_for_role("risk_management_agent", 13),)
     optional_failure = AnalystAtom(
@@ -2171,7 +2222,7 @@ def test_p36_n4_required_atom_failures_recover_or_freeze_without_model_text(
         bad_atom = AnalystAtom(
             function=required[0],
             claim_type="evidential",
-            text="This refers to another saved item",
+            text="The previous item describes uncertainty within the saved evidence scope",
         )
         expected_outcome = {
             "function": required[0],

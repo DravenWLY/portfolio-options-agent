@@ -1853,68 +1853,82 @@ def _agent_team_run_completeness(
     return "none"
 
 
-_LIVE_ANALYSIS_WITHHELD_LINE = "Live analysis was withheld by review safeguards."
-_LIVE_ANALYSIS_UNAVAILABLE_LINE = "Live analysis was unavailable for this saved report."
-_LIVE_ANALYSIS_INCOMPLETE_LINE = "Live analysis was incomplete for this saved report."
-_NO_FROZEN_ROLE_EVIDENCE_LINE = "Analysis was not available from the frozen evidence package."
-
-
 def _render_frozen_role_section(role: SavedAgentTeamRoleSummaryRead) -> str:
-    """Project one frozen role into the read-only two-part report contract."""
+    """Project one frozen role into the reader-facing report surface."""
 
-    from app.services.reports.display_labels import (
-        UNKNOWN_DISPLAY_LABEL,
-        display_label_for_code,
-        display_label_for_section,
-        display_labels_for_codes,
-        replace_internal_display_tokens,
-        render_display_list,
-    )
+    from app.services.reports.display_labels import replace_internal_display_tokens
 
-    analysis = (
-        replace_internal_display_tokens(role.live_report_markdown)
-        if (
-            role.analysis_status == "accepted"
-            or (role.analysis_status is None and role.role_status == "completed")
-        )
-        else None
-    )
+    if role.analysis_status == "accepted":
+        markdown = role.live_report_markdown
+    elif (
+        role.analysis_status is None
+        and role.role_status == "completed"
+        and role.provider_status == "ok"
+        and not any(_is_live_analysis_safeguard_code(code) for code in role.warning_codes)
+    ):
+        # Historical completed roles predate analysis_status. Preserve their
+        # role-local deterministic content without reintroducing diagnostics.
+        markdown = role.live_report_markdown or role.summary_markdown
+    else:
+        markdown = None
+    analysis = _render_reader_facing_live_analysis(replace_internal_display_tokens(markdown))
     if not analysis:
-        analysis = _role_analysis_availability_line(role)
-
-    summary = replace_internal_display_tokens(role.summary_markdown)
-    details: list[str] = [summary or "No frozen deterministic details were available for this role."]
-    details.append(f"- Review status: {display_label_for_code(role.role_status)}")
-    details.append(f"- Provider status: {display_label_for_code(role.provider_status)}")
-    if role.evidence_references:
-        labels = tuple(display_label_for_section(reference) for reference in role.evidence_references)
-        details.append(f"- Evidence references: {render_display_list(labels)}")
-    if role.warning_codes:
-        labels = display_labels_for_codes(role.warning_codes).labels
-        details.append(f"- Review warnings: {render_display_list(labels)}")
-    if role.unavailable_reason:
-        label = display_label_for_code(role.unavailable_reason)
-        details.append(f"- Unavailable reason: {label if label != UNKNOWN_DISPLAY_LABEL else UNKNOWN_DISPLAY_LABEL}")
-
-    return "\n\n".join(("## Analysis\n\n" + analysis, "## Frozen debugging details\n\n" + "\n".join(details)))
+        return ""
+    return "## Analysis\n\n" + analysis
 
 
-def _role_analysis_availability_line(role: SavedAgentTeamRoleSummaryRead) -> str:
-    if role.analysis_status == "withheld_by_review":
-        return _LIVE_ANALYSIS_WITHHELD_LINE
-    if role.analysis_status == "provider_unavailable":
-        return _LIVE_ANALYSIS_UNAVAILABLE_LINE
-    if role.analysis_status == "note_incomplete_response":
-        return _LIVE_ANALYSIS_INCOMPLETE_LINE
-    if role.analysis_status == "no_evidence":
-        return _NO_FROZEN_ROLE_EVIDENCE_LINE
-    if role.role_status in {"gated", "validation_failed"}:
-        return _LIVE_ANALYSIS_WITHHELD_LINE
-    if role.summary_markdown is None:
-        return _NO_FROZEN_ROLE_EVIDENCE_LINE
-    if any(_is_live_analysis_safeguard_code(code) for code in role.warning_codes):
-        return _LIVE_ANALYSIS_WITHHELD_LINE
-    return _LIVE_ANALYSIS_UNAVAILABLE_LINE
+def _render_reader_facing_live_analysis(markdown: str | None) -> str:
+    """Remove validator-only table framing while retaining real attribution."""
+
+    if not markdown:
+        return ""
+
+    prose_lines: list[str] = []
+    evidence_lines: list[str] = []
+    has_validator_table = "| Context item | Value or finding | Source and as-of | Status/caveat |" in markdown
+    for raw_line in markdown.splitlines():
+        stripped = raw_line.strip()
+        if not has_validator_table or not stripped.startswith("|"):
+            prose_lines.append(_reader_facing_prose_line(raw_line))
+            continue
+        cells = tuple(cell.strip() for cell in stripped.split("|")[1:-1])
+        if cells == ("Context item", "Value or finding", "Source and as-of", "Status/caveat"):
+            continue
+        rendered = _reader_facing_evidence_line(cells)
+        if rendered is not None:
+            evidence_lines.append(rendered)
+
+    prose = "\n".join(prose_lines).strip()
+    evidence = "\n".join(evidence_lines)
+    if prose and evidence:
+        return f"{prose}\n\n##### Evidence\n\n{evidence}"
+    return prose or evidence
+
+
+def _reader_facing_prose_line(line: str) -> str:
+    line = line.replace("Computed from the saved evidence, ", "")
+    line = re.sub(r"\bfrozen\s+", "", line, flags=re.IGNORECASE)
+    line = re.sub(r"\bsaved evidence\b", "evidence", line, flags=re.IGNORECASE)
+    return re.sub(r"\breviewed record\b", "record", line, flags=re.IGNORECASE)
+
+
+def _reader_facing_evidence_line(cells: tuple[str, ...]) -> str | None:
+    if len(cells) != 4:
+        return None
+    label, value, attribution, _status = cells
+    unavailable_tokens = (
+        "no reviewed evidence was available",
+        "no reviewed calculation value was available",
+        "as-of unavailable",
+    )
+    if not label or not value or not attribution or any(
+        token in value.lower() or token in attribution.lower() for token in unavailable_tokens
+    ):
+        return None
+    attribution = attribution.removeprefix("Computed from the saved evidence;").strip()
+    if not attribution or "frozen saved evidence" in attribution.lower():
+        return None
+    return f"- {label}: {value} ({attribution})"
 
 
 def _is_live_analysis_safeguard_code(code: str) -> bool:

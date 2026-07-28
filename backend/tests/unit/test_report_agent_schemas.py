@@ -2058,7 +2058,7 @@ def test_agent_team_report_read_projects_source_snapshot_without_current_state()
     assert "ctx_reportscope1" not in rendered
 
 
-def test_agent_team_report_read_separates_live_analysis_from_frozen_debugging_details() -> None:
+def test_agent_team_report_read_projects_accepted_live_analysis_without_debugging_details() -> None:
     live_analysis = "Live risk analysis is grounded in this saved report."
     deterministic_summary = "Deterministic risk details remain frozen for this role."
     artifact = _saved_review_artifact().model_copy(
@@ -2092,14 +2092,10 @@ def test_agent_team_report_read_separates_live_analysis_from_frozen_debugging_de
     section = report.role_sections[0].section_markdown
 
     assert section is not None
-    analysis, debugging = section.split("## Frozen debugging details", maxsplit=1)
-    assert analysis.startswith("## Analysis\n\n")
-    assert live_analysis in analysis
-    assert deterministic_summary not in analysis
-    assert deterministic_summary in debugging
-    assert live_analysis not in debugging
-    assert "trade intent summary" in debugging
-    assert "live provider reasoning was used" in debugging
+    assert section == f"## Analysis\n\n{live_analysis}"
+    assert deterministic_summary not in section
+    assert "debugging" not in section.lower()
+    assert "review status" not in section.lower()
 
 
 @pytest.mark.parametrize("role_status", ("gated", "validation_failed"))
@@ -2130,55 +2126,42 @@ def test_agent_team_report_read_never_projects_retained_live_prose_for_gated_rol
 
     section = AgentTeamReportRead.from_saved_review_artifact(artifact).role_sections[0].section_markdown
 
-    assert section is not None
-    analysis, debugging = section.split("## Frozen debugging details", maxsplit=1)
-    assert analysis == "## Analysis\n\nLive analysis was withheld by review safeguards.\n\n"
-    assert retained_live_analysis not in analysis
-    assert retained_live_analysis not in debugging
+    assert section == ""
+    assert retained_live_analysis not in section
 
 
 @pytest.mark.parametrize(
-    ("role", "expected_line"),
+    "role",
     (
-        (
-            SavedAgentTeamRoleSummaryRead(
-                role_name="risk_management_agent",
-                display_name="Risk Manager",
-                role_status="completed",
-                provider_status="ok",
-                summary_markdown="Frozen deterministic risk details.",
-                warning_codes=("numeric_provenance_blocked",),
-            ),
-            "Live analysis was withheld by review safeguards.",
+        SavedAgentTeamRoleSummaryRead(
+            role_name="risk_management_agent",
+            display_name="Risk Manager",
+            role_status="completed",
+            provider_status="ok",
+            summary_markdown="Frozen deterministic risk details.",
+            warning_codes=("numeric_provenance_blocked",),
         ),
-        (
-            SavedAgentTeamRoleSummaryRead(
-                role_name="risk_management_agent",
-                display_name="Risk Manager",
-                role_status="completed",
-                provider_status="provider_unavailable",
-                summary_markdown="Frozen deterministic risk details.",
-                warning_codes=("live_provider_unavailable",),
-            ),
-            "Live analysis was unavailable for this saved report.",
+        SavedAgentTeamRoleSummaryRead(
+            role_name="risk_management_agent",
+            display_name="Risk Manager",
+            role_status="completed",
+            provider_status="provider_unavailable",
+            summary_markdown="Frozen deterministic risk details.",
+            warning_codes=("live_provider_unavailable",),
         ),
-        (
-            SavedAgentTeamRoleSummaryRead(
-                role_name="news_analyst",
-                display_name="News Analyst",
-                role_status="skipped",
-                provider_status="skipped",
-                summary_markdown=None,
-                warning_codes=("public_news_context_unavailable",),
-                unavailable_reason="public_news_context_unavailable",
-            ),
-            "Analysis was not available from the frozen evidence package.",
+        SavedAgentTeamRoleSummaryRead(
+            role_name="news_analyst",
+            display_name="News Analyst",
+            role_status="skipped",
+            provider_status="skipped",
+            summary_markdown=None,
+            warning_codes=("public_news_context_unavailable",),
+            unavailable_reason="public_news_context_unavailable",
         ),
     ),
 )
-def test_agent_team_report_read_uses_exact_closed_analysis_availability_lines(
+def test_agent_team_report_read_omits_unaccepted_analysis_without_a_status_wall(
     role: SavedAgentTeamRoleSummaryRead,
-    expected_line: str,
 ) -> None:
     artifact = _saved_review_artifact().model_copy(
         update={
@@ -2195,11 +2178,7 @@ def test_agent_team_report_read_uses_exact_closed_analysis_availability_lines(
 
     section = AgentTeamReportRead.from_saved_review_artifact(artifact).role_sections[0].section_markdown
 
-    assert section is not None
-    assert section.count(expected_line) == 1
-    assert section.split("## Frozen debugging details", maxsplit=1)[0] == f"## Analysis\n\n{expected_line}\n\n"
-    assert "numeric_provenance_blocked" not in section
-    assert "public_news_context_unavailable" not in section
+    assert section == ""
 
 
 def test_agent_team_report_read_keeps_portfolio_manager_and_analyst_sections_separate() -> None:
@@ -2244,7 +2223,7 @@ def test_agent_team_report_read_keeps_portfolio_manager_and_analyst_sections_sep
 
     assert analyst_analysis in by_role["technical_analyst"]
     assert analyst_analysis not in by_role["portfolio_manager_agent"]
-    assert manager_analysis in by_role["portfolio_manager_agent"]
+    assert "Portfolio Manager synthesis from the evidence package." in by_role["portfolio_manager_agent"]
     assert manager_analysis not in by_role["technical_analyst"]
     assert report.final_synthesis is not None
     assert report.final_synthesis.synthesis_markdown == analyst_analysis
@@ -2327,9 +2306,7 @@ def test_agent_team_report_read_preserves_historical_embedded_analyst_text_witho
     assert report.final_synthesis is not None
     assert report.final_synthesis.synthesis_markdown == saved_document
     section = report.role_sections[0].section_markdown or ""
-    analysis, debugging = section.split("## Frozen debugging details", maxsplit=1)
-    assert technical_note in analysis
-    assert technical_note not in debugging
+    assert section == "## Analysis\n\nTechnical analysis from this historical report."
 
 
 def test_agent_team_report_read_source_snapshot_has_no_report_generated_at() -> None:

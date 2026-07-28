@@ -1002,7 +1002,7 @@ def test_p36_n3d2_uses_frozen_c12_and_readback_never_recomputes(monkeypatch) -> 
     projection = _render_frozen_role_section(saved_role)
 
     assert "Income statement: Revenue change vs the fiscal year ended March 31, 2025: 25.0 percent" in projection
-    assert frozen_markdown in projection
+    assert projection == f"## Analysis\n\n{frozen_markdown}"
 
 
 def test_p36_n3d2_wires_the_frozen_floor_into_the_fundamentals_summary() -> None:
@@ -2669,7 +2669,7 @@ def test_p36_m2_length_finish_reason_uses_incomplete_status_only() -> None:
             warning_codes=("live_note_incomplete_response",),
         )
     )
-    assert "Live analysis was incomplete for this saved report." in rendered
+    assert rendered == ""
 
 
 def _k3_clause(word_count: int) -> str:
@@ -3202,10 +3202,10 @@ def test_p36_k3e_f1_five_role_dress_rehearsal_freezes_and_projects_without_rerun
     for role_name in _K3E_ANALYST_ROLES:
         live_markdown = roles[role_name].live_report_markdown
         assert live_markdown not in synthesis
-        analysis = _render_frozen_role_section(roles[role_name]).split(
-            "## Frozen debugging details", maxsplit=1
-        )[0]
-        assert live_markdown in analysis
+        analysis = _render_frozen_role_section(roles[role_name])
+        assert analysis.startswith("## Analysis\n\n")
+        assert "Computed from the saved evidence" not in analysis
+        assert "| Context item | Value or finding | Source and as-of | Status/caveat |" not in analysis
 
     calls_before_readback = len(provider.calls)
     frozen = SavedToolMediatedRunArtifactRead.model_validate(summary.tool_run_artifact.model_dump(mode="json"))
@@ -3325,9 +3325,9 @@ def test_p36_composed_document_does_not_embed_accepted_analyst_sections() -> Non
         if role.role_name == "portfolio_manager_agent":
             continue
         projected = _render_frozen_role_section(role)
-        analysis, debugging = projected.split("## Frozen debugging details", maxsplit=1)
-        assert role.live_report_markdown in analysis
-        assert role.live_report_markdown not in debugging
+        assert projected.startswith("## Analysis\n\n")
+        assert "Frozen debugging details" not in projected
+        assert "| Context item | Value or finding | Source and as-of | Status/caveat |" not in projected
 
 
 def test_p36_public_loops_are_sequential_and_freeze_without_pending_source_lanes() -> None:

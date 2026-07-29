@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -1081,6 +1082,16 @@ def test_p36_freeze_cannot_mix_v2_and_v3_contracts() -> None:
     )
     assert legacy_summary.tool_run_artifact is not None
     assert frozen_artifact_gate_version(legacy_summary.tool_run_artifact) == "v2"
+
+
+def test_p36_v1_role_prompt_artifacts_remain_on_the_v3_gate_path() -> None:
+    artifact = SimpleNamespace(
+        artifact_schema_version="p36_tool_run_freeze_v1",
+        tool_results=(),
+        provider_runs=(SimpleNamespace(prompt_version="p36-role-analysis-v1"),),
+    )
+
+    assert frozen_artifact_gate_version(artifact) == "v3"
 
 
 def test_p36_readback_revalidates_the_frozen_calculation_envelope_shape() -> None:

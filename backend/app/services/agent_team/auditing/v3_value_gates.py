@@ -29,6 +29,7 @@ from app.services.reports.source_snapshots import FRED_MACRO_SERIES
 
 
 P36_ROLE_PROMPT_VERSION = "p36-role-analysis-v2"
+_P36_ROLE_PROMPT_VERSIONS = frozenset({"p36-role-analysis-v1", P36_ROLE_PROMPT_VERSION})
 P36_PM_PROMPT_VERSION = "p36-pm-synthesis-v1"
 P36_ARTIFACT_SCHEMA_VERSION = "p36_tool_run_freeze_v1"
 V2_ARTIFACT_SCHEMA_VERSION = "p33a_tool_run_freeze_v1"
@@ -413,8 +414,9 @@ def frozen_artifact_gate_version(artifact: object) -> str:
     provider_runs = tuple(getattr(artifact, "provider_runs", ()) or ())
     has_p36_calc = any(getattr(item, "contract_version", None) == P36_CALC_TOOL_CONTRACT_VERSION for item in tool_results)
     prompt_versions = {str(getattr(item, "prompt_version", "")) for item in provider_runs}
-    has_v3_prompt = bool(prompt_versions.intersection({P36_ROLE_PROMPT_VERSION, P36_PM_PROMPT_VERSION}))
-    has_v2_prompt = any(version and version not in {P36_ROLE_PROMPT_VERSION, P36_PM_PROMPT_VERSION} for version in prompt_versions)
+    supported_prompt_versions = _P36_ROLE_PROMPT_VERSIONS | {P36_PM_PROMPT_VERSION}
+    has_v3_prompt = bool(prompt_versions.intersection(supported_prompt_versions))
+    has_v2_prompt = any(version and version not in supported_prompt_versions for version in prompt_versions)
     if has_p36_calc or has_v3_prompt:
         if schema_version != P36_ARTIFACT_SCHEMA_VERSION or has_v2_prompt:
             raise ValueError("p36 frozen artifact must use only the v3 gate contract")

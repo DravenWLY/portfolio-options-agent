@@ -80,7 +80,9 @@ def _without_value_bearing_markdown(value: object) -> object:
 
     if isinstance(value, dict):
         return {
-            str(key): "" if str(key) in {"content_markdown", "live_report_markdown"} else _without_value_bearing_markdown(item)
+            str(key): ""
+            if str(key) in {"content_markdown", "live_report_markdown", "synthesis_markdown"}
+            else _without_value_bearing_markdown(item)
             for key, item in value.items()
         }
     if isinstance(value, (tuple, list)):

@@ -64,6 +64,39 @@ from app.services import symbols as symbols_service
 
 pytestmark = pytest.mark.unit
 
+
+def test_deterministic_synthesis_read_projection_allows_frozen_metric_text() -> None:
+    deterministic = AgentTeamReportSynthesisRead(
+        synthesis_markdown="The frozen deterministic result reports 12.5 percent.",
+        authored_by="deterministic_template",
+    )
+
+    assert deterministic.synthesis_markdown is not None
+
+
+def test_deterministic_synthesis_metric_survives_the_full_read_projection() -> None:
+    artifact = _saved_review_artifact()
+    evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
+    synthesis = AgentTeamReportSynthesisRead(
+        synthesis_markdown="The frozen deterministic result reports 12.5 percent.",
+        authored_by="deterministic_template",
+    )
+
+    report = AgentTeamReportRead(
+        report_status="deterministic_draft",
+        run_completeness="none",
+        source_snapshot=evidence.source_snapshot,
+        evidence_schema_version=evidence.evidence_schema_version,
+        final_synthesis=synthesis,
+        limitations=artifact.limitations,
+        caveat_codes=artifact.caveat_codes,
+        provider_mode="tool_mediated_live",
+        generated_at=artifact.generated_at,
+        report_built_at=artifact.saved_at,
+    )
+
+    assert report.final_synthesis is not None
+
 _PUBLIC_ROLES = frozenset({"fundamentals_analyst", "news_analyst", "technical_analyst"})
 
 

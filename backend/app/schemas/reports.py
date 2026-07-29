@@ -1732,7 +1732,14 @@ class AgentTeamReportSynthesisRead(BaseModel):
     def synthesis_must_be_safe(self) -> "AgentTeamReportSynthesisRead":
         from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
 
-        validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team report synthesis")
+        validate_agent_team_report_output(
+            self.model_dump(mode="python"),
+            label="agent-team report synthesis",
+            # A deterministic fallback is backend-authored and frozen before this
+            # read projection; preserve its reviewed metric text without relaxing
+            # any advice, privacy, source, or reference checks.
+            allow_p36_live_markdown=self.authored_by == "deterministic_template",
+        )
         return self
 
 
@@ -1828,7 +1835,16 @@ class AgentTeamReportRead(BaseModel):
     def agent_team_report_must_be_safe(self) -> "AgentTeamReportRead":
         from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
 
-        validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team report")
+        validate_agent_team_report_output(
+            self.model_dump(mode="python"),
+            label="agent-team report",
+            # The report is a read-only projection of a frozen artifact.  A
+            # deterministic fallback may contain backend-owned metric text,
+            # while all other report-output safeguards remain active.
+            allow_p36_live_markdown=(
+                self.final_synthesis is not None and self.final_synthesis.authored_by == "deterministic_template"
+            ),
+        )
         return self
 
 

@@ -502,6 +502,13 @@ class ReportPublicEvidenceAttributionRead(BaseModel):
         return self
 
 
+class ProjectedRoleSectionCoverageRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rendered_role_section_count: int = Field(ge=0)
+    total_role_section_count: int = Field(ge=0)
+
+
 class ReportThreadRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -517,6 +524,7 @@ class ReportThreadRead(BaseModel):
     scope_metadata: ReportScopeMetadataRead | None = None
     agent_summary: "SavedAgentTeamSummaryRead | None" = None
     public_evidence_attribution: ReportPublicEvidenceAttributionRead | None = None
+    projected_role_section_coverage: ProjectedRoleSectionCoverageRead | None = None
 
 
 class ReportMessageCreate(BaseModel):
@@ -546,6 +554,7 @@ class ReportMessageRead(BaseModel):
 
 class ReportThreadDetailRead(ReportThreadRead):
     messages: list[ReportMessageRead] = Field(default_factory=list)
+    agent_team_report: "AgentTeamReportRead | None" = None
 
 
 class SavedDeterministicReviewSummaryRead(BaseModel):

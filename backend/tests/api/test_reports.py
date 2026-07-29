@@ -21,6 +21,8 @@ from app.models.report_message import ReportMessage
 from app.models.report_thread import ReportThread
 from app.models.saved_review_source import SavedReviewSource
 from app.schemas.reports import (
+    AgentTeamReportRead,
+    AgentTeamReportRoleSectionRead,
     AgentTeamGenerationNotReadyDetailRead,
     SavedEvidencePackageRead,
     SavedReviewArtifactCreateRequest,
@@ -92,6 +94,7 @@ def test_create_list_and_get_report_thread_detail(client: TestClient, db_session
     assert created["deleted_at"] is None
     assert created["scope_metadata"] is None
     assert created["public_evidence_attribution"] is None
+    assert created["projected_role_section_coverage"] is None
 
     db_session.add(
         ReportMessage(
@@ -110,6 +113,7 @@ def test_create_list_and_get_report_thread_detail(client: TestClient, db_session
     assert [thread["id"] for thread in listed] == [created["id"]]
     assert listed[0]["scope_metadata"] is None
     assert listed[0]["public_evidence_attribution"] is None
+    assert listed[0]["projected_role_section_coverage"] is None
 
     detail_response = client.get(f"/users/{user_id}/reports/{created['id']}")
     assert detail_response.status_code == 200
@@ -117,6 +121,7 @@ def test_create_list_and_get_report_thread_detail(client: TestClient, db_session
     assert detail["id"] == created["id"]
     assert detail["scope_metadata"] is None
     assert detail["public_evidence_attribution"] is None
+    assert detail["agent_team_report"] is None
     assert detail["messages"][0]["message_type"] == "markdown_report"
     assert detail["messages"][0]["content_markdown"] == "# Synthetic"
     assert not find_forbidden_keys(
@@ -179,6 +184,10 @@ def test_create_saved_review_artifact_persists_generation_time_scope(client: Tes
     listed = list_response.json()
     assert len(listed) == 1
     assert listed[0]["scope_metadata"]["scope_summary_label"] == saved["scope_metadata"]["scope_summary_label"]
+    assert listed[0]["projected_role_section_coverage"] == {
+        "rendered_role_section_count": 0,
+        "total_role_section_count": 0,
+    }
 
     # Later mutable account/context state must not reinterpret the saved report scope.
     account_response = client.post(
@@ -199,6 +208,69 @@ def test_create_saved_review_artifact_persists_generation_time_scope(client: Tes
     assert detail["scope_metadata"]["scope_summary_label"] == (
         "Review account selected · Context scope: Selected reviewed context."
     )
+
+
+def test_report_list_coverage_counts_only_nonempty_frozen_role_sections(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id, _ = _create_saved_agent_report_thread(
+        client,
+        db_session,
+        email="projected-coverage@example.com",
+        source_reference="workspace_projectedcoverage1",
+    )
+    frozen_projection = AgentTeamReportRead.model_construct(
+        role_sections=(
+            AgentTeamReportRoleSectionRead.model_construct(section_markdown="## Analysis\nSynthetic frozen section."),
+            AgentTeamReportRoleSectionRead.model_construct(section_markdown=""),
+            AgentTeamReportRoleSectionRead.model_construct(section_markdown=" \n\t "),
+            AgentTeamReportRoleSectionRead.model_construct(section_markdown=None),
+        )
+    )
+
+    def _unexpected_readback_work(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Frozen report-list readback must not resolve providers, sources, or generation")
+
+    with monkeypatch.context() as readback_monkeypatch:
+        readback_monkeypatch.setattr(
+            report_routes.AgentTeamReportRead,
+            "from_saved_review_artifact",
+            classmethod(lambda cls, artifact: frozen_projection),
+        )
+        readback_monkeypatch.setattr(
+            agent_team_report_service,
+            "resolve_agent_team_report_provider_resolution",
+            _unexpected_readback_work,
+        )
+        readback_monkeypatch.setattr(
+            agent_team_report_service,
+            "generate_agent_team_report_for_thread",
+            _unexpected_readback_work,
+        )
+        readback_monkeypatch.setattr(
+            report_routes,
+            "_resolve_fmp_eod_history_generation_context",
+            _unexpected_readback_work,
+        )
+        readback_monkeypatch.setattr(
+            report_routes,
+            "_resolve_fmp_fundamentals_generation_context",
+            _unexpected_readback_work,
+        )
+        readback_monkeypatch.setattr(
+            report_routes,
+            "_resolve_edgar_report_evidence_generation_context",
+            _unexpected_readback_work,
+        )
+        response = client.get(f"/users/{user_id}/reports")
+
+    assert response.status_code == 200
+    assert response.json()[0]["projected_role_section_coverage"] == {
+        "rendered_role_section_count": 1,
+        "total_role_section_count": 4,
+    }
 
 
 def test_generate_agent_team_report_persists_summary_and_projects_on_reports(
@@ -257,9 +329,34 @@ def test_generate_agent_team_report_persists_summary_and_projects_on_reports(
     listed = client.get(f"/users/{user_id}/reports").json()
     assert listed[0]["agent_summary"]["report_status"] == "full_agent_report"
     assert listed[0]["public_evidence_attribution"] is None
-    detail = client.get(f"/users/{user_id}/reports/{thread_id}").json()
+
+    def _unexpected_readback_work(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Frozen report detail readback must not resolve providers, sources, or generation")
+
+    with monkeypatch.context() as readback_monkeypatch:
+        readback_monkeypatch.setattr(
+            agent_team_report_service, "resolve_agent_team_report_provider_resolution", _unexpected_readback_work
+        )
+        readback_monkeypatch.setattr(agent_team_report_service, "generate_agent_team_report_for_thread", _unexpected_readback_work)
+        readback_monkeypatch.setattr(report_routes, "_resolve_fmp_eod_history_generation_context", _unexpected_readback_work)
+        readback_monkeypatch.setattr(report_routes, "_resolve_fmp_fundamentals_generation_context", _unexpected_readback_work)
+        readback_monkeypatch.setattr(report_routes, "_resolve_edgar_report_evidence_generation_context", _unexpected_readback_work)
+        list_readback = client.get(f"/users/{user_id}/reports")
+        assert list_readback.status_code == 200
+        detail = client.get(f"/users/{user_id}/reports/{thread_id}").json()
+    coverage = list_readback.json()[0]["projected_role_section_coverage"]
     assert detail["agent_summary"] == listed[0]["agent_summary"]
     assert detail["public_evidence_attribution"] is None
+    assert detail["agent_team_report"] is not None
+    assert detail["agent_team_report"]["role_sections"]
+    assert "tool_run_artifact" not in detail["agent_team_report"]
+    assert coverage == {
+        "rendered_role_section_count": sum(
+            bool(section["section_markdown"])
+            for section in detail["agent_team_report"]["role_sections"]
+        ),
+        "total_role_section_count": len(detail["agent_team_report"]["role_sections"]),
+    }
 
     second_generated_at = datetime(2026, 6, 15, 18, 5, tzinfo=UTC)
     monkeypatch.setattr(agent_team_report_service, "_now_utc", lambda: second_generated_at)
@@ -1084,10 +1181,18 @@ def test_generate_agent_team_report_route_tool_mediated_mock_opt_in_persists_fro
     def _unexpected_tool_execution(*args: object, **kwargs: object) -> object:
         raise AssertionError("Saved report readback should not rerun tool execution")
 
+    def _unexpected_provider_completion(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Saved report readback should not rerun a provider")
+
     monkeypatch.setattr(tool_mediated_report, "execute_tool_request", _unexpected_tool_execution)
+    monkeypatch.setattr(provider, "complete", _unexpected_provider_completion)
     detail_response = client.get(f"/users/{user_id}/reports/{thread_id}")
     assert detail_response.status_code == 200
-    assert detail_response.json()["agent_summary"] == summary
+    detail = detail_response.json()
+    assert detail["agent_summary"] == summary
+    assert detail["agent_team_report"] is not None
+    assert detail["agent_team_report"]["role_sections"]
+    assert "tool_run_artifact" not in detail["agent_team_report"]
 
 
 def test_generate_agent_team_report_route_tool_mediated_live_opt_in_freezes_provider_runs(

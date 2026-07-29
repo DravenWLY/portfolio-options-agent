@@ -7,8 +7,10 @@ from sqlalchemy.orm import Session
 from app.config import ConfigurationError, Settings, get_settings
 from app.db.session import get_db
 from app.schemas.reports import (
+    AgentTeamReportRead,
     AgentTeamGenerationNotReadyResponseRead,
     PublicEvidencePreparationRead,
+    ProjectedRoleSectionCoverageRead,
     ReportThreadCreate,
     ReportThreadDetailRead,
     ReportThreadRead,
@@ -45,6 +47,41 @@ router = APIRouter(tags=["reports"])
 # Compatibility seam for fixture tests that assert Skyframe POST interception
 # happens before saved-report generation can reach the real service.
 generate_agent_team_report_for_thread = agent_team_report_service.generate_agent_team_report_for_thread
+
+
+def _frozen_agent_team_report_for_thread(report_thread: object) -> AgentTeamReportRead | None:
+    if not getattr(report_thread, "saved_artifact_json", None):
+        return None
+    return AgentTeamReportRead.from_saved_review_artifact(
+        report_service.saved_review_artifact_for_thread(report_thread)
+    )
+
+
+def _projected_role_section_coverage(
+    agent_team_report: AgentTeamReportRead | None,
+) -> ProjectedRoleSectionCoverageRead | None:
+    if agent_team_report is None:
+        return None
+    role_sections = agent_team_report.role_sections
+    return ProjectedRoleSectionCoverageRead(
+        rendered_role_section_count=sum(
+            isinstance(section.section_markdown, str) and bool(section.section_markdown.strip())
+            for section in role_sections
+        ),
+        total_role_section_count=len(role_sections),
+    )
+
+
+def _report_thread_read_from_frozen_projection(
+    report_thread: object,
+    agent_team_report: AgentTeamReportRead | None,
+) -> ReportThreadRead:
+    base_thread = ReportThreadRead.model_validate(report_thread)
+    return base_thread.model_copy(
+        update={
+            "projected_role_section_coverage": _projected_role_section_coverage(agent_team_report),
+        }
+    )
 
 
 def _resolve_fmp_eod_history_generation_context() -> tuple[
@@ -258,7 +295,13 @@ def list_report_threads(user_id: UUID, db: Session = Depends(get_db)) -> list[Re
     report_threads = report_service.list_report_threads(db, user_id)
     if report_threads is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return report_threads
+    return [
+        _report_thread_read_from_frozen_projection(
+            report_thread,
+            _frozen_agent_team_report_for_thread(report_thread),
+        )
+        for report_thread in report_threads
+    ]
 
 
 @router.get("/users/{user_id}/reports/{thread_id}", response_model=ReportThreadDetailRead)
@@ -266,8 +309,10 @@ def get_report_thread(user_id: UUID, thread_id: UUID, db: Session = Depends(get_
     report_thread = report_service.get_report_thread(db, user_id, thread_id)
     if report_thread is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report thread not found")
-    base_thread = ReportThreadRead.model_validate(report_thread)
+    agent_team_report = _frozen_agent_team_report_for_thread(report_thread)
+    base_thread = _report_thread_read_from_frozen_projection(report_thread, agent_team_report)
     return ReportThreadDetailRead(
         **base_thread.model_dump(),
         messages=report_service.list_report_messages(db, report_thread.id),
+        agent_team_report=agent_team_report,
     )

@@ -3720,13 +3720,14 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
     matrix (incl. 8b/8c escape cases and the boundary-2 poison test); then
     Claude G diff review → fresh one-case Gemini re-validation → founder go for
     the paid 120-case batch. Batch stays stopped until re-validation.
-  - `P36-T7-N4M1-RUNNER-GATE` QUEUED FOLLOW-UP: route
-    `tool_mediated_runner.py:1119` (analyst) and `:1851` (PM) through the same
-    `extract_one_object` primitive, re-proving boundary 2 (envelope discarded)
-    at each site. **REQUIRED before another live PRODUCTION report; NOT required
-    before the synthetic measurement batch.** Owner TBD; sequenced after the
-    batch clears. Full spec in
-    `docs/claude-e-agentic/PHASE_36_T7_N4M1_PARSER_EXTRACTION_CONTRACT.md` §8.
+  - `P36-T7-N4M1-RUNNER-GATE` **DONE**, committed `1d7949b` (`fix(agent-team):
+    route analyst and PM responses through the transport extraction primitive
+    (runner-gate)`). Both production forks route through `extract_one_object`:
+    analyst at `tool_mediated_runner.py:1119` and PM at `:1851`. The paired
+    transport tests re-prove parser-extraction contract §8 boundary 2 at both
+    sites: a fenced/preamble envelope is discarded, only the parsed object
+    reaches the respective parser, and poisoned envelope text reaches neither
+    the parsed result nor logs. The live-production prerequisite is closed.
   - `P36-T7-N4` Stage 2 implementation: Claude G final architecture/privacy
     review 2026-07-22 returned **PASS**, with one required pre-freeze item.
     Independently verified: protected paths (`v3_value_gates.py`,
@@ -3842,11 +3843,71 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   disconnected provider/source monkeypatches. The document remains a
   non-executable blackout draft; no test or production wiring is authorized.
 - **Hard holds:** no sealed-holdout access, no re-measurement batch, no live
-  provider call, no live production report, no static-prompt or runner-gate
+  provider call, no live production report, no static-prompt
   change, and no founder-facing number or interpretation. The sealed acceptance
   pass is one-shot and must remain unopened until the amended suite is reviewed.
   The sole exception is the separately reviewed R4 regex edit with paired
   regressions and Claude G diff review before commit.
+
+### P36-T7 Protected-Path Diff Adjudication
+
+- **Runner composition revert completed (2026-07-29):** the uncommitted
+  `tool_mediated_runner.py` hunk was restored exactly before checkpointing.
+  The frozen Route D artifact remains unchanged; a future composition-provenance
+  change requires its own reviewed contract because it changes the audit record.
+- **Approved isolated backend slice landed:** Claude G's reviewed
+  `v3_value_gates.py` and `output_safety.py` behavior, together with its coupled
+  read-validation tests, landed at `5bb1e36` as
+  `fix(reports): accept both reviewed P36 prompt versions and exclude gated
+  synthesis markdown from the legacy metric scan`. The safety exclusion applies
+  only to the legacy generated-metric scan; private-identifier, secret, and
+  advice scans still examine the complete payload.
+- **Working-tree hygiene checkpoint:** protected backend changes are now split
+  from the reader/API work. The unrelated `.env.example` documentation change
+  and the temporary frontend slice remain uncommitted and unstaged. The
+  committed runner-gate prerequisite above remains separate and unaffected.
+
+### P36-T7 Reports Reader Projection Bridge
+
+- Owners: Codex B contract/review; Codex C API implementation; Codex F
+  frontend implementation (temporary founder-approved reassignment from
+  Claude A); Claude B visible-surface review. Status: frozen reader projection
+  and the approved backend list-read field landed at `50287e7`; Codex F may now
+  consume the reviewed contract. Codex B does not continue implementation.
+  Contract:
+  `docs/codex-b-architecture/PHASE_36_T7_REPORTS_PROJECTED_ROLE_SECTIONS_CONTRACT.md`.
+- Scope: add the existing frozen `AgentTeamReportRead` projection to the report
+  detail read model, then have the Reports page render projected role sections
+  only. Empty projected sections remain absent; the reader-facing tool-run
+  audit surface and legacy synthesis are removed. No artifact, provider, source,
+  gate, or generation change.
+- Dependency: dedicated synthetic full-stack verification. The existing local
+  ports are occupied by a pre-existing stack of unknown data provenance and are
+  intentionally not inspected or replaced. Tracks 2 (evidence breadth) and 3
+  (numeric provenance) are not blocked on this React companion; Track 1 already
+  changed the founder-read Markdown export.
+- **List-card coverage parity (approved and landed at `50287e7`):** do not derive a reader-content hint from raw
+  `agent_summary.role_summaries`. Add one nullable, frozen-only list-read field
+  with `rendered_role_section_count` and `total_role_section_count`, both
+  non-negative integers derived from the same `AgentTeamReportRead.role_sections`
+  projection the reader renders. It is `null` when no frozen Agent Team
+  projection exists. The card may say "No sections available", "Some sections
+  available", or "All sections available" only from these counts; it exposes no
+  role names, statuses, warnings, references, provider data, or raw summaries.
+  Codex F consumes this backend field and must not synthesize a client-side hint
+  from `agent_summary`.
+
+### P36-T7 Ownership Conflict - Needs Founder Or Charter Resolution
+
+- `docs/shared/AI_TEAM.md` is the ownership source of truth but contains no
+  active-role entry for Claude H or Claude G, despite active work assigning both
+  responsibilities and using their established documentation directories.
+- The same charter defines Codex G as a docs-only research scientist writing
+  exclusively under `docs/codex-g-research/`; the sealed acceptance pass and
+  material under `docs/codex-g-evaluation/` therefore lack a chartered owner.
+- Status: surfaced, unresolved. The sealed pass remains stopped. Do not infer a
+  role expansion or reassign agentic, evaluation, or safety work until the
+  founder or an explicit AI_TEAM.md amendment resolves the conflict.
 
 ## Coordination Checkpoint
 

@@ -17,6 +17,13 @@ not first, REQUEST-2 re-routed to Claude E post-3a; (4) threshold gap adopted
 as a tested invariant; (5) both input corrections accepted, dead-code cleanup
 spun off separately.
 
+Second Claude G pass (same date): **anchor eligibility ratified as proposed**
+(§3), verified independently at `live_report_gates.py:187-205`. Two additions
+folded in here and required in the same Claude E fold: **boundary tests are
+generated from the CONDITIONAL annotations, not only from T_role** (§5.1), with
+a binding-table corollary that changed one of my orderings (§4, technical
+`window_adequacy`); and a **trust-boundary guardrail on tool args** (§8.2).
+
 ---
 
 ## 1. Verified availability (from `registry.py` `role_allowlist`, the real gate)
@@ -84,11 +91,18 @@ that emit no values, any required binding could pass "≥1 ALWAYS key" while
 rendering nothing but an availability word. That is precisely the empty-section
 failure the founder rejected.
 
-**Recommended strengthening (for Claude E to implement, Claude G to ratify):**
-the invariant must require ≥1 ALWAYS key **drawn from the tool's own
-`value_labels`**, with `availability_category`, `freshness_category`, and
-`as_of_date` explicitly excluded from anchor eligibility. They remain usable as
-supporting keys; they may not be the anchor.
+**Rule (RATIFIED by Claude G; Claude E to implement):** the invariant requires
+≥1 ALWAYS key **drawn from the tool's own `value_labels`**, with
+`availability_category`, `freshness_category`, and `as_of_date` explicitly
+excluded from anchor eligibility. They remain usable as supporting keys; they
+may not be the anchor.
+
+**Why — state this wherever the rule is implemented, because it is the point a
+future reader will miss:** those three keys are *metadata about the result*, not
+*content from the tool*. A section anchored on `availability_category` says
+"this tool could not run," dressed as a finding. That is **strictly worse than a
+withheld section, because it looks like content** — the reader cannot tell the
+difference, and the redundancy floor counts it as a surviving atom.
 
 This also **answers Claude G's question to Claude E**: `structure_shape →
 calc_option_structure("availability_category")` (`tool_mediated_runner.py:1232`)
@@ -123,7 +137,7 @@ overlap and zero Codex C work, as ruling 3 asks.
 
 | Function | Req | Tool | Ordered fact keys |
 | --- | --- | --- | --- |
-| window_adequacy | ✔ | calc_return_windows | return_one_year_percent C, return_six_month_percent C, return_three_month_percent C, return_one_month_percent C, **return_one_week_percent** A† |
+| window_adequacy | ✔ | calc_return_windows | **return_one_week_percent** A†, return_one_month_percent C, return_three_month_percent C, return_six_month_percent C, return_one_year_percent C |
 | recency_against_review | ✔ | calc_freshness_inventory | **freshness_inventory_item** A, humanized_recency_label C |
 | dominant_limitation | ✔ | calc_drawdown_stats | **maximum_drawdown_percent** A, drawdown_peak_date A, drawdown_trough_date A |
 | verification | ✔ | calc_ma_relationships | **close_vs_sma_fifty** A, sma_fifty A, close_vs_sma_two_hundred C, sma_two_hundred C |
@@ -135,7 +149,16 @@ tools sit at 6, 2, and 0. The 252-close `price_range_position` serves only the
 **optional** `range_context`, where its threshold is safe. Lowering T_technical
 below 50 is possible only by moving `verification` off MA, at a real cost in
 section quality — 50 closes is roughly ten weeks, so the affected cohort is
-very recent listings only. Recommend holding at 50.
+very recent listings only. Recommend holding at 50 (accepted by Claude G).
+
+**`window_adequacy` order corrected** under the §5.2 corollary. It previously
+ran longest-window-first on the domain argument that the one-year return is the
+most meaningful figure — but that placed the sole ALWAYS key (`one_week`)
+**last**, which is precisely the shape where both redundancy copies can end up
+leaning on CONDITIONAL keys and the section vanishes between 6 and 252 closes.
+Ascending order puts the anchor first and still reads correctly: for an adequacy
+function, "the saved history supports windows out to N" is the finding, and the
+shortest window is the one always available to say it.
 
 ### fundamentals_analyst — **T_fundamentals = 2 comparable statement periods**
 
@@ -178,7 +201,8 @@ optional `timing_against_review`.
    headers.
 4. **Boundary tests:** at evidence volume exactly T_role, every required
    function resolves ≥1 fact; at T_role − 1, the section degrades to a clean
-   withheld state, never a malformed one.
+   withheld state, never a malformed one. **Extended by §5.1 — T_role alone is
+   not sufficient.**
 5. **Anchor eligibility (§3):** the ALWAYS key satisfying the invariant must
    come from the tool's `value_labels`; the three synthetic keys are not
    eligible anchors.
@@ -186,6 +210,44 @@ optional `timing_against_review`.
 Per Claude G, this subsumes but does not replace the short-history cohort
 batches: the invariant proves it structurally, the cohorts prove it
 empirically.
+
+### 5.1 Boundary tests are generated from the CONDITIONAL annotations
+
+Testing only at T_role and T_role − 1 leaves the dangerous band untested.
+Technical is the clear case: T_technical = 50, but `sma_two_hundred` and
+`close_vs_sma_two_hundred` flip at 200. Between 50 and 199 the tool resolves,
+the anchor is present, and half the field set is absent — a 49/50 test says
+nothing about that band, and it is exactly where the N4-R redundancy floor
+bites.
+
+**Rule:** generate one boundary test at *every* threshold where any bound key's
+availability changes, not only at T_role. This is mechanical — the §2 and §4
+annotations already carry every threshold. Test at N − 1 and N for each.
+
+| Role | Boundary values (evidence volume where a bound key flips) |
+| --- | --- |
+| technical_analyst | **2** drawdown resolves · **6** return_windows resolves + `one_week` · **22** `one_month` + volatility resolves · **50** ma resolves + `sma_fifty` · **64** `three_month` · **127** `six_month` · **200** `sma_two_hundred` pair · **252** price_range resolves · **253** `one_year` |
+| fundamentals_analyst | **1 → 2** comparable statement periods (period_change resolves) · per-ratio fact presence, five independent flips in `calc_financial_ratios` |
+| news_analyst | **0 → 1** dated event (event_window resolves) · event before vs after the snapshot (flips `event_recency_label` ↔ `event_timing_label`) · event label present vs absent (`event_name`) · **1 → 2** observations of one macro series |
+| risk_management_agent | before/after row present vs absent · ≥1 non-Cash single-name row · Cash row present vs absent · Cash `before_value` zero vs non-zero (flips `cash_consumption_percent` to the literal `not_available`, §2‡) |
+
+Technical's nine thresholds are the ones a generator must emit; the other three
+roles' flips are shape-based rather than count-based, so their fixtures vary the
+evidence shape instead of a bar count.
+
+### 5.2 Corollary for the binding tables (required functions)
+
+For any **required** function, the two N4-R redundancy copies must not both
+depend on CONDITIONAL keys of the same tool — at least one copy must be anchored
+on an ALWAYS `value_labels` key.
+
+Track 2 supports this structurally by **ordering the ALWAYS anchor first** in
+every required field set, since the renderer emits in map order and the lead row
+is the natural anchor. Audited across all **16** required bindings in §4 (four
+roles × four required functions): compliant after correcting technical
+`window_adequacy` (see §4). Enforcing which copy
+anchors on what is a Track 3 authoring rule; Track 2 guarantees the anchor
+exists and leads.
 
 ## 6. Exemptions
 
@@ -213,6 +275,21 @@ renders a status token, not a finding (§3) — that is the current
    `scope_coverage` and `structure_shape` could speak from *different*
    dimensions (e.g. sector vs single-name) instead of splitting one row's
    fields — materially better sections. If not, §4 stands as written.
+
+   **Trust-boundary guardrail (Claude G, ratified in advance of the design):**
+   - **Static args pinned in the reviewed binding table: PERMITTED.** Reviewed,
+     deterministic, no new capability — the binding table remains the authority
+     on what gets computed.
+   - **Args derived from model output: PROHIBITED.** Today the model chooses
+     which *function* to emit and the binding decides what is *computed*.
+     Letting the model supply args moves the choice of computation to the model,
+     which is a materially different trust boundary — it could probe dimensions
+     rather than report on a fixed one. The tier gate already bars public roles
+     from portfolio tools, so a public role could not reach `scope_category`
+     this way, but the principle holds independently of that backstop.
+
+   So the sector-vs-single-name proposal is viable only as **pinned static
+   args**, never inferred from a response.
 3. **Confirm the `structure_shape` diagnosis (§3)** independently, per Claude
    G's ask.
 4. **Interim appearance:** with Track 2 alone the four freshness lines may read

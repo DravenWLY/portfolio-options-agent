@@ -45,6 +45,39 @@ artifact through `AgentTeamReportRead.from_saved_review_artifact`. It performs
 no provider, source, selector, account, or current-state lookup. Existing
 response fields remain unchanged for API compatibility.
 
+### Retry Eligibility (Additive Detail Read)
+
+`GET /users/{user_id}/reports/{thread_id}` also gains this additive nullable
+field:
+
+```python
+agent_team_retry_eligible: bool | None
+```
+
+It is a backend-owned, lossy permission signal for the existing manual
+generation action. `true` is permitted only when the frozen artifact records a
+legitimate pre-provider failure: a prior Agent Team attempt is classified as
+provider-unavailable and carries no frozen tool-run/provider-run record. It is
+`false` for a completed report, a safety or validation withhold, an
+actionability/deterministic gate result, any artifact with a frozen tool run,
+an unattempted source snapshot, and every other known non-retry state. It is
+`null` when there is no frozen saved artifact or the historical artifact cannot
+be evaluated safely. The frontend treats `null` as `false`.
+
+The field contains no failure reason, provider detail, run state, warning code,
+role status, source reference, or report prose. It is computed solely from the
+frozen saved artifact during the detail read and must trigger no provider,
+source, selector, account, generation, or current-state work.
+
+Reader behavior is limited to the following:
+
+- a `true` value may enable the existing manual retry control;
+- `false` or `null` must not enable a retry control;
+- the reader must never derive eligibility from `agent_summary`, run/provider
+  fields, role statuses, unavailable reasons, warnings, or audit material;
+- any neutral zero-section copy remains generic and must not name the withheld
+  reason or expose a status/debug wall.
+
 ## Library Card Coverage Parity (Additive Proposal)
 
 Do not allow the Reports-library card to infer reader coverage from
@@ -147,6 +180,31 @@ Implementation must prove, using synthetic fixtures only:
    text and cannot create an element, execute, or alter the page structure;
 8. the synthesis area renders no legacy summary or deterministic fallback
    content.
+9. retry eligibility remains a backend-owned three-conjunct permission, not a
+   `run_status == "failed"` shortcut: a provider-unavailable attempt with no
+   frozen tool-run/provider-run record may enable retry, while a validation or
+   safety withhold with the same failed run status must not. Do not extend
+   eligibility to another recoverable state without a new contract and safety
+   review: the `false`/`null` complement must remain heterogeneous rather than
+   becoming a reader-visible proxy for a withheld outcome. The neutral
+   zero-section treatment, including its non-alarm glyph and tone, is required
+   behavior rather than visual polish; it must not recreate that inference
+   through styling.
+
+### Open Verification Gap: Frontend Test Infrastructure
+
+There is currently no frontend test runner or test script in `package.json`.
+The required frontend interaction assertion for item 9 is therefore **open**,
+not satisfied by the existing backend tests or synthetic full-stack smoke.
+Those checks remain useful: the backend tests protect the origin classifier and
+the smoke verifies the current strict-identity binding. They do not substitute
+for a frontend automated test.
+
+Owner: Codex F, under its temporary frontend ownership for this slice. A
+separate, reviewed frontend-test-infrastructure task must add the smallest
+appropriate runner and prove that retry is visible only for `true`, never for
+`false` or `null`, without inferring state from legacy audit fields. It must not
+be bundled into the Reports reader checkpoint.
 
 Before implementation, Claude G reviews this boundary for audit-vocabulary,
 privacy, and advice-surface containment. Frontend implementation follows

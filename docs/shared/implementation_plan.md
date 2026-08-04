@@ -3896,6 +3896,53 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   role names, statuses, warnings, references, provider data, or raw summaries.
   Codex F consumes this backend field and must not synthesize a client-side hint
   from `agent_summary`.
+- **BLOCKED 2026-07-29 by Claude B (visible-surface review) — do not commit the
+  reader slice yet.** Codex B's seven review checks all pass: analyst prose comes
+  only from `role_sections.section_markdown`; empty sections are omitted plainly
+  (double-guarded); card coverage reads only the backend
+  `projected_role_section_coverage` with No/Some/All phrasing and no raw counts;
+  no legacy/provider/run state, warnings, audit pane, evidence keys,
+  ToolMediatedEvidence, or synthesis fallback remains; zero
+  `dangerouslySetInnerHTML`/`innerHTML`/`__html` in `frontend/src/`; no
+  advice-shaped copy or controls; the prior "deterministic evidence" wording is
+  corrected in both places. The blocker is what was removed alongside them:
+  `StateBanner`, `deriveReportStatus`, and `reportStatusMeta` are gone from
+  `ReportDetail.tsx`, so when a projection EXISTS but yields zero sections (run
+  failed, all roles gated/skipped, or narrative withheld by safety validation)
+  the reader renders only the trust strip and "Scope & sources" — no explanation
+  and no recovery. `canGenerate` is gated on `agent_team_report === null`, so a
+  failed run reaches neither generate nor retry; `GenerateAgentTeamReport` still
+  carries its "Try again" copy on a now-unreachable path, and orphaned
+  `banner`/`bannerIcon`/`bannerText` styles remain. This is the exact
+  false-impression-by-absence Claude G's ruling 1 named ("a silently missing
+  section can leave a reader assuming that analysis was performed and found
+  unremarkable"), and safety-withheld state is now indistinguishable from
+  failure. The card's "No sections available" does not cover it: `coverageHint`
+  is contractually library-only and cannot distinguish withheld from failed.
+- **ROOT CAUSE — directive conflict needing Claude G adjudication.** Codex B's
+  review check 4 ("no visible legacy report state") and Claude G's ruling 1 (the
+  state banner is approved and load-bearing, blocker only if it shows a raw
+  internal state string) cannot both hold; the conflict was resolved by deleting
+  the banner. Claude G must re-affirm or amend ruling 1. If it stands, Codex F
+  (current frontend owner for this slice) restores a reader-language zero-section
+  state and a reachable retry path and clears the orphaned banner styles, then
+  Claude B re-reviews that delta only. If Claude G amends ruling 1 to permit
+  removal, this unblocks with no code change — but the amendment must be explicit
+  and recorded, not inferred.
+- **Commit isolation note:** the working tree holds four unrelated change sets —
+  the reader slice; the TopBar/AccountSelector responsive repair;
+  `backend/app/services/skyframe_fixtures.py` + its test; and `.env.example`.
+  Isolation needs path-scoped staging across all four, not a blanket commit.
+- **Safety-transparency Condition 1 (2026-07-31):** the read contract now pins
+  retry as a backend-owned, three-conjunct permission. Do not collapse it to
+  `run_status == "failed"`, and do not widen it without a new contract and
+  safety review: either change could turn the absent affordance into a
+  disclosure channel for withheld content. The neutral zero-section glyph and
+  tone are required behavior. The frontend automated interaction assertion is
+  an **OPEN GAP**, not claimed complete: the repository has no frontend test
+  runner or test script. Owner: Codex F under the temporary frontend lane, in a
+  separate reviewed test-infrastructure slice; backend classifier tests and the
+  synthetic full-stack smoke do not close that gap.
 
 ### P36-T7 Ownership Conflict - Needs Founder Or Charter Resolution
 

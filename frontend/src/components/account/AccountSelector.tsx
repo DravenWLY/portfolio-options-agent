@@ -195,7 +195,11 @@ const styles: Record<string, React.CSSProperties> = {
   wrap: {
     display: "flex",
     alignItems: "center",
+    justifyContent: "flex-end",
+    flexWrap: "wrap",
     gap: "var(--space-2)",
+    minWidth: 0,
+    maxWidth: "100%",
   },
   devBadge: {
     fontSize: "var(--font-size-xs)",
@@ -219,6 +223,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: "var(--font-family)",
     cursor: "pointer",
     outline: "none",
+    maxWidth: "min(100%, 220px)",
   },
   sep: {
     color: "var(--color-text-muted)",

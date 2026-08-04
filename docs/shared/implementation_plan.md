@@ -3977,6 +3977,15 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   rejected; bar eligibility is calculation-specific, and completed-EOD inputs
   may not silently include an unproven partial session. Contract:
   `docs/codex-b-architecture/PHASE_36_T7_CURRENT_QUOTE_FREEZE_CONTRACT.md`.
+- **Claude H market-semantics review (2026-08-04): BLOCKED then corrected.**
+  The contract now requires explicit price basis, currency, always-present
+  session state/completeness, and a distinct `outdated` freshness state. It
+  fails closed on basis/currency mismatch, prevents same-date quote/EOD
+  reconciliation, limits quote-versus-EOD use to relationship statements, pins
+  completed-bar requirements for every current indicator family, records
+  reader terminology, and expands the synthetic matrix to 18 cases. The
+  existing EOD `unknown`-versus-known-old freshness defect remains a separate
+  reviewed slice because changing it would alter historical labels.
 - **Ownership conflict resolved by charter amendment.** Claude G and Claude H
   now have active review/domain entries. Codex G remains docs-only research:
   it may analyze sanitized aggregate measurement results but does not execute

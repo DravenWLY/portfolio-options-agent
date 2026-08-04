@@ -3956,6 +3956,35 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   role expansion or reassign agentic, evaluation, or safety work until the
   founder or an explicit AI_TEAM.md amendment resolves the conflict.
 
+### P36-T7 Coordination Closeout - 2026-08-04
+
+- **Commit isolation complete.** The previously shared working tree was split
+  into path-scoped checkpoints: backend reader retry/synthesis containment
+  (`9df0115`), synthetic reader fixtures (`46ed633`), Reports reader frontend
+  (`e95f3e7`), TopBar/account wrapping (`45e5236`), mobile sidebar containment
+  (`4936ca7`), retry contract/verification (`aad456e`), live-lane environment
+  documentation (`5511bd2`), frontend-test design (`01c11cc`), Track 2 and
+  Track 3 design checkpoints (`85b3654`, `1dbe841`), and the two Codex G
+  research briefs (`9eba2b0`, `e6f0880`). The protected value-gate/output-
+  safety repair had already landed separately at `5bb1e36`.
+- **Retry verification item 9 closed as a contract record.** It preserves the
+  backend three-conjunct permission, prohibits collapse to failed run status,
+  prohibits widening without re-review, requires neutral zero-section tone,
+  and records the frontend automated-test gap without claiming it complete.
+- **Current quote decision recorded.** A current price is acquired once during
+  review construction and frozen as a separate timestamped fact. The blanket
+  proposal to exclude partial current-day bars from every indicator is
+  rejected; bar eligibility is calculation-specific, and completed-EOD inputs
+  may not silently include an unproven partial session. Contract:
+  `docs/codex-b-architecture/PHASE_36_T7_CURRENT_QUOTE_FREEZE_CONTRACT.md`.
+- **Ownership conflict resolved by charter amendment.** Claude G and Claude H
+  now have active review/domain entries. Codex G remains docs-only research:
+  it may analyze sanitized aggregate measurement results but does not execute
+  provider batches or inspect sealed prose. Claude E owns authorized agentic
+  measurement execution; Codex A/founder owns acceptance with Claude H domain
+  review and optional Claude B readability review. The sealed holdout remains
+  stopped until that protocol is explicitly opened.
+
 ## Coordination Checkpoint
 
 Checkpoint status: the accepted P29B public-evidence, Reports, Skyframe, and

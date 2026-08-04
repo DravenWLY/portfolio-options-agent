@@ -555,6 +555,7 @@ class ReportMessageRead(BaseModel):
 class ReportThreadDetailRead(ReportThreadRead):
     messages: list[ReportMessageRead] = Field(default_factory=list)
     agent_team_report: "AgentTeamReportRead | None" = None
+    agent_team_retry_eligible: bool | None = None
 
 
 class SavedDeterministicReviewSummaryRead(BaseModel):
@@ -1774,7 +1775,12 @@ class AgentTeamReportRead(BaseModel):
     report_built_at: datetime
 
     @classmethod
-    def from_saved_review_artifact(cls, artifact: SavedReviewArtifactRead) -> "AgentTeamReportRead":
+    def from_saved_review_artifact(
+        cls,
+        artifact: SavedReviewArtifactRead,
+        *,
+        include_final_synthesis: bool = True,
+    ) -> "AgentTeamReportRead":
         evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
         built_at = datetime.now(tz=artifact.saved_at.tzinfo)
         if artifact.agent_summary is None:
@@ -1817,7 +1823,7 @@ class AgentTeamReportRead(BaseModel):
                 evidence_references=summary.evidence_references,
                 warning_codes=summary.warning_codes,
             )
-            if summary.final_synthesis_authored_by is not None
+            if include_final_synthesis and summary.final_synthesis_authored_by is not None
             else None
         )
         report_status = summary.report_status or _agent_team_report_status_from_summary(summary)

@@ -16,6 +16,7 @@ from app.schemas.reports import (
     PublicEvidenceLaneRead,
     PublicEvidencePreparationRead,
     ReportMessageCreate,
+    ReportThreadDetailRead,
     ReportThreadCreate,
     ReportThreadRead,
     ReportPublicEvidenceAttributionRead,
@@ -47,6 +48,7 @@ from app.services.reports.agent_team_report import (
     build_agent_team_summary_from_evidence,
     build_validation_failed_summary_for_test,
 )
+from app.api.routes.reports import _agent_team_retry_eligibility_from_frozen_artifact
 from app.services.reports.public_evidence import (
     EdgarCompanyProfileHttpClient,
     EdgarCompanyProfileSourcePolicy,
@@ -96,6 +98,45 @@ def test_deterministic_synthesis_metric_survives_the_full_read_projection() -> N
     )
 
     assert report.final_synthesis is not None
+
+
+def test_reader_projection_omits_an_invalid_legacy_synthesis_without_weakening_default_validation() -> None:
+    artifact = _saved_review_artifact()
+    legacy_summary = SavedAgentTeamSummaryRead.model_construct(
+        run_status="completed",
+        provider_mode="tool_mediated_live",
+        report_generated_at=None,
+        role_summaries=(
+            SavedAgentTeamRoleSummaryRead(
+                role_name="risk_management_agent",
+                display_name="Risk Manager",
+                role_status="completed",
+                provider_status="ok",
+                summary_markdown="Frozen deterministic risk details.",
+                warning_codes=(),
+            ),
+        ),
+        warning_codes=(),
+        report_status="full_agent_report",
+        final_synthesis_markdown="Legacy synthesis contains an invented target $100.",
+        final_synthesis_authored_by="portfolio_manager_agent",
+        evidence_schema_version="p36_evidence_v1",
+        evidence_references=(),
+        tool_run_artifact=None,
+    )
+    legacy_artifact = artifact.model_copy(update={"agent_summary": legacy_summary})
+
+    with pytest.raises(ValueError, match="generated financial metric"):
+        AgentTeamReportRead.from_saved_review_artifact(legacy_artifact)
+
+    reader_projection = AgentTeamReportRead.from_saved_review_artifact(
+        legacy_artifact,
+        include_final_synthesis=False,
+    )
+
+    assert reader_projection.final_synthesis is None
+    assert reader_projection.role_sections[0].section_markdown
+    assert "invented target" not in reader_projection.role_sections[0].section_markdown.lower()
 
 _PUBLIC_ROLES = frozenset({"fundamentals_analyst", "news_analyst", "technical_analyst"})
 
@@ -2415,6 +2456,55 @@ def test_agent_team_report_provider_unavailable_summary_is_safe() -> None:
     assert summary.final_synthesis_markdown is None
 
 
+def test_frozen_agent_team_retry_eligibility_is_conservative() -> None:
+    artifact = _saved_review_artifact()
+    provider_unavailable = SavedAgentTeamSummaryRead(
+        run_status="failed",
+        provider_mode="provider_unavailable",
+        role_summaries=(),
+        warning_codes=("agent_team_provider_unavailable",),
+        report_status="agent_unavailable",
+    )
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": provider_unavailable})
+    ) is True
+
+    validation_withhold = provider_unavailable.model_copy(
+        update={"provider_mode": "tool_mediated_live", "report_status": "validation_failed"}
+    )
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": validation_withhold})
+    ) is False
+
+    deterministic_gate = provider_unavailable.model_copy(
+        update={"provider_mode": "deterministic_template", "report_status": "deterministic_draft"}
+    )
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": deterministic_gate})
+    ) is False
+
+    completed = provider_unavailable.model_copy(
+        update={"run_status": "completed", "provider_mode": "tool_mediated_live", "report_status": "full_agent_report"}
+    )
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": completed})
+    ) is False
+
+    attempted = provider_unavailable.model_copy(update={"tool_run_artifact": object()})
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": attempted})
+    ) is False
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": None})
+    ) is False
+
+    indeterminate = provider_unavailable.model_copy(update={"report_status": None})
+    assert _agent_team_retry_eligibility_from_frozen_artifact(
+        artifact.model_copy(update={"agent_summary": indeterminate})
+    ) is None
+    assert _agent_team_retry_eligibility_from_frozen_artifact(None) is None
+
+
 def test_agent_team_report_deterministic_draft_summary_records_generation_time() -> None:
     evidence = SavedEvidencePackageRead.from_saved_review_artifact(_saved_review_artifact()).model_copy(
         update={
@@ -3171,6 +3261,7 @@ def test_report_and_agent_schemas_do_not_expose_secret_fields() -> None:
     schema_names = [
         ReportThreadCreate,
         ReportThreadRead,
+        ReportThreadDetailRead,
         ReportPublicEvidenceAttributionRead,
         ReportMessageCreate,
         SavedReviewArtifactCreateRequest,

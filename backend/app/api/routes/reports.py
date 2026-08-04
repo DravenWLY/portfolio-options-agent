@@ -50,10 +50,41 @@ generate_agent_team_report_for_thread = agent_team_report_service.generate_agent
 
 
 def _frozen_agent_team_report_for_thread(report_thread: object) -> AgentTeamReportRead | None:
+    return _agent_team_report_from_frozen_artifact(_frozen_saved_review_artifact_for_thread(report_thread))
+
+
+def _frozen_saved_review_artifact_for_thread(report_thread: object) -> SavedReviewArtifactRead | None:
     if not getattr(report_thread, "saved_artifact_json", None):
         return None
-    return AgentTeamReportRead.from_saved_review_artifact(
-        report_service.saved_review_artifact_for_thread(report_thread)
+    return report_service.saved_review_artifact_for_thread(report_thread)
+
+
+def _agent_team_report_from_frozen_artifact(
+    artifact: SavedReviewArtifactRead | None,
+) -> AgentTeamReportRead | None:
+    if artifact is None:
+        return None
+    return AgentTeamReportRead.from_saved_review_artifact(artifact, include_final_synthesis=False)
+
+
+def _agent_team_retry_eligibility_from_frozen_artifact(
+    artifact: SavedReviewArtifactRead | None,
+) -> bool | None:
+    """Return only the frozen, deliberately lossy retry permission."""
+
+    if artifact is None:
+        return None
+    summary = artifact.agent_summary
+    if summary is None:
+        return False
+    if summary.report_status is None:
+        return None
+    if summary.tool_run_artifact is not None:
+        return False
+    return (
+        summary.run_status == "failed"
+        and summary.provider_mode == "provider_unavailable"
+        and summary.report_status == "agent_unavailable"
     )
 
 
@@ -309,10 +340,12 @@ def get_report_thread(user_id: UUID, thread_id: UUID, db: Session = Depends(get_
     report_thread = report_service.get_report_thread(db, user_id, thread_id)
     if report_thread is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report thread not found")
-    agent_team_report = _frozen_agent_team_report_for_thread(report_thread)
+    frozen_artifact = _frozen_saved_review_artifact_for_thread(report_thread)
+    agent_team_report = _agent_team_report_from_frozen_artifact(frozen_artifact)
     base_thread = _report_thread_read_from_frozen_projection(report_thread, agent_team_report)
     return ReportThreadDetailRead(
         **base_thread.model_dump(),
         messages=report_service.list_report_messages(db, report_thread.id),
         agent_team_report=agent_team_report,
+        agent_team_retry_eligible=_agent_team_retry_eligibility_from_frozen_artifact(frozen_artifact),
     )

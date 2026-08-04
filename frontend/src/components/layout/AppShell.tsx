@@ -2,6 +2,7 @@ import { type ReactNode } from "react";
 import TopBar from "./TopBar";
 import Sidebar from "./Sidebar";
 import { useUIPreference } from "../../context/useUIPreference";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 
 interface AppShellProps {
   children: ReactNode;
@@ -30,13 +31,15 @@ interface AppShellProps {
  */
 export default function AppShell({ children, accountSlot }: AppShellProps) {
   const { sidebarCollapsed } = useUIPreference();
-  const sidebarWidth = sidebarCollapsed
+  const compactShell = useMediaQuery("(max-width: 640px)");
+  const useCompactSidebar = sidebarCollapsed || compactShell;
+  const sidebarWidth = useCompactSidebar
     ? "var(--sidebar-width-collapsed)"
     : "var(--sidebar-width)";
 
   return (
     <div className="mp-surface" style={{ ...styles.shell, gridTemplateColumns: `${sidebarWidth} 1fr` }}>
-      <Sidebar />
+      <Sidebar forceCollapsed={compactShell} />
       <div style={styles.mainCol}>
         <TopBar accountSlot={accountSlot} />
         <main style={styles.main} id="main-content">

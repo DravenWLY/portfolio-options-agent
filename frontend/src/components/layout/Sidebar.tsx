@@ -66,8 +66,9 @@ const DATA_NAV: NavGroup = {
   ],
 };
 
-export default function Sidebar() {
+export default function Sidebar({ forceCollapsed = false }: { forceCollapsed?: boolean }) {
   const { sidebarCollapsed, toggleSidebar } = useUIPreference();
+  const collapsed = sidebarCollapsed || forceCollapsed;
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
 
   useEffect(() => {
@@ -106,18 +107,24 @@ export default function Sidebar() {
       style={styles.sidebar}
       aria-label="Main navigation"
     >
-      {sidebarCollapsed ? (
+      {collapsed ? (
         <header style={styles.brandHeadCollapsed}>
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-controls="primary-sidebar"
-            aria-label="Expand sidebar"
-            title="Expand sidebar"
-            style={styles.brandButton}
-          >
-            <BrandMark size={22} />
-          </button>
+          {forceCollapsed ? (
+            <span style={styles.brandMarkStatic} title="Navigation is compact on narrow screens">
+              <BrandMark size={22} />
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-controls="primary-sidebar"
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+              style={styles.brandButton}
+            >
+              <BrandMark size={22} />
+            </button>
+          )}
         </header>
       ) : (
         <header style={styles.brandHead}>
@@ -141,16 +148,16 @@ export default function Sidebar() {
 
       <div style={styles.scroll}>
         {SHOW_PRODUCT_GROUP && (
-          <NavGroupBlock group={PRODUCT_NAV} collapsed={sidebarCollapsed} />
+          <NavGroupBlock group={PRODUCT_NAV} collapsed={collapsed} />
         )}
-        <NavGroupBlock group={WORKSPACE_NAV} collapsed={sidebarCollapsed} />
-        <NavGroupBlock group={DATA_NAV} collapsed={sidebarCollapsed} />
+        <NavGroupBlock group={WORKSPACE_NAV} collapsed={collapsed} />
+        <NavGroupBlock group={DATA_NAV} collapsed={collapsed} />
       </div>
 
-      <footer style={{ ...styles.footer, ...(sidebarCollapsed ? styles.footerCollapsed : {}) }}>
-        {!sidebarCollapsed && <div style={styles.footerEyebrow}>Appearance</div>}
-        <AppearanceControl compact={sidebarCollapsed} />
-        {sidebarCollapsed ? (
+      <footer style={{ ...styles.footer, ...(collapsed ? styles.footerCollapsed : {}) }}>
+        {!collapsed && <div style={styles.footerEyebrow}>Appearance</div>}
+        <AppearanceControl compact={collapsed} />
+        {collapsed ? (
           <span
             style={styles.footerBadgeMini}
             role="note"
@@ -167,7 +174,7 @@ export default function Sidebar() {
         )}
       </footer>
 
-      {!sidebarCollapsed && (
+      {!collapsed && (
         <button
           type="button"
           aria-label="Resize sidebar"
@@ -300,6 +307,13 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: "center",
     padding: 0,
     transition: "background-color 120ms ease",
+  },
+  brandMarkStatic: {
+    width: 36,
+    height: 36,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
   },
   brandStack: {
     display: "flex",

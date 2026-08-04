@@ -482,7 +482,15 @@ def _workspace_caveats(*, is_option: bool) -> list[dict[str, Any]]:
 def _reports_list() -> list[dict[str, Any]]:
     return [
         _report_thread(SKYFRAME_SOURCE_REPORT_ID, "Saved source snapshot", None),
-        _report_thread(SKYFRAME_FULL_REPORT_ID, "Agent Team report", _agent_summary("full_agent_report")),
+        _report_thread(
+            SKYFRAME_FULL_REPORT_ID,
+            "Agent Team report",
+            _agent_summary("full_agent_report"),
+            projected_role_section_coverage={
+                "rendered_role_section_count": 1,
+                "total_role_section_count": 2,
+            },
+        ),
         _report_thread(SKYFRAME_DRAFT_REPORT_ID, "Deterministic draft report", _agent_summary("deterministic_draft")),
         _report_thread(SKYFRAME_UNAVAILABLE_REPORT_ID, "Agent unavailable report", _agent_summary("agent_unavailable")),
         _report_thread(SKYFRAME_FAILED_REPORT_ID, "Validation failed report", _agent_summary("validation_failed")),
@@ -494,7 +502,25 @@ def _report_detail(thread_id: str) -> dict[str, Any] | None:
     report = reports.get(thread_id)
     if report is None:
         return None
-    return {**report, "messages": []}
+    retry_eligibility_by_report_id = {
+        SKYFRAME_SOURCE_REPORT_ID: None,
+        SKYFRAME_FULL_REPORT_ID: False,
+        SKYFRAME_DRAFT_REPORT_ID: False,
+        SKYFRAME_UNAVAILABLE_REPORT_ID: True,
+        SKYFRAME_FAILED_REPORT_ID: False,
+    }
+    return {
+        **report,
+        "messages": [],
+        "agent_team_report": (
+            _synthetic_agent_team_report()
+            if thread_id == SKYFRAME_FULL_REPORT_ID
+            else _synthetic_empty_agent_team_report()
+            if thread_id == SKYFRAME_FAILED_REPORT_ID
+            else None
+        ),
+        "agent_team_retry_eligible": retry_eligibility_by_report_id[thread_id],
+    }
 
 
 def _saved_review_artifact_fixture(
@@ -540,7 +566,13 @@ def _saved_review_artifact_fixture(
     }
 
 
-def _report_thread(thread_id: str, title: str, agent_summary: dict[str, Any] | None) -> dict[str, Any]:
+def _report_thread(
+    thread_id: str,
+    title: str,
+    agent_summary: dict[str, Any] | None,
+    *,
+    projected_role_section_coverage: dict[str, int] | None = None,
+) -> dict[str, Any]:
     return {
         "id": thread_id,
         "user_id": SKYFRAME_DEMO_USER_ID,
@@ -553,7 +585,75 @@ def _report_thread(thread_id: str, title: str, agent_summary: dict[str, Any] | N
         "deleted_at": None,
         "scope_metadata": _scope_metadata(),
         "agent_summary": agent_summary,
+        "projected_role_section_coverage": projected_role_section_coverage,
     }
+
+
+def _synthetic_agent_team_report() -> dict[str, Any]:
+    return {
+        "report_schema_version": "p29a_t2_v1",
+        "report_status": "full_agent_report",
+        "run_completeness": "partial",
+        "source_snapshot": {
+            "source_kind": "trade_review_workspace",
+            "source_reference": SKYFRAME_GOLDEN_SOURCE_REFERENCE,
+            "artifact_reference": SKYFRAME_GOLDEN_ARTIFACT_REFERENCE,
+            "generated_at": _NOW,
+            "saved_at": _NOW,
+        },
+        "evidence_schema_version": "p29a_saved_evidence_v1",
+        "report_headline": None,
+        "role_sections": [
+            {
+                "role_name": "risk_management_agent",
+                "display_name": "Risk Manager",
+                "role_status": "completed",
+                "provider_status": "synthetic_fixture",
+                "section_markdown": (
+                    "## Analysis\n\nSynthetic analysis is available for visual proof.\n\n"
+                    "<script>synthetic_fixture_markup</script>"
+                ),
+                "evidence_references": [],
+                "warning_codes": [],
+                "unavailable_reason": None,
+            },
+            {
+                "role_name": "technical_analyst",
+                "display_name": "Technical Analyst",
+                "role_status": "unavailable",
+                "provider_status": "synthetic_fixture",
+                "section_markdown": None,
+                "evidence_references": [],
+                "warning_codes": [],
+                "unavailable_reason": None,
+            },
+        ],
+        "final_synthesis": None,
+        "evidence_references": [],
+        "limitations": ["Synthetic fixture report for private-safe visual smoke only."],
+        "caveat_codes": ["synthetic_fixture"],
+        "provider_mode": "synthetic_fixture",
+        "warning_codes": [],
+        "safety_flags": ["analysis_only", "deterministic_metrics_owned_by_backend"],
+        "generated_at": _NOW,
+        "report_generated_at": _NOW,
+        "report_built_at": _NOW,
+    }
+
+
+def _synthetic_empty_agent_team_report() -> dict[str, Any]:
+    report = _synthetic_agent_team_report()
+    report["report_status"] = "validation_failed"
+    report["run_completeness"] = "none"
+    report["report_headline"] = None
+    report["role_sections"] = [
+        {
+            **section,
+            "section_markdown": None,
+        }
+        for section in report["role_sections"]
+    ]
+    return report
 
 
 def _deterministic_summary() -> dict[str, Any]:

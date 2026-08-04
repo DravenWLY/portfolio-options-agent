@@ -182,6 +182,81 @@ def test_skyframe_fixture_reports_use_fixed_synthetic_identifiers(
     assert "blocked_actionability_llm_roles_skipped" in by_status["deterministic_draft"]["warning_codes"]
 
 
+def test_skyframe_fixture_report_projection_is_private_safe_and_report_only(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_fixtures(monkeypatch)
+    incoming_user_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+    def fail_if_called(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Skyframe report projections must not call report services or generation")
+
+    monkeypatch.setattr(reports_route.report_service, "list_report_threads", fail_if_called)
+    monkeypatch.setattr(reports_route.report_service, "get_report_thread", fail_if_called)
+    monkeypatch.setattr(reports_route, "generate_agent_team_report_for_thread", fail_if_called)
+    monkeypatch.setattr(
+        reports_route.agent_team_report_service,
+        "resolve_agent_team_report_provider_resolution",
+        fail_if_called,
+    )
+    monkeypatch.setattr(reports_route, "_resolve_fmp_eod_history_generation_context", fail_if_called)
+    monkeypatch.setattr(reports_route, "_resolve_fmp_fundamentals_generation_context", fail_if_called)
+    monkeypatch.setattr(reports_route, "_resolve_edgar_report_evidence_generation_context", fail_if_called)
+
+    list_payload = client.get(f"/users/{incoming_user_id}/reports", headers=_fixture_headers()).json()
+    reports_by_id = {report["id"]: report for report in list_payload}
+    assert reports_by_id[SKYFRAME_SOURCE_REPORT_ID]["projected_role_section_coverage"] is None
+    assert reports_by_id[SKYFRAME_FULL_REPORT_ID]["projected_role_section_coverage"] == {
+        "rendered_role_section_count": 1,
+        "total_role_section_count": 2,
+    }
+    assert all("agent_team_report" not in report for report in list_payload)
+    assert all("agent_team_retry_eligible" not in report for report in list_payload)
+
+    detail_payloads = {
+        report_id: client.get(
+            f"/users/{incoming_user_id}/reports/{report_id}",
+            headers=_fixture_headers(),
+        ).json()
+        for report_id in (
+            SKYFRAME_SOURCE_REPORT_ID,
+            SKYFRAME_FULL_REPORT_ID,
+            SKYFRAME_UNAVAILABLE_REPORT_ID,
+            SKYFRAME_FAILED_REPORT_ID,
+        )
+    }
+    assert detail_payloads[SKYFRAME_SOURCE_REPORT_ID]["agent_team_retry_eligible"] is None
+    assert detail_payloads[SKYFRAME_FULL_REPORT_ID]["agent_team_retry_eligible"] is False
+    assert detail_payloads[SKYFRAME_UNAVAILABLE_REPORT_ID]["agent_team_retry_eligible"] is True
+    assert detail_payloads[SKYFRAME_FAILED_REPORT_ID]["agent_team_retry_eligible"] is False
+
+    projection = detail_payloads[SKYFRAME_FULL_REPORT_ID]["agent_team_report"]
+    assert projection is not None
+    assert projection["role_sections"][0]["section_markdown"].startswith(
+        "## Analysis\n\nSynthetic analysis is available for visual proof."
+    )
+    assert projection["role_sections"][1]["section_markdown"] is None
+    assert projection["final_synthesis"] is None
+    assert projection["evidence_references"] == []
+    assert projection["warning_codes"] == []
+    assert "tool_run_artifact" not in projection
+    assert "<script>synthetic_fixture_markup</script>" in projection["role_sections"][0]["section_markdown"]
+
+    empty_projection = detail_payloads[SKYFRAME_FAILED_REPORT_ID]["agent_team_report"]
+    assert empty_projection is not None
+    assert all(section["section_markdown"] is None for section in empty_projection["role_sections"])
+
+    for path in (
+        f"/users/{incoming_user_id}/accounts",
+        f"/users/{incoming_user_id}/trade-reviews",
+    ):
+        payload = client.get(path, headers=_fixture_headers()).json()
+        assert "projected_role_section_coverage" not in repr(payload)
+        assert "agent_team_report" not in repr(payload)
+        assert "agent_team_retry_eligible" not in repr(payload)
+
+
 def test_skyframe_fixture_accounts_use_canonical_fixed_synthetic_identifiers(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

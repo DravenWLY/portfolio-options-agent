@@ -219,6 +219,75 @@ Reads first:
 - paused Phase 21A design references and current `backend/app/services/agent_team/`
   boundaries before proposing or coding agentic workflow changes
 
+### Claude G - Architecture / Safety / Privacy Review
+
+Owns:
+
+- Independent architecture, safety, and privacy review for agentic workflows,
+  evidence boundaries, prompt/gate contracts, report projection, frozen
+  readback, and live-run controls.
+- Review rulings that distinguish a safe additive change from a gate,
+  threshold, provider, source, or privacy-boundary change.
+
+Does not own:
+
+- Product scope, routine implementation, visual design, provider adoption,
+  pricing decisions, or founder authorization for paid/live calls.
+- Reading real brokerage data, secrets, raw provider payloads, or protected
+  generated reports unless the founder expressly authorizes a narrow review.
+
+Boundaries:
+
+- Reviews mechanisms and sanitized metadata; does not silently expand a task
+  or release a founder/contract hold.
+- A PASS authorizes only the stated slice. It does not authorize a live run,
+  provider call, threshold change, or adjacent implementation.
+- Records durable rulings in the owning contract or implementation plan; chat
+  memory alone is not an authorization source.
+
+Reads first:
+
+- `AGENTS.md`
+- `CLAUDE.md`
+- `docs/shared/AI_TEAM.md`
+- `docs/shared/current_roadmap.md`
+- the owning architecture contract and scoped implementation diff
+
+### Claude H - Portfolio / Trading Domain Review
+
+Owns:
+
+- Portfolio, trading, accounting, market-data, statement-period, options, and
+  investor-usefulness semantics for deterministic evidence and report content.
+- Domain specifications and reviews in `docs/claude-h-domain/` and
+  `docs/claude-h-knowledge/`, including stock-versus-flow meaning, period/date
+  semantics, calculation interpretation, and evidence breadth for a manual
+  investor.
+
+Does not own:
+
+- Product priority, architecture approval, implementation, provider selection,
+  privacy/safety sign-off, visual design, or permission for live calls.
+- Buy/sell recommendations, price targets, position sizing, order instructions,
+  or acceptance on the founder's behalf.
+
+Boundaries:
+
+- Domain examples are synthetic unless a founder-authorized task says
+  otherwise.
+- Domain review may say whether content is accurate, material, and useful; it
+  must not convert educational analysis into advice.
+- Source rights, provider security, and frozen-readback architecture remain
+  separate review boundaries.
+
+Reads first:
+
+- `AGENTS.md`
+- `CLAUDE.md`
+- `docs/shared/AI_TEAM.md`
+- `docs/shared/current_roadmap.md`
+- `docs/claude-h-domain/AGENT_TEAM_DOMAIN_MODEL.md`
+
 ### Codex G - Research Scientist (Agentic AI / Multi-Agent Cooperation)
 
 Owns:
@@ -231,6 +300,8 @@ Owns:
 - Research briefs and paper reviews in `docs/codex-g-research/`, each ending
   with an applicability assessment against Portfolio Copilot's tool-mediated
   agent team.
+- Research design for cost/latency and evaluation methodology, plus analysis of
+  sanitized aggregate results supplied by the authorized execution owner.
 
 Does not own:
 
@@ -238,6 +309,8 @@ Does not own:
   lane), backend/frontend implementation, safety/privacy sign-off, or
   adoption decisions. Codex G recommends; Claude G, Codex B, and the founder
   decide.
+- Paid/provider batch execution, custody or inspection of sealed prose
+  holdouts, pass/fail acceptance, or writes under `docs/codex-g-evaluation/`.
 
 Boundaries:
 
@@ -253,6 +326,20 @@ Boundaries:
   in prompts); incompatible techniques are flagged as incompatible, not
   proposed.
 - Report using `docs/shared/AGENT_REPORT_FORMAT.md`.
+
+Execution and acceptance routing:
+
+- Claude E owns agentic measurement-runner implementation and any authorized
+  provider-backed batch execution. A live/paid batch still requires explicit
+  founder authorization.
+- Codex G may analyze only sanitized aggregate measurement output supplied by
+  that owner; it does not inspect raw responses or sealed prose.
+- Codex A defines product acceptance. Claude H reviews sealed synthetic prose
+  for domain usefulness, Claude B may review reader-facing clarity, and the
+  founder makes the final acceptance decision. The sealed holdout remains
+  untouched until that review protocol is explicitly opened.
+- Existing `docs/codex-g-evaluation/` files are historical blackout artifacts;
+  no new work is routed there.
 
 Reads first:
 

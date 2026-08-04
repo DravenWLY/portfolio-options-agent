@@ -4,24 +4,20 @@
  * / Earlier this month / by month) with sticky group headers so it reads as a
  * calm memo archive rather than a flat log as history grows.
  *
- * Each row leads with report identity, the saved timestamp, an honest
- * Agent-Team-analysis status indicator, and a muted secondary line (saved scope
- * hint) so near-identical rows disambiguate without opening them.
+ * Each row leads with report identity, the saved timestamp, a muted secondary
+ * line (saved scope hint), and the backend-owned projected-section coverage
+ * hint so near-identical rows disambiguate without opening them.
  *
- * Reads only saved record fields. Status is derived from the saved
- * `agent_summary` via `deriveReportStatus`, never from current app state. The
- * scrolling/containment is owned by the parent rail.
+ * Reads only saved record fields. The reader-section coverage hint uses only
+ * the backend `projected_role_section_coverage` counts. Nothing is inferred
+ * from `agent_summary` or current app state. The scrolling/containment is owned
+ * by the parent rail.
  */
 import { useMemo } from "react";
-import { Badge, MpIcon } from "../shared/mp";
+import { MpIcon } from "../shared/mp";
 import Timestamp from "../shared/Timestamp";
 import type { ReportThreadRead } from "../../types/api";
-import {
-  deriveReportStatus,
-  reportStatusMeta,
-  runCompleteness,
-  runCompletenessLabel,
-} from "./reportStatus";
+import { coverageHint, reportTypeLabel } from "./reportStatus";
 
 interface ReportLibraryListProps {
   /** Newest-first (by saved time). */
@@ -109,11 +105,8 @@ function ReportRow({
   selected: boolean;
   onSelect: (threadId: string) => void;
 }) {
-  const status = deriveReportStatus(thread);
-  const meta = reportStatusMeta(status);
-  const completeness = runCompleteness(thread.agent_summary);
-  const showCompleteness = status === "full_agent_report" && completeness !== "full";
   const scopeHint = thread.scope_metadata?.scope_summary_label ?? null;
+  const coverage = coverageHint(thread);
 
   return (
     <button
@@ -128,36 +121,23 @@ function ReportRow({
         aria-hidden="true"
         style={{
           ...styles.iconChip,
-          color: `var(--mp-${meta.tone === "mute" ? "mute" : meta.tone})`,
-          borderColor:
-            meta.tone === "mute"
-              ? "var(--mp-rule)"
-              : `var(--mp-${meta.tone}-line, var(--mp-${meta.tone}))`,
-          backgroundColor:
-            meta.tone === "mute" ? "var(--mp-card-2)" : `var(--mp-${meta.tone}-soft)`,
+          color: selected ? "var(--mp-accent)" : "var(--mp-mute)",
+          borderColor: selected ? "var(--mp-accent-line)" : "var(--mp-rule)",
+          backgroundColor: selected ? "var(--mp-accent-soft)" : "var(--mp-card-2)",
         }}
       >
-        <MpIcon name={meta.icon} size={15} />
+        <MpIcon name="reports" size={15} />
       </span>
 
       <span style={styles.body}>
         <span style={styles.title}>{thread.title}</span>
         <span style={styles.meta}>
-          <span style={styles.type}>{thread.report_type}</span>
+          <span style={styles.type}>{reportTypeLabel(thread.report_type)}</span>
           <span aria-hidden="true" style={styles.dot}>·</span>
           <Timestamp iso={thread.created_at} prefix="Saved" />
         </span>
         {scopeHint && <span style={styles.scopeHint}>{scopeHint}</span>}
-        <span style={styles.chips}>
-          <Badge tone={meta.tone} dot={status !== "source_snapshot"}>
-            {meta.chipLabel}
-          </Badge>
-          {showCompleteness && (
-            <Badge tone="stale" dot={false}>
-              {runCompletenessLabel(completeness)}
-            </Badge>
-          )}
-        </span>
+        {coverage && <span style={styles.coverage}>{coverage}</span>}
       </span>
 
       <MpIcon
@@ -268,8 +248,12 @@ const styles: Record<string, React.CSSProperties> = {
   type: {
     color: "var(--mp-mute)",
     fontSize: "var(--font-size-xs)",
-    fontFamily: "var(--mp-font-mono)",
     overflowWrap: "anywhere",
+  },
+  coverage: {
+    color: "var(--mp-mute)",
+    fontSize: "var(--font-size-xs)",
+    alignSelf: "center",
   },
   dot: {
     color: "var(--mp-mute-2)",
@@ -282,12 +266,6 @@ const styles: Record<string, React.CSSProperties> = {
     overflow: "hidden",
     textOverflow: "ellipsis",
     maxWidth: "100%",
-  },
-  chips: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: 6,
-    marginTop: 2,
   },
   chevron: {
     marginTop: 8,

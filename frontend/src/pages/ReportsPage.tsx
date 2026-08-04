@@ -7,12 +7,7 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import ReportLibraryList from "../components/reports/ReportLibraryList";
 import ReportLibraryControls from "../components/reports/ReportLibraryControls";
 import ReportDetail, { type ReportDetailStatus } from "../components/reports/ReportDetail";
-import {
-  deriveReportStatus,
-  matchesQuery,
-  matchesStatusFilter,
-  type ReportFilterValue,
-} from "../components/reports/reportStatus";
+import { matchesQuery } from "../components/reports/reportStatus";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/shared/StateViews";
 import SkyframeSurface from "../components/shared/SkyframeSurface";
 import { Badge, MpIcon, PageHeader, SafetyStrip } from "../components/shared/mp";
@@ -55,9 +50,8 @@ export default function ReportsPage() {
   // becomes a disclosure (default closed) and the reading pane leads.
   const isNarrow = useMediaQuery("(max-width: 1100px)");
   const [railOpen, setRailOpen] = useState(false);
-  // Rail search + status filter (client-side, over already-loaded threads).
+  // Rail search (client-side, over already-loaded threads).
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<ReportFilterValue>("all");
 
   // Keep a valid selection: preserve the current one if it still exists,
   // otherwise fall back to the newest saved report.
@@ -110,22 +104,16 @@ export default function ReportsPage() {
 
   const selectedThread = sortedThreads.find((thread) => thread.id === selectedThreadId) ?? null;
 
-  // Client-side search + status filter over the loaded threads. Selection is
-  // independent of the filter — a selected report stays open in the pane even if
-  // it is filtered out of the rail.
+  // Client-side search over the loaded threads. Selection is independent of the
+  // search — a selected report stays open in the pane even if it is filtered out
+  // of the rail.
   const filteredThreads = useMemo(
-    () =>
-      sortedThreads.filter(
-        (thread) =>
-          matchesQuery(thread, query) &&
-          matchesStatusFilter(deriveReportStatus(thread), statusFilter),
-      ),
-    [sortedThreads, query, statusFilter],
+    () => sortedThreads.filter((thread) => matchesQuery(thread, query)),
+    [sortedThreads, query],
   );
-  const filtersActive = query.trim() !== "" || statusFilter !== "all";
+  const filtersActive = query.trim() !== "";
   const clearFilters = () => {
     setQuery("");
-    setStatusFilter("all");
   };
   const railCountLabel = filtersActive
     ? `${filteredThreads.length} / ${sortedThreads.length}`
@@ -165,7 +153,7 @@ export default function ReportsPage() {
       <PageHeader
         eyebrow="Workspace · reports"
         title="Reports library"
-        sub="Saved review analyses. Agent Team synthesis leads each report; the deterministic scope, evidence, and caveats it was generated from stay attached for audit."
+        sub="Saved review analyses. Each report shows the analyst sections that were generated, with saved scope and source notes attached."
         right={
           <Badge tone="mute" dot={false}>
             <MpIcon name="lock" size={12} style={{ marginRight: 4 }} />
@@ -231,8 +219,6 @@ export default function ReportsPage() {
                   <ReportLibraryControls
                     query={query}
                     onQueryChange={setQuery}
-                    statusFilter={statusFilter}
-                    onStatusChange={setStatusFilter}
                   />
                   <div style={styles.railListBelowControls}>
                     {filteredThreads.length > 0 ? (
@@ -257,8 +243,6 @@ export default function ReportsPage() {
               <ReportLibraryControls
                 query={query}
                 onQueryChange={setQuery}
-                statusFilter={statusFilter}
-                onStatusChange={setStatusFilter}
               />
               <div style={styles.railScroll}>
                 {filteredThreads.length > 0 ? (
@@ -303,9 +287,9 @@ function RailEmpty({ onClear }: { onClear: () => void }) {
   return (
     <div style={styles.railEmpty} role="status">
       <MpIcon name="search" size={20} style={{ color: "var(--mp-mute-2)" }} />
-      <p style={styles.railEmptyText}>No saved reports match your search or filter.</p>
+      <p style={styles.railEmptyText}>No saved reports match your search.</p>
       <button type="button" onClick={onClear} style={styles.railEmptyBtn}>
-        Clear search &amp; filter
+        Clear search
       </button>
     </div>
   );

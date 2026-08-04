@@ -1,17 +1,14 @@
 /**
  * GenerateAgentTeamReport — explicit, manual trigger to run the Agent Team for a
  * saved snapshot, plus the transient "generating" affordance shown over the
- * prior persisted status.
+ * saved reader surface.
  *
  * Presentational only: the parent (ReportsPage) owns the single request, the
  * refetch, and the error, so the generating state can sit over the existing
  * report body (no skeleton flash) and stay single-flight per snapshot.
  * Generation is never automatic or silent.
  *
- * `variant="generate"` is the primary card for a source snapshot that has no
- * report yet. `variant="retry"` is the compact affordance for
- * `agent_unavailable` / `validation_failed` — re-running uses the same immutable
- * saved evidence and never touches the source snapshot. Copy is analysis-only.
+ * Copy is analysis-only and does not expose legacy report-state vocabulary.
  */
 import { MpIcon } from "../shared/mp";
 
@@ -43,8 +40,8 @@ export default function GenerateAgentTeamReport({
     >
       {isRetry ? (
         <p style={styles.retryCopy}>
-          You can run the Agent Team again from the same saved evidence. The saved
-          snapshot stays unchanged.
+          You can run the Agent Team again from the same saved evidence. The new
+          analysis is saved to this report.
         </p>
       ) : (
         <div style={styles.head}>
@@ -57,7 +54,7 @@ export default function GenerateAgentTeamReport({
               Build an Agent Team analysis from this saved snapshot's reviewed
               evidence package — only when you want it. Analysis only;
               deterministic backend services own all calculations, and the saved
-              scope and caveats stay attached for audit.
+              scope and source notes stay attached.
             </p>
           </div>
         </div>
@@ -74,7 +71,7 @@ export default function GenerateAgentTeamReport({
           }}
         >
           <MpIcon
-            name={generating ? "refresh" : isRetry ? "refresh" : "spark"}
+            name={generating || isRetry ? "refresh" : "spark"}
             size={15}
             style={generating ? { animation: "mp-spin 0.9s linear infinite" } : undefined}
           />

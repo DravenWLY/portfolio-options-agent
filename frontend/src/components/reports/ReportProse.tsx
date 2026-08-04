@@ -1,22 +1,24 @@
 /**
  * ReportProse — render pre-sanitized report narrative as readable prose.
  *
- * The Agent Team `summary_markdown` / `final_synthesis_markdown` are validated
- * and sanitized server-side (no advice/execution wording, no private values, no
- * generated metrics). This renderer treats the text as plain prose: it splits
+ * Its input is the frozen `role_sections[].section_markdown` projection, which
+ * is validated and sanitized server-side (no advice/execution wording, no
+ * private values, no generated metrics). This renderer treats the text as
+ * plain prose: it splits
  * blank-line-separated paragraphs and simple `- `/`* `/`• ` bullet lines. It
  * never injects HTML (no dangerouslySetInnerHTML), so React escapes all text.
+ * This is the browser containment boundary for model-derived role sections:
+ * raw HTML remains text and cannot create DOM elements.
  */
 interface ReportProseProps {
   text: string;
   /** Render in the serif display face for the editorial "memo" feel (used by
-   *  the final synthesis and the primary role narratives). */
+   *  the primary role narratives). */
   display?: boolean;
-  /** Override the body text color (e.g. stronger ink for the synthesis lede). */
-  color?: string;
 }
 
 type Block =
+  | { kind: "h"; level: 2 | 3 | 4 | 5 | 6; text: string }
   | { kind: "p"; text: string }
   | { kind: "ul"; items: string[] };
 
@@ -46,6 +48,13 @@ function parseBlocks(text: string): Block[] {
       flushBullets();
       continue;
     }
+    const headingMatch = line.match(/^(#{2,6})\s+(.*)$/);
+    if (headingMatch) {
+      flushParagraph();
+      flushBullets();
+      blocks.push({ kind: "h", level: headingMatch[1].length as 2 | 3 | 4 | 5 | 6, text: headingMatch[2].trim() });
+      continue;
+    }
     const bulletMatch = line.match(/^([-*•])\s+(.*)$/);
     if (bulletMatch) {
       flushParagraph();
@@ -60,25 +69,27 @@ function parseBlocks(text: string): Block[] {
   return blocks;
 }
 
-export default function ReportProse({ text, display = false, color }: ReportProseProps) {
+export default function ReportProse({ text, display = false }: ReportProseProps) {
   const blocks = parseBlocks(text);
   if (blocks.length === 0) return null;
 
   const paraStyle: React.CSSProperties = {
     ...styles.paragraph,
     ...(display ? styles.paragraphDisplay : undefined),
-    ...(color ? { color } : undefined),
   };
   const itemStyle: React.CSSProperties = {
     ...styles.listItem,
     ...(display ? styles.paragraphDisplay : undefined),
-    ...(color ? { color } : undefined),
   };
 
   return (
     <div style={styles.prose}>
       {blocks.map((block, index) =>
-        block.kind === "p" ? (
+        block.kind === "h" ? (
+          <p key={index} style={block.level <= 3 ? styles.heading : styles.subheading}>
+            {block.text}
+          </p>
+        ) : block.kind === "p" ? (
           <p key={index} style={paraStyle}>
             {block.text}
           </p>
@@ -114,6 +125,20 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: "var(--mp-font-display)",
     fontSize: "var(--font-size-md)",
     lineHeight: 1.62,
+  },
+  heading: {
+    margin: 0,
+    color: "var(--mp-ink)",
+    fontSize: "var(--font-size-md)",
+    fontWeight: 700,
+    lineHeight: 1.35,
+  },
+  subheading: {
+    margin: 0,
+    color: "var(--mp-ink-2)",
+    fontSize: "var(--font-size-sm)",
+    fontWeight: 700,
+    lineHeight: 1.4,
   },
   list: {
     margin: 0,

@@ -225,65 +225,34 @@ export interface SavedAgentTeamRoleSummaryRead {
   unavailable_reason: string | null;
 }
 
-/* ── Phase 33A tool-mediated run artifact (read side, P33A-T6B) ──────────────
- * SAFE-SUBSET mirror of backend `SavedToolMediatedRunArtifactRead`. Per the
- * P33A-T6A Codex B read-contract decision, the frontend mirrors and renders
- * ONLY the approved fields below. It deliberately omits `summary_payload`, raw
- * `scope`, `source_key`, `data_mode`, `latency_ms`, `estimated_cost`,
- * `contract_version`, the planner `role_plan`, and auditor internals
- * (verdicts / contradictions / dropped_claims / eval_flags) — those stay
- * unmirrored and unrenderable. Frontend-derived auditor counts are NOT allowed;
- * a compact auditor summary waits on a backend-owned `auditor_summary_label`.
- * While `provider_mode` is mock, the UI must badge this as demo evidence.
- * Everything here is read from the frozen artifact only — never recomputed. */
-export type SavedToolMediatedEvidenceAvailability =
-  | "available"
-  | "limited"
-  | "not_available"
-  | "not_reviewed"
-  | "not_applicable";
-
-export interface SavedToolMediatedRoleFindingRead {
-  finding_type: string;
-  claim_text: string;
-  /** Evidence reference keys — shown as humanized citation labels, never raw. */
-  evidence_refs: string[];
-  caveat_codes: string[];
-}
-
-export interface SavedToolMediatedRoleFindingSetRead {
+/** Reader-safe projection of one frozen role section. The Reports page uses
+ * this instead of the legacy summary/audit fields above. */
+export interface AgentTeamReportRoleSectionRead {
   role_name: string;
+  display_name: string;
   role_status: AgentTeamReportRoleStatus;
-  findings: SavedToolMediatedRoleFindingRead[];
-  warning_codes: string[];
-  unavailable_reason: string | null;
+  section_markdown: string | null;
 }
 
-export interface SavedToolMediatedSourceRead {
-  tool_name: string;
-  role_name: string;
-  status: string;
-  evidence_tier: string;
-  source_label: string;
-  availability: SavedToolMediatedEvidenceAvailability;
-  freshness: string | null;
-  as_of: string | null;
-  caveat_codes: string[];
-  evidence_refs: string[];
-  is_mock: boolean;
+/** Minimal frontend mirror of backend AgentTeamReportRead. The browser only
+ * needs the frozen role-section projection for reader-facing analyst content. */
+export interface AgentTeamReportRead {
+  role_sections: AgentTeamReportRoleSectionRead[];
 }
 
-export interface SavedToolMediatedRunArtifactRead {
-  provider_mode: string;
-  frozen_at: string;
-  tool_result_count: number;
-  open_questions: string[];
-  warning_codes: string[];
-  synthesis_evidence_references: string[];
-  audited_findings: SavedToolMediatedRoleFindingSetRead[];
-  /** Backend `tool_results` projected to the approved per-source subset only. */
-  tool_results: SavedToolMediatedSourceRead[];
+/** Frozen reader-section coverage for the Reports library card.
+ * Counts come from the same backend projection as `AgentTeamReportRead`; the
+ * frontend must not derive them from `agent_summary` or role audit fields. */
+export interface ProjectedRoleSectionCoverageRead {
+  rendered_role_section_count: number;
+  total_role_section_count: number;
 }
+
+/* P36-T7: the frozen tool-run artifact is audit material, not reader content.
+ * Its frontend mirror and the reader-facing `ToolMediatedEvidence` surface were
+ * removed — the browser must not mirror or consume `tool_run_artifact` for
+ * analyst content. The backend artifact is unchanged and still supports
+ * validation, export, and permitted internal audit paths. */
 
 export interface SavedAgentTeamSummaryRead {
   run_status: SavedReviewAgentRunStatus;
@@ -298,9 +267,6 @@ export interface SavedAgentTeamSummaryRead {
   final_synthesis_authored_by: AgentTeamReportSynthesisAuthor | null;
   evidence_schema_version: string | null;
   evidence_references: string[];
-  /** Phase 33A: frozen tool-mediated run artifact (safe subset). Present only on
-   *  tool-mediated saved runs; null/absent otherwise. */
-  tool_run_artifact?: SavedToolMediatedRunArtifactRead | null;
 }
 
 /* ── Phase 29C-T4A saved public-evidence attribution (read side) ─────────────
@@ -337,6 +303,9 @@ export interface ReportThreadRead {
   agent_summary: SavedAgentTeamSummaryRead | null;
   /** Phase 29C-T4A: sanitized SEC EDGAR company-profile attribution, or null. */
   public_evidence_attribution: ReportPublicEvidenceAttributionRead | null;
+  /** P36-T7: library-card reader-section coverage, or null when no frozen
+   *  Agent Team projection exists. */
+  projected_role_section_coverage: ProjectedRoleSectionCoverageRead | null;
 }
 
 export interface ReportMessageRead {
@@ -355,6 +324,10 @@ export interface ReportMessageRead {
 
 export interface ReportThreadDetailRead extends ReportThreadRead {
   messages: ReportMessageRead[];
+  agent_team_report: AgentTeamReportRead | null;
+  /** Backend-owned permission signal for the existing manual retry control.
+   * `null` is intentionally treated as not eligible by the reader. */
+  agent_team_retry_eligible: boolean | null;
 }
 
 /* ── Phase 28A saved review artifact (save-from-trade-review) ────────────────

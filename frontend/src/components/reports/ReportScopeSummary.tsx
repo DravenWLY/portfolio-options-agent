@@ -97,12 +97,11 @@ function ChipGroup({
     <div style={styles.chipGroup}>
       <span style={styles.chipLabel}>{label}</span>
       <ul style={styles.chipList}>
+        {/* P36-T7: the raw code is no longer surfaced via `title`. It was
+            reader-facing (tooltip and screen-reader name) and the reader may
+            not expose internal codes; the humanized label is shown instead. */}
         {items.map((item, index) => (
-          <li
-            key={`${label}-${index}-${item}`}
-            style={styles.chip}
-            title={code ? item : undefined}
-          >
+          <li key={`${label}-${index}-${item}`} style={styles.chip}>
             {code ? scopeNoteLabel(item) : item}
           </li>
         ))}

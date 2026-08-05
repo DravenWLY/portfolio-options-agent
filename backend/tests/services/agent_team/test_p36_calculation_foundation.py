@@ -2027,8 +2027,15 @@ def test_p36_n4_duplicate_atoms_preserve_diagnostics_and_suppress_only_exact_row
     assert tuple(outcome.function for outcome in outcomes) == tuple(atom.function for atom in atoms)
     assert len(rows) == len(set(rows))
     assert len(row_pairs) == len(set(row_pairs))
-    assert labels == expected_labels
-    assert labels.count(runner._N4_FUNCTION_DISPLAY_LABELS["scope_coverage"]) == 1
+    assert set(labels) == set(expected_labels)
+    assert len(labels) >= len(expected_labels)
+    scope_values = tuple(
+        pair[1]
+        for pair in row_pairs
+        if pair[0] == runner._N4_FUNCTION_DISPLAY_LABELS["scope_coverage"]
+    )
+    assert len(scope_values) == 5
+    assert len(scope_values) == len(set(scope_values))
     table_lines = tuple(line for line in markdown.splitlines() if line.startswith("|"))
     assert table_lines[0] == P36_RISK_TABLE_HEADER
     assert table_lines.count(P36_RISK_TABLE_HEADER) == 1
@@ -2414,6 +2421,302 @@ def test_p36_n4_table_uses_closed_display_status_for_every_tool_availability(
     )
 
     assert rows == tuple(row for row in rows if row.endswith(f"| {display_status} |"))
+
+
+def test_p36_track2_binding_map_is_role_scoped_and_anchor_safe() -> None:
+    expected = {
+        (role_name, function)
+        for role_name, functions in runner.N4_ROLE_FUNCTIONS.items()
+        for function in functions
+    }
+
+    assert len(runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS) == 22
+    assert set(runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS) == expected
+    for key, binding in runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.items():
+        role_name, function = key
+        assert binding.fact_keys
+        assert binding.fact_keys[0] not in runner._N4_SYNTHETIC_FACT_KEYS
+        assert binding.fact_keys[0] in runner._N4_TOOL_VALUE_FACT_KEYS[binding.tool_name]
+        assert set(binding.fact_keys).issubset(runner._N4_TOOL_VALUE_FACT_KEYS[binding.tool_name])
+        assert default_tool_registry()[binding.tool_name].allows_role(role_name)
+        if function in runner.N4_REQUIRED_ROLE_FUNCTIONS[role_name]:
+            assert binding.fact_keys[0] not in {"availability_category", "freshness_category", "as_of_date"}
+
+    assert not any(
+        binding.tool_name == "calc_option_structure"
+        for binding in runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.values()
+    )
+    assert not any(
+        binding.tool_name == "calc_scenario_exposure"
+        for binding in runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.values()
+    )
+    assert runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[("risk_management_agent", "dominant_limitation")].tool_name != runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[("technical_analyst", "dominant_limitation")].tool_name
+
+
+def test_p36_track2_renderer_emits_every_available_fact_key_in_reviewed_order() -> None:
+    atoms = (AnalystAtom(function="scope_coverage", claim_type="evidential", text=_k3_clause(25)),)
+    result = next(item for item in _p36_risk_gate_results() if item.tool_name == "calc_exposure_delta")
+    rows = runner._n4_function_table_rows("risk_management_agent", atoms, (result,))
+    values = tuple(row.split("|")[2].strip() for row in rows)
+
+    assert len(values) == 5
+    assert values == (
+        "Semiconductors",
+        "100.00 dollars",
+        "50.0 percent",
+        "120.00 dollars",
+        "60.0 percent",
+    )
+
+    payload = dict(result.summary_payload)
+    payload["value_labels"] = tuple(
+        row for row in payload["value_labels"] if row["fact_key"] != "after_percent"
+    )
+    missing_one = replace(result, summary_payload=payload)
+    degraded_rows = runner._n4_function_table_rows("risk_management_agent", atoms, (missing_one,))
+    assert len(degraded_rows) == 4
+    assert all("No reviewed evidence was available" not in row for row in degraded_rows)
+
+    empty = replace(result, summary_payload={**payload, "value_labels": ()})
+    empty_rows = runner._n4_function_table_rows("risk_management_agent", atoms, (empty,))
+    assert len(empty_rows) == 1
+    assert "No reviewed evidence was available" in empty_rows[0]
+
+
+def test_p36_track2_exposure_scope_is_backend_pinned() -> None:
+    registry = default_tool_registry()
+    pinned = runner._validate_p36_risk_calc_request({"tool_id": "C1", "args": {}}, registry=registry)
+    assert pinned is not None
+    assert pinned.args == {"scope_category": "industry"}
+    assert runner._validate_p36_risk_calc_request(
+        {"tool_id": "C1", "args": {"scope_category": "sector"}},
+        registry=registry,
+    ) is None
+
+
+def test_p36_track2_risk_prompt_does_not_advertise_args_the_pin_rejects() -> None:
+    """Prompt/pin parity: the contract must not invite an argument the backend
+    then rejects. Before the pin, the prompt offered a three-value
+    scope_category enum while the validator accepted only the pinned value, so a
+    compliant model choosing single_name or sector had its request dropped.
+    """
+
+    request = runner._p36_risk_provider_request(
+        (),
+        evidence_refs=("trade_intent_summary",),
+        provider=_P36RiskLoopProvider(note_sequence=("{}",)),
+        iteration=1,
+    )
+    contract = " ".join(message.content for message in request.messages)
+    registry = default_tool_registry()
+
+    for candidate in ("single_name", "industry", "sector"):
+        advertised = candidate in contract
+        accepted = runner._validate_p36_risk_calc_request(
+            {"tool_id": "C1", "args": {"scope_category": candidate}}, registry=registry
+        ) is not None
+        assert not (advertised and not accepted), (
+            f"prompt advertises scope_category={candidate} but the backend pin rejects it"
+        )
+
+    # Empty args remain the compliant path and resolve to the pinned dimension.
+    pinned = runner._validate_p36_risk_calc_request({"tool_id": "C1", "args": {}}, registry=registry)
+    assert pinned is not None and pinned.args == {"scope_category": "industry"}
+
+
+_P36_TRACK2_BOUNDARY_PROBES = (
+    ("technical_analyst", "dominant_limitation", "calc_drawdown_stats", "maximum_drawdown_percent", 2),
+    ("technical_analyst", "window_adequacy", "calc_return_windows", "return_one_week_percent", 6),
+    ("technical_analyst", "window_adequacy", "calc_return_windows", "return_one_month_percent", 22),
+    ("technical_analyst", "window_adequacy", "calc_return_windows", "return_three_month_percent", 64),
+    ("technical_analyst", "window_adequacy", "calc_return_windows", "return_six_month_percent", 127),
+    ("technical_analyst", "verification", "calc_ma_relationships", "close_vs_sma_fifty", 50),
+    ("technical_analyst", "verification", "calc_ma_relationships", "close_vs_sma_two_hundred", 200),
+    ("technical_analyst", "range_context", "calc_price_range_position", "range_position_percent", 252),
+    ("technical_analyst", "window_adequacy", "calc_return_windows", "return_one_year_percent", 253),
+    ("fundamentals_analyst", "record_coverage", "calc_period_change", "statement_metric_label", 2),
+    ("news_analyst", "record_composition", "calc_event_window", "event_date", 1),
+    ("news_analyst", "record_absence", "calc_macro_series_change", "macro_series_label", 1),
+    ("risk_management_agent", "scope_coverage", "calc_exposure_delta", "bucket_label", 1),
+    ("risk_management_agent", "verification", "calc_cash_impact", "cash_after_value", 1),
+)
+
+
+@pytest.mark.parametrize(
+    ("role_name", "function", "tool_name", "anchor_key", "threshold"),
+    _P36_TRACK2_BOUNDARY_PROBES,
+)
+def test_p36_track2_generated_anchor_boundaries_have_clean_degradation(
+    role_name: str,
+    function: str,
+    tool_name: str,
+    anchor_key: str,
+    threshold: int,
+) -> None:
+    binding = runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[(role_name, function)]
+    assert binding.tool_name == tool_name
+    assert anchor_key in binding.fact_keys
+
+    def result_with_anchor(*, present: bool) -> ToolResult:
+        value_labels = (
+            {"fact_key": anchor_key, "value_label": "synthetic boundary value", "unit_label": "label"},
+        ) if present else ()
+        return ToolResult(
+            tool_name=tool_name,
+            role_name=role_name,
+            status="ok" if present else "unavailable",
+            evidence_tier="public" if role_name != "risk_management_agent" else "agent_safe",
+            data_mode="public" if role_name != "risk_management_agent" else "agent_safe",
+            source_label="Synthetic boundary evidence",
+            availability="available" if present else "not_available",
+            evidence_refs=("synthetic_boundary_evidence",),
+            summary_payload={
+                "calc_name": tool_name,
+                "inputs_used": ("synthetic_boundary_evidence",),
+                "value_labels": value_labels,
+                "method_label": "Synthetic boundary calculation",
+                "as_of_labels": ("saved review time",),
+                "caveats": (),
+                "outcome": "available" if present else "unable_to_verify",
+            },
+            is_mock=True,
+            contract_version=P36_CALC_TOOL_CONTRACT_VERSION,
+        )
+
+    atom = AnalystAtom(function=function, claim_type="evidential", text=_k3_clause(25))
+    below = runner._n4_function_table_rows(role_name, (atom,), (result_with_anchor(present=False),))
+    at = runner._n4_function_table_rows(role_name, (atom,), (result_with_anchor(present=True),))
+
+    assert threshold >= 1
+    assert len(below) == 1 and "No reviewed evidence was available" in below[0]
+    assert len(at) == 1 and "synthetic boundary value" in at[0]
+
+
+_P36_TRACK2_PUBLIC_CALC_TOOLS = frozenset(
+    {
+        "calc_price_range_position", "calc_return_windows", "calc_drawdown_stats", "calc_volatility_stats",
+        "calc_ma_relationships", "calc_financial_ratios", "calc_period_change", "calc_macro_series_change",
+        "calc_event_window", "calc_freshness_inventory",
+    }
+)
+
+
+def _p36_track2_boundary_result(role_name: str, tool_name: str, fact_keys: tuple[str, ...]) -> ToolResult:
+    # The reviewed tier follows the TOOL, not the role: a risk-callable public
+    # calculation is still public (envelopes.py p36 tier check).
+    tier = "public" if tool_name in _P36_TRACK2_PUBLIC_CALC_TOOLS else "agent_safe"
+    return ToolResult(
+        tool_name=tool_name,
+        role_name=role_name,
+        status="ok",
+        evidence_tier=tier,
+        data_mode=tier,
+        source_label="Synthetic boundary evidence",
+        availability="available",
+        evidence_refs=("synthetic_boundary_evidence",),
+        summary_payload={
+            "calc_name": tool_name,
+            "inputs_used": ("synthetic_boundary_evidence",),
+            "value_labels": tuple(
+                {"fact_key": fact_key, "value_label": f"synthetic {fact_key}", "unit_label": "label"}
+                for fact_key in fact_keys
+            ),
+            "method_label": "Synthetic boundary calculation",
+            "as_of_labels": ("saved review time",),
+            "caveats": (),
+            "outcome": "available",
+        },
+        is_mock=True,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION,
+    )
+
+
+@pytest.mark.parametrize(
+    ("role_name", "function", "tool_name", "conditional_key"),
+    runner.n4_conditional_boundary_cases(),
+)
+def test_p36_track2_conditional_key_absence_degrades_without_losing_the_anchor(
+    role_name: str,
+    function: str,
+    tool_name: str,
+    conditional_key: str,
+) -> None:
+    """Cover the band a T_role probe misses: the tool resolved and the anchor is
+    present, but a conditional key is absent. Cases are generated from the
+    presence-class declaration, so a new conditional key is covered on arrival.
+    """
+
+    binding = runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[(role_name, function)]
+    assert binding.tool_name == tool_name
+    anchor = binding.fact_keys[0]
+    atom = AnalystAtom(function=function, claim_type="evidential", text=_k3_clause(25))
+
+    if conditional_key == anchor:
+        # Only an optional function may anchor on a conditional key; the
+        # required-function invariant is enforced at import.
+        assert function not in runner.N4_REQUIRED_ROLE_FUNCTIONS[role_name]
+        return
+
+    without = runner._n4_function_table_rows(
+        role_name, (atom,), (_p36_track2_boundary_result(role_name, tool_name, (anchor,)),)
+    )
+    assert len(without) == 1
+    assert f"synthetic {anchor}" in without[0]
+    assert "No reviewed evidence was available" not in without[0]
+
+    with_conditional = runner._n4_function_table_rows(
+        role_name, (atom,), (_p36_track2_boundary_result(role_name, tool_name, (anchor, conditional_key)),)
+    )
+    assert len(with_conditional) == 2
+    assert f"synthetic {anchor}" in with_conditional[0]
+    assert f"synthetic {conditional_key}" in with_conditional[1]
+
+
+def _p36_track2_evidence_with_rows(row_count: int):
+    evidence = _public_calculation_evidence(include_eod=True, include_statement_prior=True, include_macro_prior=True)
+    assert evidence.public_evidence is not None
+    public_evidence = evidence.public_evidence.model_copy(
+        update={"public_market_context": _frozen_eod_section(row_count=row_count)}
+    )
+    return evidence.model_copy(update={"public_evidence": public_evidence})
+
+
+@pytest.mark.parametrize("row_count", (50, 200, 260))
+def test_p36_track2_presence_classes_match_real_calculation_emission(row_count: int) -> None:
+    """The presence-class declaration must match what the calculation services
+    actually emit, not merely what the binding tables assert. Any bound key the
+    real tool omits has to be declared CONDITIONAL; otherwise an ALWAYS anchor
+    could vanish on a short-history instrument and the section would withhold.
+    """
+
+    evidence = _p36_track2_evidence_with_rows(row_count)
+    registry = default_tool_registry()
+    checked = 0
+
+    for (role_name, function), binding in runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.items():
+        result = execute_tool_request(
+            ToolRequest(tool_name=binding.tool_name, requesting_role=role_name, args=dict(binding.pinned_args)),
+            evidence=evidence,
+            registry=registry,
+        )
+        if result.summary_payload.get("outcome") != "available":
+            continue
+        emitted = {
+            row["fact_key"]
+            for row in result.summary_payload["value_labels"]
+            if isinstance(row, dict) and isinstance(row.get("fact_key"), str)
+        }
+        conditional = runner._n4_conditional_fact_keys(binding.tool_name)
+        undeclared_absent = sorted(
+            fact_key for fact_key in binding.fact_keys if fact_key not in emitted and fact_key not in conditional
+        )
+        assert not undeclared_absent, (
+            f"{role_name}/{function} on {binding.tool_name} at {row_count} rows omitted "
+            f"{undeclared_absent}, which is not declared CONDITIONAL"
+        )
+        checked += 1
+
+    assert checked, f"no calculation resolved at {row_count} rows; the probe proved nothing"
 
 
 def test_p36_m2_reasks_with_static_instruction_without_echoing_failed_note() -> None:

@@ -47,6 +47,7 @@ from app.services.agent_team.agents.roles import PUBLIC_ANALYST_ROLES, role_defi
 from app.services.agent_team.tools import (
     TOOL_FORBIDDEN_KEYS,
     TOOL_GENERATED_METRIC_PATTERNS,
+    P36_CALC_TOOL_NAMES,
     TOOL_PROHIBITED_PHRASES,
     P36_CALC_TOOL_CONTRACT_VERSION,
     SEC_RAW_PATH_OR_FILE_RE,
@@ -102,6 +103,7 @@ from app.services.agent_team.auditing.analyst_note import (
     ANALYST_NOTE_STRUCTURE_FLAG,
     AnalystAtom,
     AnalystNote,
+    N4_ROLE_FUNCTIONS,
     N4_REQUIRED_ROLE_FUNCTIONS,
     build_analyst_note_diagnostic,
     check_n4_redundancy_floor,
@@ -855,8 +857,8 @@ def _p36_risk_provider_request(
                     "available_calculation_ids": tuple(P36_RISK_CALC_TOOL_IDS),
                     "response_contract": (
                         "Return either JSON object {'tool_requests': [{'tool_id': <approved calculation ID>, "
-                        "'args': {}}]} or the final strict AnalystNote JSON object. Tool arguments may use "
-                        "only the enum scope_category single_name, industry, or sector for C1."
+                        "'args': {}}]} or the final strict AnalystNote JSON object. Tool arguments are "
+                        "supplied by the backend; always send an empty args object."
                     ),
                 }
             ),
@@ -903,12 +905,14 @@ def _validate_p36_risk_calc_request(
     if any(any(character.isdigit() for character in value) for value in args.values()):
         return None
     if tool_name == "calc_exposure_delta":
-        if set(args) - {"scope_category"}:
+        binding = _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[("risk_management_agent", "scope_coverage")]
+        pinned_args = dict(binding.pinned_args)
+        if args and dict(args) != pinned_args:
             return None
-        category = args.get("scope_category", "industry")
-        if category not in {"single_name", "industry", "sector"}:
-            return None
+        args = pinned_args
     elif args:
+        return None
+    if tool_name == "calc_exposure_delta" and set(args) != {"scope_category"}:
         return None
     try:
         return ToolRequest(tool_name=tool_name, requesting_role="risk_management_agent", args=dict(args))
@@ -1220,28 +1224,195 @@ _N4_RESULT_DISPLAY_STATUSES: dict[str, str] = {
 class _N4EvidenceBinding:
     tool_name: str
     fact_keys: tuple[str, ...]
+    pinned_args: tuple[tuple[str, str], ...] = ()
 
 
-# The atom text never participates in this routing. Each function has one
-# fixed, same-role result subset, ordered only by this reviewed backend map.
-_N4_FUNCTION_EVIDENCE_BINDINGS: dict[str, _N4EvidenceBinding] = {
-    "scope_coverage": _N4EvidenceBinding("calc_exposure_delta", ("bucket_label",)),
-    "input_vintage": _N4EvidenceBinding("calc_freshness_inventory", ("humanized_recency_label",)),
-    "dominant_limitation": _N4EvidenceBinding("calc_freshness_inventory", ("freshness_inventory_item",)),
-    "verification": _N4EvidenceBinding("calc_freshness_inventory", ("freshness_inventory_item",)),
-    "structure_shape": _N4EvidenceBinding("calc_option_structure", ("availability_category",)),
-    "concentration_context": _N4EvidenceBinding("calc_concentration_metrics", ("top_three_percent",)),
-    "window_adequacy": _N4EvidenceBinding("calc_price_range_position", ("range_window_start_date",)),
-    "recency_against_review": _N4EvidenceBinding("calc_freshness_inventory", ("humanized_recency_label",)),
-    "range_context": _N4EvidenceBinding("calc_price_range_position", ("range_position_percent",)),
-    "volatility_context": _N4EvidenceBinding("calc_volatility_stats", ("annualized_volatility_percent",)),
-    "record_coverage": _N4EvidenceBinding("calc_financial_ratios", ("gross_margin_percent",)),
-    "record_recency": _N4EvidenceBinding("calc_period_change", ("statement_current_period",)),
-    "profile_statement_relation": _N4EvidenceBinding("calc_financial_ratios", ("current_ratio",)),
-    "record_composition": _N4EvidenceBinding("calc_event_window", ("event_name",)),
-    "record_absence": _N4EvidenceBinding("calc_event_window", ("event_recency_label",)),
-    "timing_against_review": _N4EvidenceBinding("calc_macro_series_change", ("macro_current_observation",)),
+# The atom text never participates in this routing. Each (role, function) has
+# one fixed, same-role result subset, ordered only by this reviewed backend map.
+_N4_ROLE_FUNCTION_EVIDENCE_BINDINGS: dict[tuple[str, str], _N4EvidenceBinding] = {
+    # Risk: the backend pins the exposure dimension instead of accepting a
+    # model-selected scope category for the N4 evidence path.
+    ("risk_management_agent", "scope_coverage"): _N4EvidenceBinding(
+        "calc_exposure_delta",
+        ("bucket_label", "before_value", "before_percent", "after_value", "after_percent"),
+        (("scope_category", "industry"),),
+    ),
+    ("risk_management_agent", "input_vintage"): _N4EvidenceBinding(
+        "calc_freshness_inventory", ("freshness_inventory_item", "humanized_recency_label")
+    ),
+    ("risk_management_agent", "verification"): _N4EvidenceBinding(
+        "calc_cash_impact", ("cash_after_value", "cash_consumption_percent", "cash_before_value", "trade_cash_delta_value")
+    ),
+    ("risk_management_agent", "dominant_limitation"): _N4EvidenceBinding(
+        "calc_concentration_metrics", ("position_count",)
+    ),
+    ("risk_management_agent", "structure_shape"): _N4EvidenceBinding(
+        "calc_exposure_delta", ("trade_delta_value",), (("scope_category", "industry"),)
+    ),
+    ("risk_management_agent", "concentration_context"): _N4EvidenceBinding(
+        "calc_concentration_metrics", ("largest_single_name_percent", "largest_single_name_value", "top_three_percent")
+    ),
+    ("technical_analyst", "window_adequacy"): _N4EvidenceBinding(
+        "calc_return_windows",
+        ("return_one_week_percent", "return_one_month_percent", "return_three_month_percent", "return_six_month_percent", "return_one_year_percent"),
+    ),
+    ("technical_analyst", "recency_against_review"): _N4EvidenceBinding(
+        "calc_freshness_inventory", ("freshness_inventory_item", "humanized_recency_label")
+    ),
+    ("technical_analyst", "dominant_limitation"): _N4EvidenceBinding(
+        "calc_drawdown_stats", ("maximum_drawdown_percent", "drawdown_peak_date", "drawdown_trough_date")
+    ),
+    ("technical_analyst", "verification"): _N4EvidenceBinding(
+        "calc_ma_relationships", ("close_vs_sma_fifty", "sma_fifty", "close_vs_sma_two_hundred", "sma_two_hundred")
+    ),
+    ("technical_analyst", "range_context"): _N4EvidenceBinding(
+        "calc_price_range_position", ("range_position_percent", "range_latest_close", "range_high", "range_low")
+    ),
+    ("technical_analyst", "volatility_context"): _N4EvidenceBinding(
+        "calc_volatility_stats", ("annualized_volatility_percent", "volatility_return_count")
+    ),
+    ("fundamentals_analyst", "record_coverage"): _N4EvidenceBinding(
+        "calc_period_change", ("statement_metric_label", "statement_current_value", "statement_prior_value")
+    ),
+    ("fundamentals_analyst", "record_recency"): _N4EvidenceBinding(
+        "calc_period_change", ("statement_current_period", "statement_prior_period")
+    ),
+    ("fundamentals_analyst", "dominant_limitation"): _N4EvidenceBinding(
+        "calc_freshness_inventory", ("freshness_inventory_item", "humanized_recency_label")
+    ),
+    ("fundamentals_analyst", "verification"): _N4EvidenceBinding(
+        "calc_period_change", ("statement_absolute_change", "statement_percent_change", "statement_change_direction")
+    ),
+    ("fundamentals_analyst", "profile_statement_relation"): _N4EvidenceBinding(
+        "calc_financial_ratios", ("gross_margin_percent", "operating_margin_percent", "net_margin_percent", "free_cash_flow_margin_percent", "current_ratio")
+    ),
+    ("news_analyst", "record_composition"): _N4EvidenceBinding(
+        "calc_event_window", ("event_date", "event_name", "event_recency_label")
+    ),
+    ("news_analyst", "record_absence"): _N4EvidenceBinding(
+        "calc_macro_series_change", ("macro_series_label", "macro_current_value", "macro_change_direction", "macro_prior_value")
+    ),
+    ("news_analyst", "dominant_limitation"): _N4EvidenceBinding(
+        "calc_freshness_inventory", ("freshness_inventory_item", "humanized_recency_label")
+    ),
+    ("news_analyst", "verification"): _N4EvidenceBinding(
+        "calc_event_window", ("event_date",)
+    ),
+    ("news_analyst", "timing_against_review"): _N4EvidenceBinding(
+        "calc_event_window", ("event_timing_label", "event_recency_label")
+    ),
 }
+
+_N4_SYNTHETIC_FACT_KEYS = frozenset({"availability_category", "freshness_category", "as_of_date"})
+_N4_TOOL_VALUE_FACT_KEYS: dict[str, frozenset[str]] = {
+    "calc_exposure_delta": frozenset({"bucket_label", "before_value", "before_percent", "trade_delta_value", "after_value", "after_percent"}),
+    "calc_concentration_metrics": frozenset({"largest_single_name_percent", "largest_single_name_value", "top_three_percent", "position_count"}),
+    "calc_cash_impact": frozenset({"cash_before_value", "cash_after_value", "trade_cash_delta_value", "cash_consumption_percent"}),
+    "calc_price_range_position": frozenset({"range_position_percent", "range_latest_close", "range_high", "range_low", "range_window_start_date"}),
+    "calc_return_windows": frozenset({"return_one_week_percent", "return_one_month_percent", "return_three_month_percent", "return_six_month_percent", "return_one_year_percent"}),
+    "calc_drawdown_stats": frozenset({"maximum_drawdown_percent", "drawdown_peak_date", "drawdown_trough_date"}),
+    "calc_volatility_stats": frozenset({"annualized_volatility_percent", "volatility_return_count"}),
+    "calc_ma_relationships": frozenset({"close_vs_sma_fifty", "sma_fifty", "close_vs_sma_two_hundred", "sma_two_hundred"}),
+    "calc_financial_ratios": frozenset({"gross_margin_percent", "operating_margin_percent", "net_margin_percent", "free_cash_flow_margin_percent", "current_ratio"}),
+    "calc_period_change": frozenset({"statement_metric_label", "statement_current_value", "statement_prior_value", "statement_absolute_change", "statement_percent_change", "statement_change_direction", "statement_current_period", "statement_prior_period"}),
+    "calc_macro_series_change": frozenset({"macro_series_label", "macro_current_value", "macro_prior_value", "macro_absolute_change", "macro_change_direction", "macro_current_observation", "macro_prior_observation"}),
+    "calc_event_window": frozenset({"event_date", "event_name", "event_recency_label", "event_timing_label"}),
+    "calc_freshness_inventory": frozenset({"freshness_inventory_item", "humanized_recency_label"}),
+}
+_N4_CALC_EXEMPTIONS = frozenset({"calc_option_structure", "calc_scenario_exposure"})
+# Presence classes. A key is CONDITIONAL when its emission depends on the data
+# window even though the tool itself resolved; every other value key is ALWAYS.
+# Declared once per tool so the anchor invariant and the generated boundary
+# cases read from a single source.
+_N4_TOOL_CONDITIONAL_FACT_KEYS: dict[str, frozenset[str]] = {
+    "calc_return_windows": frozenset(
+        {"return_one_month_percent", "return_three_month_percent", "return_six_month_percent", "return_one_year_percent"}
+    ),
+    "calc_ma_relationships": frozenset({"close_vs_sma_two_hundred", "sma_two_hundred"}),
+    "calc_financial_ratios": frozenset(
+        {"gross_margin_percent", "operating_margin_percent", "net_margin_percent", "free_cash_flow_margin_percent", "current_ratio"}
+    ),
+    "calc_event_window": frozenset({"event_name", "event_recency_label", "event_timing_label"}),
+    "calc_freshness_inventory": frozenset({"humanized_recency_label"}),
+}
+
+
+def _n4_conditional_fact_keys(tool_name: str) -> frozenset[str]:
+    return _N4_TOOL_CONDITIONAL_FACT_KEYS.get(tool_name, frozenset())
+
+
+def n4_conditional_boundary_cases() -> tuple[tuple[str, str, str, str], ...]:
+    """Generate one boundary case per bound CONDITIONAL key.
+
+    Returns (role_name, function, tool_name, conditional_fact_key). Boundary
+    coverage is derived from the presence-class declaration rather than from a
+    hand-written threshold list, so a binding that adds a conditional key gains
+    its boundary case automatically.
+    """
+
+    cases: list[tuple[str, str, str, str]] = []
+    for (role_name, function), binding in _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.items():
+        conditional = _n4_conditional_fact_keys(binding.tool_name)
+        cases.extend(
+            (role_name, function, binding.tool_name, fact_key)
+            for fact_key in binding.fact_keys
+            if fact_key in conditional
+        )
+    return tuple(cases)
+
+
+def _validate_n4_evidence_bindings() -> None:
+    expected = {
+        (role_name, function)
+        for role_name, functions in N4_ROLE_FUNCTIONS.items()
+        for function in functions
+    }
+    actual = set(_N4_ROLE_FUNCTION_EVIDENCE_BINDINGS)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise ValueError(f"N4 evidence binding coverage mismatch: missing={missing}, extra={extra}")
+
+    registry = default_tool_registry()
+    for (role_name, function), binding in _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.items():
+        entry = registry.get(binding.tool_name)
+        if entry is None or not entry.allows_role(role_name):
+            raise ValueError(f"N4 binding tool is not callable by role: {role_name}/{function}")
+        if not binding.fact_keys:
+            raise ValueError(f"N4 binding has no fact keys: {role_name}/{function}")
+        if binding.fact_keys[0] in _N4_SYNTHETIC_FACT_KEYS:
+            raise ValueError(f"N4 binding uses metadata as anchor: {role_name}/{function}")
+        value_keys = _N4_TOOL_VALUE_FACT_KEYS.get(binding.tool_name, frozenset())
+        if not set(binding.fact_keys).issubset(value_keys):
+            raise ValueError(f"N4 binding uses an unknown value key: {role_name}/{function}")
+        if len(set(binding.fact_keys)) != len(binding.fact_keys):
+            raise ValueError(f"N4 binding repeats a fact key: {role_name}/{function}")
+        conditional = _n4_conditional_fact_keys(binding.tool_name)
+        if not conditional.issubset(value_keys):
+            raise ValueError(f"N4 conditional declaration names an unknown value key: {binding.tool_name}")
+        # The anchor leads, and for a required function it must be an ALWAYS
+        # key: the renderer emits in map order, so the lead row is what the
+        # section stands on when every conditional key is absent.
+        if function in N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset()) and binding.fact_keys[0] in conditional:
+            raise ValueError(f"N4 required binding anchors on a conditional key: {role_name}/{function}")
+
+    for role_name in N4_ROLE_FUNCTIONS:
+        callable_calcs = {
+            entry.tool_name
+            for entry in registry.values()
+            if entry.tool_name in P36_CALC_TOOL_NAMES and entry.allows_role(role_name)
+        }
+        bound_calcs = {
+            binding.tool_name
+            for (bound_role, _), binding in _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.items()
+            if bound_role == role_name
+        }
+        missing = callable_calcs - bound_calcs - _N4_CALC_EXEMPTIONS
+        if missing:
+            raise ValueError(f"N4 calculation tools are unbound for {role_name}: {sorted(missing)}")
+
+
+_validate_n4_evidence_bindings()
 
 
 def _complete_n4_analyst_atoms(
@@ -1382,7 +1553,7 @@ def _n4_function_table_rows(
         if atom.claim_type != "evidential":
             continue
         label = _N4_FUNCTION_DISPLAY_LABELS[atom.function]
-        binding = _N4_FUNCTION_EVIDENCE_BINDINGS[atom.function]
+        binding = _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[(role_name, atom.function)]
         result = next(
             (
                 candidate
@@ -1394,18 +1565,16 @@ def _n4_function_table_rows(
         if result is None:
             append_row(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
             continue
-        fact = next(
-            (
-                row
-                for fact_key in binding.fact_keys
-                for row in prompt_fact_labels_for_tool_result(result)
-                if row.get("fact_key") == fact_key
-                and isinstance(row.get("value_label"), str)
-                and row.get("value_label")
-            ),
-            None,
+        fact_rows = prompt_fact_labels_for_tool_result(result)
+        resolved_facts = tuple(
+            row
+            for fact_key in binding.fact_keys
+            for row in fact_rows
+            if row.get("fact_key") == fact_key
+            and isinstance(row.get("value_label"), str)
+            and row.get("value_label")
         )
-        if fact is None:
+        if not resolved_facts:
             append_row(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
             continue
         source = result.source_label or "Frozen saved evidence"
@@ -1414,7 +1583,8 @@ def _n4_function_table_rows(
             result.availability,
             "unavailable",
         )
-        append_row(f"| {label} | {fact['value_label']} | Computed from the saved evidence; {source} {as_of} | {status} |")
+        for fact in resolved_facts:
+            append_row(f"| {label} | {fact['value_label']} | Computed from the saved evidence; {source} {as_of} | {status} |")
     return tuple(rows) or ("| Frozen evidence status | No reviewed calculation value was available | Computed from the saved evidence; as-of unavailable | unavailable |",)
 
 

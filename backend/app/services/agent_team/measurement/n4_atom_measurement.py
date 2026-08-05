@@ -934,17 +934,25 @@ def _synthetic_atom_text(function: str, case_id: int) -> str:
 def _synthetic_role_results(role_name: str) -> tuple[ToolResult, ...]:
     """Build in-memory calculation envelopes required by the actual N4 composer."""
 
-    bindings = {
-        runner._N4_FUNCTION_EVIDENCE_BINDINGS[function]
-        for function in N4_ROLE_FUNCTIONS[role_name]
-    }
+    # Aggregate per TOOL, not per binding: several functions share one tool with
+    # disjoint field sets (fundamentals binds calc_period_change three times),
+    # and the composer resolves a binding against the first result matching the
+    # tool name. One result per binding would let a function resolve against a
+    # sibling's field set and render as unavailable.
+    aggregated: dict[str, tuple[str, ...]] = {}
+    for function in N4_ROLE_FUNCTIONS[role_name]:
+        binding = runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[(role_name, function)]
+        existing = aggregated.get(binding.tool_name, ())
+        aggregated[binding.tool_name] = existing + tuple(
+            fact_key for fact_key in binding.fact_keys if fact_key not in existing
+        )
     results = [_synthetic_trade_intent_result(role_name)]
-    for binding in bindings:
+    for tool_name, fact_keys in aggregated.items():
         results.append(
             _synthetic_calculation_result(
                 role_name=role_name,
-                tool_name=binding.tool_name,
-                fact_keys=binding.fact_keys,
+                tool_name=tool_name,
+                fact_keys=fact_keys,
             )
         )
     return tuple(results)

@@ -596,7 +596,15 @@ def test_p36_c6_to_c15_are_public_frozen_only_with_labeled_comparison_windows(mo
         "net_margin_percent",
         "free_cash_flow_margin_percent",
         "current_ratio",
+        "computed_ratio_count",
     }
+    # REQUEST-3: an unconditional count key, so the tool has an ALWAYS key even
+    # when every individual ratio is skipped. This fixture computes all five.
+    computed_ratio_count = next(
+        row for row in ratios.summary_payload["value_labels"] if row["fact_key"] == "computed_ratio_count"
+    )
+    assert computed_ratio_count["value_label"] == "5"
+    assert computed_ratio_count["unit_label"] == "count"
 
     period = execute_tool_request(
         ToolRequest(tool_name="calc_period_change", requesting_role="fundamentals_analyst"),

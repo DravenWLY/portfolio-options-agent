@@ -335,11 +335,11 @@ def test_quote_freshness_distinguishes_known_old_age_from_unknown(
     assert frozen.freshness_status == expected
 
 
-def test_delayed_quote_becomes_outdated_beyond_delay_envelope() -> None:
+def test_delayed_transport_mode_does_not_override_age_freshness() -> None:
     recent = _frozen_quote(
         data_mode="delayed",
         observed_at=datetime(2026, 8, 3, 15, tzinfo=UTC),
-        now=datetime(2026, 8, 3, 15, 19, tzinfo=UTC),
+        now=datetime(2026, 8, 3, 15, 10, tzinfo=UTC),
     )
     old = _frozen_quote(
         data_mode="delayed",
@@ -347,5 +347,18 @@ def test_delayed_quote_becomes_outdated_beyond_delay_envelope() -> None:
         now=datetime(2026, 8, 3, 15, 5, tzinfo=UTC),
     )
 
-    assert recent.freshness_status == "delayed"
+    assert recent.data_mode == "delayed"
+    assert recent.freshness_status == "fresh"
     assert old.freshness_status == "outdated"
+
+
+def test_delayed_transport_mode_without_observation_time_is_unknown() -> None:
+    frozen = _frozen_quote(
+        observed_at=None,
+        data_mode="delayed",
+        now=COLLECTED_AT,
+        session_state="unknown",
+    )
+
+    assert frozen.data_mode == "delayed"
+    assert frozen.freshness_status == "unknown"

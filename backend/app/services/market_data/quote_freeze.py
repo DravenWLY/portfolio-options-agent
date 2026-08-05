@@ -19,7 +19,7 @@ from app.services.market_data.models import DataMode, StockQuoteSnapshot
 
 PriceBasis = Literal["as_traded", "split_adjusted", "split_and_dividend_adjusted"]
 QuoteSessionState = Literal["completed_session", "open_session", "pre_market", "after_hours", "unknown"]
-QuoteFreshnessStatus = Literal["fresh", "delayed", "outdated", "unknown"]
+QuoteFreshnessStatus = Literal["fresh", "outdated", "unknown"]
 QuoteProviderStatus = Literal["available", "unavailable", "error", "unknown", "not_applicable"]
 RetentionClassification = Literal["frozen_review_evidence", "not_reviewed"]
 DisplayRightsClassification = Literal["not_reviewed", "internal_only", "display_cleared"]
@@ -30,8 +30,6 @@ NYSE_TZ = ZoneInfo("America/New_York")
 _REGULAR_OPEN = time(9, 30)
 _REGULAR_CLOSE = time(16, 0)
 _EARLY_CLOSE = time(13, 0)
-_DELAYED_QUOTE_EXPECTED_DELAY = timedelta(minutes=15)
-_DELAYED_QUOTE_STALENESS_TOLERANCE = timedelta(minutes=5)
 _QUOTE_FRESHNESS_MAX_AGE = timedelta(minutes=15)
 
 
@@ -255,10 +253,6 @@ def _quote_freshness_status(
     if observed_at is None:
         return "unknown"
     age = max(timedelta(0), now - observed_at)
-    if data_mode == "delayed":
-        if age > _DELAYED_QUOTE_EXPECTED_DELAY + _DELAYED_QUOTE_STALENESS_TOLERANCE:
-            return "outdated"
-        return "delayed"
     if age > _QUOTE_FRESHNESS_MAX_AGE:
         return "outdated"
     return "fresh"

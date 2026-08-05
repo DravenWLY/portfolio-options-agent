@@ -34,7 +34,7 @@ SavedCurrentQuoteSessionState = Literal[
     "after_hours",
     "unknown",
 ]
-SavedCurrentQuoteFreshness = Literal["fresh", "delayed", "outdated", "unknown"]
+SavedCurrentQuoteFreshness = Literal["fresh", "outdated", "unknown"]
 SavedCurrentQuoteDataMode = Literal[
     "live",
     "delayed",

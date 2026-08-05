@@ -17,6 +17,7 @@ from app.schemas.reports import (
     SavedReviewArtifactCreateRequest,
     SavedReviewArtifactRead,
 )
+from app.services import economic_calendar
 from app.services.reports import crud as report_service
 from app.services.reports import agent_team_report as agent_team_report_service
 from app.services.reports.public_evidence import (
@@ -211,6 +212,7 @@ def prepare_report_public_evidence(
     thread_id: UUID,
     db: Session = Depends(get_db),
 ) -> PublicEvidencePreparationRead:
+    economic_calendar_snapshot = economic_calendar.get_active_economic_calendar_snapshot()
     fmp_eod_history_policy, fmp_eod_history_context = _resolve_fmp_eod_history_generation_context()
     fmp_fundamentals_policy, fmp_fundamentals_context = _resolve_fmp_fundamentals_generation_context()
     (
@@ -231,6 +233,7 @@ def prepare_report_public_evidence(
         fmp_eod_history_context=fmp_eod_history_context,
         fmp_fundamentals_policy=fmp_fundamentals_policy,
         fmp_fundamentals_context=fmp_fundamentals_context,
+        economic_calendar_snapshot=economic_calendar_snapshot,
     )
     if readiness is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Saved review artifact not found")

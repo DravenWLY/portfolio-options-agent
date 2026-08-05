@@ -28,6 +28,7 @@ from app.schemas.reports import (
 from app.schemas.trade_review_workspace import InstrumentIdentityRead
 from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
 from app.services.agent_team.agents.roles import role_registry
+from app.services.economic_calendar import EconomicCalendarSnapshot
 from app.services.reports.crud import saved_review_artifact_for_thread
 from app.services.reports.public_evidence import (
     EdgarCompanyProfileClient,
@@ -261,6 +262,7 @@ def prepare_public_evidence_for_thread(
     fmp_fundamentals_context: FmpFundamentalsExecutionContext | None = None,
     fmp_eod_history_policy: MarketContextPolicy | None = None,
     fmp_eod_history_context: MarketContextExecutionContext | None = None,
+    economic_calendar_snapshot: EconomicCalendarSnapshot | None = None,
 ) -> PublicEvidencePreparationRead | None:
     """Freeze reviewed public evidence without resolving or invoking an LLM."""
 
@@ -293,6 +295,7 @@ def prepare_public_evidence_for_thread(
         fmp_fundamentals_context=fmp_fundamentals_context,
         fmp_eod_history_policy=fmp_eod_history_policy,
         fmp_eod_history_context=fmp_eod_history_context,
+        economic_calendar_snapshot=economic_calendar_snapshot,
     )
     try:
         # Reconstruct the full saved artifact before persistence so the new
@@ -332,6 +335,7 @@ def _build_prepared_public_evidence(
     fmp_fundamentals_context: FmpFundamentalsExecutionContext | None,
     fmp_eod_history_policy: MarketContextPolicy | None,
     fmp_eod_history_context: MarketContextExecutionContext | None,
+    economic_calendar_snapshot: EconomicCalendarSnapshot | None,
 ) -> SavedPublicEvidencePackageRead:
     symbol = evidence.trade_intent_summary.symbol_or_underlying
     if identity.resolution_status not in {"confirmed", "mismatch_reconciled"}:
@@ -341,6 +345,7 @@ def _build_prepared_public_evidence(
             symbol_or_underlying=symbol,
             fmp_eod_history_policy=fmp_eod_history_policy,
             fmp_eod_history_context=fmp_eod_history_context,
+            economic_calendar_snapshot=economic_calendar_snapshot,
         )
     if identity.resolved_instrument_kind != "operating_company_equity":
         return SavedPublicEvidencePackageRead.not_reviewed(symbol)
@@ -354,6 +359,7 @@ def _build_prepared_public_evidence(
         fmp_fundamentals_context=fmp_fundamentals_context,
         fmp_eod_history_policy=fmp_eod_history_policy,
         fmp_eod_history_context=fmp_eod_history_context,
+        economic_calendar_snapshot=economic_calendar_snapshot,
     )
 
 

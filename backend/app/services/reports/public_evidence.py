@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 import json
 import re
+import secrets
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol
@@ -16,6 +17,8 @@ from app.config import ConfigurationError, Settings, get_settings
 from app.schemas.reports import (
     AgentTeamPublicRoleName,
     SavedEvidencePackageRead,
+    SavedEvidenceSectionRead,
+    SavedNormalizedEventCarrierRead,
     SavedPublicEvidenceFactRead,
     SavedPublicEvidencePackageRead,
     SavedPublicEvidenceRightsStatus,
@@ -23,6 +26,7 @@ from app.schemas.reports import (
     SavedPublicRoleEvidenceProjectionRead,
     SavedPublicRoleInstrumentContextRead,
 )
+from app.services.economic_calendar import EconomicCalendarSnapshot, FRED_SOURCE_LABEL
 from app.services.agent_team.safety.report_output_safety import ROLE_ALLOWED_EVIDENCE_KEYS
 from app.services.reports.source_snapshots import (
     FmpEodHistorySnapshotProvider,
@@ -63,6 +67,68 @@ _SEC_RAW_PATH_OR_FILE_RE = re.compile(
 )
 _SEC_FORM_TYPE_RE = re.compile(r"^[A-Z0-9][A-Z0-9/ -]{0,20}$")
 _SEC_FILING_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _mint_normalized_event_carrier(*, event_date: date, event_label: str | None) -> SavedNormalizedEventCarrierRead:
+    return SavedNormalizedEventCarrierRead(
+        carrier_ref=f"evcar_{secrets.token_hex(16)}",
+        event_date=event_date,
+        event_label=event_label,
+    )
+
+
+def _normalize_fred_economic_awareness_section(
+    snapshot: EconomicCalendarSnapshot | None,
+) -> SavedEvidenceSectionRead | None:
+    if snapshot is None or snapshot.source_label != FRED_SOURCE_LABEL:
+        return None
+    if not isinstance(snapshot.window_start, date) or not isinstance(snapshot.window_end, date):
+        return None
+    if snapshot.window_start > snapshot.window_end or not isinstance(snapshot.records, tuple):
+        return None
+
+    retained: list[tuple[date, str]] = []
+    try:
+        for record in snapshot.records:
+            if record.source_label != FRED_SOURCE_LABEL:
+                return None
+            event_date = date.fromisoformat(record.event_date_label)
+            if snapshot.window_start <= event_date <= snapshot.window_end and (
+                record.country == "US" or record.currency == "USD"
+            ):
+                if not isinstance(record.event_title, str) or not record.event_title.strip():
+                    return None
+                event_label = record.event_title.strip()
+                retained.append((event_date, event_label))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not retained:
+        return None
+
+    try:
+        carriers = tuple(
+            _mint_normalized_event_carrier(event_date=event_date, event_label=event_label)
+            for event_date, event_label in retained
+        )
+    except (TypeError, ValueError):
+        return None
+    detail_labels = tuple(
+        label
+        for carrier in carriers
+        for label in (
+            f"event_name: {carrier.event_label}",
+            f"event_date: {carrier.event_date.isoformat()}",
+        )
+    )
+    return SavedEvidenceSectionRead(
+        section_key="economic_awareness_snapshot",
+        section_label="Economic awareness snapshot",
+        availability="available",
+        summary_label="Reviewed FRED release metadata is available as event context only.",
+        detail_labels=detail_labels,
+        caveat_codes=("fred_economic_awareness_approved",),
+        normalized_events=carriers,
+    )
 
 
 @dataclass(frozen=True)
@@ -662,6 +728,7 @@ def build_public_evidence_projection(
     fmp_eod_history_context: MarketContextExecutionContext | None = None,
     fred_macro_series_policy: FredMacroSeriesSourcePolicy | None = None,
     fred_macro_series_context: FredMacroSeriesExecutionContext | None = None,
+    economic_calendar_snapshot: EconomicCalendarSnapshot | None = None,
 ) -> SavedPublicEvidencePackageRead:
     """Build the default generation-time public evidence projection."""
 
@@ -715,6 +782,14 @@ def build_public_evidence_projection(
             section=fred_series,
         )
 
+    economic_section = _normalize_fred_economic_awareness_section(economic_calendar_snapshot)
+    if economic_section is not None:
+        public_evidence = _attach_public_snapshot_section(
+            public_evidence,
+            field_name="economic_awareness_snapshot",
+            section=economic_section,
+        )
+
     return public_evidence
 
 
@@ -752,7 +827,10 @@ def build_public_role_evidence_projection(
         if section_key in ROLE_ALLOWED_EVIDENCE_KEYS[role_name]
         and _section_is_enabled_for_current_role_projection(getattr(public_evidence, section_key))
     )
-    sections = tuple(getattr(public_evidence, section_key) for section_key in allowed_section_keys)
+    sections = tuple(
+        _public_role_section_without_event_carriers(getattr(public_evidence, section_key))
+        for section_key in allowed_section_keys
+    )
     citable_section_keys = tuple(
         section.section_key for section in sections if section.availability in {"available", "limited"}
     )
@@ -767,6 +845,16 @@ def build_public_role_evidence_projection(
         citable_section_keys=citable_section_keys,
         degrade_reason=_public_projection_degrade_reason(sections, citable_section_keys),
     )
+
+
+def _public_role_section_without_event_carriers(
+    section: SavedPublicEvidenceSectionRead,
+) -> SavedPublicEvidenceSectionRead:
+    """Keep frozen carrier identity outside provider-facing role projections."""
+
+    if not section.normalized_events:
+        return section
+    return section.model_copy(update={"normalized_events": ()})
 
 
 def _section_is_enabled_for_current_role_projection(section: SavedPublicEvidenceSectionRead) -> bool:
@@ -945,7 +1033,15 @@ def _normalize_sec_recent_filings_section(
         )
 
     facts: list[SavedPublicEvidenceFactRead] = []
+    normalized_events: list[SavedNormalizedEventCarrierRead] = []
     for index, row in enumerate(rows, start=1):
+        event_date = date.fromisoformat(row["filing_date"].removeprefix("Filed "))
+        normalized_events.append(
+            _mint_normalized_event_carrier(
+                event_date=event_date,
+                event_label=row["form_type"],
+            )
+        )
         facts.extend(
             fact
             for fact in (
@@ -982,6 +1078,7 @@ def _normalize_sec_recent_filings_section(
             policy.non_endorsement_label,
         ),
         caveat_codes=("sec_edgar_recent_filings_metadata_only",),
+        normalized_events=tuple(normalized_events),
     )
 
 
@@ -1161,7 +1258,7 @@ def _attach_public_snapshot_section(
     public_evidence: SavedPublicEvidencePackageRead,
     *,
     field_name: str,
-    section: SavedPublicEvidenceSectionRead,
+    section: SavedPublicEvidenceSectionRead | SavedEvidenceSectionRead,
 ) -> SavedPublicEvidencePackageRead:
     """Attach one normalized section without retaining or reusing raw source data."""
 
@@ -1175,6 +1272,8 @@ def _attach_public_snapshot_section(
         update={
             "public_evidence_mode": mode,
             field_name: section,
-            "limitations": tuple(dict.fromkeys((*public_evidence.limitations, *section.limitations))),
+            "limitations": tuple(
+                dict.fromkeys((*public_evidence.limitations, *getattr(section, "limitations", ())))
+            ),
         }
     )

@@ -4,7 +4,7 @@ import re
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.schemas.trade_review_workspace import InstrumentIdentityRead, ReportScopeMetadataRead
 from app.services.agent_team.llm_clients.contracts import find_secret_like_values
@@ -153,6 +153,28 @@ SavedPublicEvidenceSourceKey = Literal[
     "fmp_reported_statement_facts",
     "fred_macro_series",
 ]
+
+_NORMALIZED_EVENT_CARRIER_REF_RE = re.compile(r"^evcar_[a-f0-9]{32}$")
+_NORMALIZED_EVENT_LABEL_FORBIDDEN_RE = re.compile(
+    r"(?:https?://|www\.|/archives/|\\archives\\|edgar/data|\b(?:accession|cik|api[_ -]?key|"
+    r"secret|token|password)\b|\b(?:econ_evt|filref)_[a-z0-9_-]+\b)",
+    re.IGNORECASE,
+)
+
+
+def _raise_normalized_event_carrier_error(message: str) -> None:
+    raise ValidationError.from_exception_data(
+        "SavedNormalizedEventCarrierRead",
+        [
+            {
+                "type": "value_error",
+                "loc": (),
+                "msg": message,
+                "input": None,
+                "ctx": {"error": ValueError(message)},
+            }
+        ],
+    )
 _FMP_EOD_HISTORY_FACT_KEYS = frozenset({"eod_ohlcv_bar"})
 _FMP_FUNDAMENTALS_FACT_KEYS = frozenset(
     {
@@ -1092,6 +1114,58 @@ class SavedEvidenceActionabilityRead(BaseModel):
         return self
 
 
+class SavedNormalizedEventCarrierRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    carrier_ref: str
+    event_date: date
+    event_label: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalized_event_carrier_input_must_be_safe(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            _raise_normalized_event_carrier_error("normalized event carrier is invalid")
+        if set(value) != {"carrier_ref", "event_date", "event_label"}:
+            _raise_normalized_event_carrier_error("normalized event carrier shape is invalid")
+        carrier_ref = value.get("carrier_ref")
+        if not isinstance(carrier_ref, str) or _NORMALIZED_EVENT_CARRIER_REF_RE.fullmatch(carrier_ref) is None:
+            _raise_normalized_event_carrier_error("normalized event carrier reference is invalid")
+        event_date = value.get("event_date")
+        if isinstance(event_date, datetime) or not isinstance(event_date, date):
+            if not isinstance(event_date, str) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", event_date) is None:
+                _raise_normalized_event_carrier_error("normalized event carrier date is invalid")
+            try:
+                value = {**value, "event_date": date.fromisoformat(event_date)}
+            except ValueError:
+                _raise_normalized_event_carrier_error("normalized event carrier date is invalid")
+        event_label = value.get("event_label")
+        if event_label is not None:
+            if (
+                not isinstance(event_label, str)
+                or not event_label.strip()
+                or event_label != event_label.strip()
+                or "\n" in event_label
+                or "\r" in event_label
+                or _NORMALIZED_EVENT_LABEL_FORBIDDEN_RE.search(event_label) is not None
+                or find_secret_like_values({"event_label": event_label})
+            ):
+                _raise_normalized_event_carrier_error("normalized event carrier label is unsafe")
+        try:
+            validate_saved_review_artifact_payload(value)
+        except ValueError:
+            _raise_normalized_event_carrier_error("normalized event carrier failed saved-evidence safety validation")
+        return value
+
+    @model_validator(mode="after")
+    def normalized_event_carrier_must_be_safe(self) -> "SavedNormalizedEventCarrierRead":
+        try:
+            validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        except ValueError:
+            _raise_normalized_event_carrier_error("normalized event carrier failed saved-evidence safety validation")
+        return self
+
+
 class SavedTradeImpactNarrativeGroupsRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -1116,6 +1190,7 @@ class SavedEvidenceSectionRead(BaseModel):
     caveat_codes: tuple[str, ...] = ()
     trade_impact_narrative_groups: SavedTradeImpactNarrativeGroupsRead | None = None
     classified_coverage_percent: Decimal | None = None
+    normalized_events: tuple[SavedNormalizedEventCarrierRead, ...] = ()
 
     @model_validator(mode="after")
     def section_must_be_safe(self) -> "SavedEvidenceSectionRead":
@@ -1133,6 +1208,11 @@ class SavedEvidenceSectionRead(BaseModel):
                 Decimal("0") <= self.classified_coverage_percent <= Decimal("100")
             ):
                 raise ValueError("classified coverage must be a finite percentage from 0 through 100")
+        if self.normalized_events:
+            if self.section_key != "economic_awareness_snapshot":
+                raise ValueError("normalized event carriers are only approved for economic awareness sections")
+            if self.availability not in {"available", "limited"}:
+                raise ValueError("normalized event carriers require an available economic awareness section")
         validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         return self
 
@@ -1314,12 +1394,18 @@ class SavedPublicEvidenceSectionRead(BaseModel):
     facts: tuple[SavedPublicEvidenceFactRead, ...] = ()
     limitations: tuple[str, ...]
     caveat_codes: tuple[str, ...] = ()
+    normalized_events: tuple[SavedNormalizedEventCarrierRead, ...] = ()
 
     @model_validator(mode="after")
     def public_section_must_be_safe(self) -> "SavedPublicEvidenceSectionRead":
         validate_public_evidence_payload(self.model_dump(mode="python"))
         if self.availability in {"available", "limited"} and self.rights_status == "not_reviewed":
             raise ValueError("available public evidence requires reviewed or internal-demo source rights")
+        if self.normalized_events:
+            if self.section_key != "public_events_calendar":
+                raise ValueError("normalized event carriers are only approved for public event sections")
+            if self.availability not in {"available", "limited"}:
+                raise ValueError("normalized event carriers require an available public event section")
         _validate_p36_source_snapshot_section(self)
         return self
 
@@ -1380,6 +1466,7 @@ class SavedPublicEvidencePackageRead(BaseModel):
     public_fundamentals_snapshot: SavedPublicEvidenceSectionRead
     # Optional so pre-P36 frozen packages remain readable without migration.
     fred_macro_series_snapshot: SavedPublicEvidenceSectionRead | None = None
+    economic_awareness_snapshot: SavedEvidenceSectionRead | None = None
     public_news_snapshot: SavedPublicEvidenceSectionRead
     public_events_calendar: SavedPublicEvidenceSectionRead
     public_technical_context: SavedPublicEvidenceSectionRead
@@ -1433,6 +1520,14 @@ class SavedPublicEvidencePackageRead(BaseModel):
 
     @model_validator(mode="after")
     def public_package_must_be_safe(self) -> "SavedPublicEvidencePackageRead":
+        carrier_refs = [
+            carrier.carrier_ref
+            for section in (self.public_events_calendar, self.economic_awareness_snapshot)
+            if section is not None
+            for carrier in section.normalized_events
+        ]
+        if len(carrier_refs) != len(set(carrier_refs)):
+            raise ValueError("public evidence contains duplicate normalized event carrier references")
         validate_public_evidence_payload(self.model_dump(mode="python"))
         return self
 
@@ -1690,6 +1785,22 @@ class SavedEvidencePackageRead(BaseModel):
         frozen_exposure_sections = _safe_derived_exposure_sections(deterministic.derived_exposure_sections)
         before_after_section = frozen_exposure_sections.get("before_after_portfolio_impact")
         concentration_section = frozen_exposure_sections.get("concentration_risk_drift")
+        frozen_economic_section = (
+            artifact.public_evidence.economic_awareness_snapshot
+            if artifact.public_evidence is not None
+            else None
+        )
+        economic_section = (
+            frozen_economic_section
+            if frozen_economic_section is not None
+            and frozen_economic_section.availability in {"available", "limited"}
+            else SavedEvidenceSectionRead(
+                section_key="economic_awareness_snapshot",
+                section_label="Economic awareness snapshot",
+                availability="not_reviewed",
+                summary_label="Economic awareness was not included in this saved source.",
+            )
+        )
 
         return cls(
             source_snapshot=SavedEvidenceSourceSnapshotRead(
@@ -1771,12 +1882,7 @@ class SavedEvidencePackageRead(BaseModel):
                 availability="available" if deterministic.market_quote_freshness_label else "not_available",
                 summary_label=deterministic.market_quote_freshness_label,
             ),
-            economic_awareness_snapshot=SavedEvidenceSectionRead(
-                section_key="economic_awareness_snapshot",
-                section_label="Economic awareness snapshot",
-                availability="not_reviewed",
-                summary_label="Economic awareness was not included in this saved source.",
-            ),
+            economic_awareness_snapshot=economic_section,
             market_mood_snapshot=SavedEvidenceSectionRead(
                 section_key="market_mood_snapshot",
                 section_label="Market Mood snapshot",

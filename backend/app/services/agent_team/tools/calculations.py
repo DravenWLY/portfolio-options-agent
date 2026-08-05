@@ -556,6 +556,7 @@ def _calc_financial_ratios(
             caveats=tuple(dict.fromkeys((*section.caveat_codes, "required_statement_facts_not_available"))),
             method_label="Frozen reported-statement ratio calculation",
         )
+    values.append(_value("computed_ratio_count", str(len(values)), "count"))
     return _available_result(
         request=request,
         entry=entry,

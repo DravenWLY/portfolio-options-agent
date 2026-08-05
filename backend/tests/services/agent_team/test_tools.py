@@ -865,6 +865,157 @@ def test_public_company_profile_unavailable_degrades_honestly() -> None:
     assert result.summary_payload["fact_keys_present"] == ()
 
 
+def test_financial_ratios_emits_computed_ratio_count_for_available_results() -> None:
+    fundamentals = SavedPublicEvidenceSectionRead(
+        section_key="public_fundamentals_snapshot",
+        section_label="Public fundamentals snapshot",
+        availability="available",
+        freshness_category="fresh",
+        freshness_label="Synthetic normalized statement facts",
+        source_key="fmp_reported_statement_facts",
+        source_label="FMP normalized reported statement facts",
+        rights_status="reviewed",
+        as_of=datetime(2026, 6, 1, tzinfo=UTC),
+        collected_at=datetime(2026, 6, 1, tzinfo=UTC),
+        facts=(
+            SavedPublicEvidenceFactRead(
+                fact_key="income_statement_revenue",
+                fact_label="Revenue",
+                value_label="200 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="income_statement_gross_profit",
+                fact_label="Gross profit",
+                value_label="100 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="income_statement_operating_income",
+                fact_label="Operating income",
+                value_label="40 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="income_statement_net_income",
+                fact_label="Net income",
+                value_label="20 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="cash_flow_free_cash_flow",
+                fact_label="Free cash flow",
+                value_label="30 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="balance_sheet_current_assets",
+                fact_label="Current assets",
+                value_label="80 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="balance_sheet_current_liabilities",
+                fact_label="Current liabilities",
+                value_label="40 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+        ),
+        limitations=(
+            "Source: Financial Modeling Prep normalized reported statement facts, with labeled fiscal periods and report dates.",
+            "Synthetic normalized snapshot only.",
+        ),
+    )
+    evidence = _evidence_package().model_copy(
+        update={
+            "public_evidence": _evidence_package().public_evidence.model_copy(
+                update={"public_fundamentals_snapshot": fundamentals}
+            )
+        }
+    )
+
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
+        evidence=evidence,
+    )
+
+    assert result.availability == "available"
+    value_labels = result.summary_payload["value_labels"]
+    assert value_labels[-1] == {"fact_key": "computed_ratio_count", "value_label": "5", "unit_label": "count"}
+    assert [row["fact_key"] for row in value_labels[:-1]] == [
+        "gross_margin_percent",
+        "operating_margin_percent",
+        "net_margin_percent",
+        "free_cash_flow_margin_percent",
+        "current_ratio",
+    ]
+
+
+def test_financial_ratios_count_tracks_partial_results_and_keeps_zero_unavailable() -> None:
+    base = _evidence_package()
+    partial = SavedPublicEvidenceSectionRead(
+        section_key="public_fundamentals_snapshot",
+        section_label="Public fundamentals snapshot",
+        availability="limited",
+        freshness_category="stale",
+        freshness_label="Synthetic partial statement facts",
+        source_key="fmp_reported_statement_facts",
+        source_label="FMP normalized reported statement facts",
+        rights_status="reviewed",
+        facts=(
+            SavedPublicEvidenceFactRead(
+                fact_key="income_statement_revenue",
+                fact_label="Revenue",
+                value_label="200 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+            SavedPublicEvidenceFactRead(
+                fact_key="income_statement_gross_profit",
+                fact_label="Gross profit",
+                value_label="100 USD",
+                as_of_label="2026-03-31",
+                source_label="FMP normalized reported statement facts",
+            ),
+        ),
+        limitations=(
+            "Source: Financial Modeling Prep normalized reported statement facts, with labeled fiscal periods and report dates.",
+            "Synthetic partial snapshot only.",
+        ),
+    )
+    partial_evidence = base.model_copy(
+        update={
+            "public_evidence": base.public_evidence.model_copy(
+                update={"public_fundamentals_snapshot": partial}
+            )
+        }
+    )
+    partial_result = execute_tool_request(
+        ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
+        evidence=partial_evidence,
+    )
+    assert partial_result.availability == "available"
+    assert partial_result.summary_payload["value_labels"][-1] == {
+        "fact_key": "computed_ratio_count",
+        "value_label": "1",
+        "unit_label": "count",
+    }
+
+    unavailable_result = execute_tool_request(
+        ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
+        evidence=base,
+    )
+    assert unavailable_result.availability == "not_available"
+    assert unavailable_result.summary_payload["value_labels"] == ()
+
+
 def test_fred_economic_awareness_context_returns_safe_saved_metadata() -> None:
     evidence = _evidence_package(economic_awareness_snapshot=_fred_economic_awareness_section())
 

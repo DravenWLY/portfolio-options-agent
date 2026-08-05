@@ -1,8 +1,8 @@
 # Phase 36 T7 Classified Coverage Carrier Contract
 
-Status: contract complete; implementation commits `b5ccfbf` and `566c2b8`
-reviewed with no production defect; final PASS held for the protected Track 2
-expectation update and the schema-boundary test correction
+Status: PASS; implementation commits `b5ccfbf` and `566c2b8`, schema-boundary
+test correction `6617543`, and protected Track 2 integration correction
+`b9b267d` reviewed; full offline backend suite green
 
 Owner: Codex B
 

@@ -1,8 +1,8 @@
 # Phase 36 T7 Normalized Event Carrier Contract
 
-Status: Claude G architecture/privacy review PASS; required non-echo,
-non-correlatable-randomness, and rationale additions applied; ready for the
-sequenced Codex C implementation handoff
+Status: PASS; Claude G approved the additive economic bridge, with the existing
+top-level evidence field explicitly defined as a derived consumer projection of
+the authoritative nested frozen section
 
 Owner: Codex B
 
@@ -64,6 +64,99 @@ The field belongs on:
 
 Section placement supplies source and evidence-lane identity. The carrier does
 not duplicate source keys, rights state, freshness, or attribution.
+
+## Economic Awareness Frozen Bridge
+
+The economic-calendar cache is not itself a saved-review artifact boundary.
+`EconomicCalendarSnapshot` remains an in-memory or local-cache normalized
+source object and `read_from_snapshot()` remains an API projection. Neither is
+treated as frozen report evidence.
+
+The smallest additive bridge uses the existing public-evidence freeze:
+
+```text
+SavedPublicEvidencePackageRead
+  economic_awareness_snapshot: SavedEvidenceSectionRead | None = None
+```
+
+The field is optional and defaults to `None`, so historical
+`p29b_public_v1` packages validate without migration. The public-evidence schema
+version is not bumped. This field is the sole frozen-artifact location for the
+economic-awareness section; no field is added to
+`SavedDeterministicReviewSummaryRead`, `SavedReviewArtifactRead`, a database
+model, or a new persistence object.
+
+`SavedEvidencePackageRead.from_saved_review_artifact()` projects the nested
+section to its existing top-level `economic_awareness_snapshot` read field. If
+the artifact has no public evidence, the optional field is `None`, or the
+section is unavailable, it preserves the existing backend-owned `not_reviewed`
+section. It never consults the active calendar store, cache, provider, current
+time, or display labels during readback.
+
+This projection replaces the current unconditional not-reviewed constructor.
+The authoritative frozen location remains
+`artifact.public_evidence.economic_awareness_snapshot`; the top-level
+`SavedEvidencePackageRead.economic_awareness_snapshot` is a derived alias for
+existing tool compatibility, not a second frozen copy. When the nested section
+is present and available or limited, the projected field is that exact validated
+section. Otherwise the existing backend-owned not-reviewed placeholder is used.
+
+Existing consumers remain single-path: `_tool_economic_awareness_context()`,
+`calc_event_window`, freshness inventory, and evidence-gap inspection continue
+to resolve the top-level `SavedEvidencePackageRead` field. They must not reach
+back into `artifact.public_evidence` independently. Consequently
+`calc_event_window` sees the populated frozen section through projection rather
+than the former hardcoded placeholder, with no calculation-time source lookup
+or duplicate resolver.
+
+The public-evidence preparation route resolves the active normalized
+`EconomicCalendarSnapshot` exactly once and passes that object explicitly into
+`prepare_public_evidence_for_thread()`. The preparation service must not perform
+an ambient global-store lookup. `get_active_economic_calendar_snapshot()` may
+restore the existing normalized local cache, but it must not trigger an HTTP
+refresh or provider call. Tests inject the snapshot directly.
+
+At preparation/freeze time, a pure normalization adapter converts only an
+approved FRED snapshot into `SavedEvidenceSectionRead`:
+
+- `snapshot.source_label` and every retained record's `source_label` must equal
+  the backend-owned `FRED_SOURCE_LABEL`;
+- only normalized US macro records within the snapshot's frozen window are
+  retained;
+- each retained record contributes only a safe event/release label and a
+  strictly normalized event date to `detail_labels` and `normalized_events`;
+- actual, forecast, previous, unit, importance, currency, country, time,
+  provider reference, and raw payload fields are not copied;
+- the section key is exactly `economic_awareness_snapshot` and the closed
+  approval caveat is `fred_economic_awareness_approved`; and
+- an absent, non-FRED, empty, malformed, or unsafe snapshot produces `None`,
+  preserving the existing not-reviewed projection rather than manufacturing
+  availability.
+
+Excluding actual, forecast, and previous values is a **scope and provenance
+separation**, not an advice-boundary judgment that figures are inherently
+unsafe. `economic_awareness_snapshot` is the release/event-metadata lane.
+Third-party forecast semantics and redistribution rights are not uniform, and
+FRED observation values already belong to the separately normalized
+`fred_macro_series_snapshot` lane, where source, date, unit, rights, and
+comparison semantics are explicit. The event carrier therefore identifies what
+event occurred and when; it does not duplicate or relabel observation values.
+The advice gate remains unchanged. News may consume reviewed macro figures from
+the macro-series calculation path, but it may not obtain them from event
+metadata.
+
+The adapter mints new artifact-local carrier refs each time the same normalized
+snapshot is frozen into a different artifact. Once `artifact.public_evidence`
+exists, preparation remains idempotent and returns the frozen package without
+reminting.
+
+Both event sections now live once in the same frozen
+`SavedPublicEvidencePackageRead`: SEC in `public_events_calendar` and FRED in
+`economic_awareness_snapshot`. Its validator enforces carrier-ref uniqueness
+across both sections. The derived `SavedEvidencePackageRead` projection may
+expose the economic section through its existing top-level field for tool
+compatibility, but it does not create, copy into a second frozen location, or
+revalidate the projected duplicate as a second event.
 
 ### Field Rules
 
@@ -212,11 +305,30 @@ Codex C's implementation must use synthetic fixtures to prove:
 12. missing carriers take the closed identity-incompatibility path before any
     model call and never produce evidence-absence prose; and
 13. no existing event fact, source attribution, rights, freshness, or historical
-    reader behavior changes merely because the additive carrier exists; and
+    reader behavior changes merely because the additive carrier exists;
 14. no ordering, counter, timestamp, event-volume, or cross-artifact correlation
     information is recoverable from `carrier_ref`: production minting uses
     independent cryptographic randomness, and tests reject counter-, time-,
-    ordinal-, deterministic-hash-, or reproducible-UUID-shaped substitutes.
+    ordinal-, deterministic-hash-, or reproducible-UUID-shaped substitutes;
+15. a historical `p29b_public_v1` package without the optional economic field
+    validates and projects the existing not-reviewed section without backfill;
+16. one injected approved FRED snapshot freezes exactly once under
+    `artifact.public_evidence.economic_awareness_snapshot`, and readback performs
+    zero active-store, cache, provider, source, calculation, or generation work;
+17. absent, non-FRED, empty, malformed, or unsafe snapshots do not freeze an
+    available economic section;
+18. the preparation route resolves at most one normalized snapshot and the
+    preparation service never performs an ambient store lookup or HTTP refresh;
+19. repeated preparation of an artifact whose public evidence is already
+    frozen preserves carrier refs byte-for-byte and never remints; and
+20. package validation rejects one carrier ref reused between the SEC and FRED
+    sections using a closed error that does not echo the ref; and
+21. an artifact whose nested public-evidence economic section is populated
+    projects that exact section into
+    `SavedEvidencePackageRead.economic_awareness_snapshot`, and
+    `calc_event_window` resolves its events rather than the legacy placeholder;
+    the companion absent-field fixture retains the placeholder and produces no
+    fabricated event.
 
 All tests are offline and synthetic. No provider, source, database, live LLM,
 or real-report access is authorized.
@@ -229,6 +341,20 @@ Authorized implementation scope after Claude G PASS:
 - artifact-scoped carrier minting in SEC and economic-event normalization;
 - frozen package assembly/readback plumbing; and
 - focused schema, normalization, privacy, cache-isolation, and zero-rerun tests.
+
+The economic bridge may additionally touch only:
+
+- the additive optional field and package-level validation in
+  `backend/app/schemas/reports.py`;
+- the pure snapshot-to-saved-section adapter in
+  `backend/app/services/economic_calendar.py`;
+- explicit snapshot plumbing through
+  `backend/app/api/routes/reports.py` and
+  `backend/app/services/reports/agent_team_report.py`; and
+- focused offline tests for those paths.
+
+No CRUD, database model, migration, deterministic-summary, or new artifact
+top-level field is authorized.
 
 Out of scope:
 

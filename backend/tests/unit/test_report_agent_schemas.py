@@ -546,7 +546,9 @@ def test_saved_exposure_section_rejects_classified_coverage_on_other_section() -
 
 @pytest.mark.parametrize("value", (Decimal("0"), Decimal("100")))
 def test_saved_exposure_section_accepts_inclusive_classified_coverage_bounds(value: Decimal) -> None:
-    section = _derived_exposure_sections()[0].model_copy(update={"classified_coverage_percent": value})
+    payload = _derived_exposure_sections()[0].model_dump(mode="python")
+    payload["classified_coverage_percent"] = value
+    section = SavedEvidenceSectionRead.model_validate(payload)
 
     assert section.classified_coverage_percent == value
 

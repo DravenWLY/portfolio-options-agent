@@ -753,10 +753,14 @@ def _normalize_eod_history_section(window) -> SavedPublicEvidenceSectionRead:
             value_label=(
                 f"{bar.bar_date.isoformat()}|{_plain_decimal(bar.open)}|{_plain_decimal(bar.high)}|"
                 f"{_plain_decimal(bar.low)}|{_plain_decimal(bar.close)}|"
-                f"{bar.volume if bar.volume is not None else ''}"
+                f"{bar.volume if bar.volume is not None else ''}|{bar.completion_status}"
             ),
-            as_of_label=f"Window date: {bar.bar_date.isoformat()}; collected: {window.collected_at.date().isoformat()}",
+            as_of_label=(
+                f"Window date: {bar.bar_date.isoformat()}; collected: {window.collected_at.date().isoformat()}; "
+                f"session status: {bar.completion_status}"
+            ),
             source_label=FMP_EOD_SOURCE_LABEL,
+            session_completion=bar.completion_status,
         )
         for bar in window.bars
     )

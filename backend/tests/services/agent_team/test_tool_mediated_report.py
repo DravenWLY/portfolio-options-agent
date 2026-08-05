@@ -281,6 +281,7 @@ def _linear_eod_rows_for_runner(count: int):
                 "low": str(close - Decimal("1")),
                 "close": str(close),
                 "volume": 1001 + index,
+                "completion_status": "completed_session",
             }
         )
     return tuple(reversed(rows))

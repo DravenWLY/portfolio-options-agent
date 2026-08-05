@@ -24,6 +24,7 @@ from app.services.agent_team.tools.envelopes import (
     ToolRequest,
     ToolResult,
 )
+from app.services.market_data.quote_freeze import compare_frozen_quote_to_eod
 
 
 P36_CALC_SOURCE_KEY = "frozen_saved_evidence_calculations"
@@ -117,6 +118,9 @@ class _FrozenEodBar:
     low: Decimal
     close: Decimal
     volume: int | None
+    completion_status: str = "unknown"
+    currency: str | None = None
+    price_basis: str | None = None
 
 
 def execute_calculation_tool(
@@ -493,6 +497,17 @@ def _calc_ma_relationships(
         )
     else:
         caveats = ("insufficient_history",)
+    quote = evidence.current_quote
+    if quote is not None:
+        quote_relationship = compare_frozen_quote_to_eod(
+            quote,
+            eod_price=latest,
+            eod_currency=bars[-1].currency,
+            eod_price_basis=bars[-1].price_basis,
+            eod_date=bars[-1].bar_date,
+        )
+        if quote_relationship is not None:
+            values.append(_value("quote_vs_latest_completed_close", quote_relationship, "relationship"))
     return _available_market_history_result(
         request=request,
         entry=entry,
@@ -693,28 +708,34 @@ def _frozen_eod_bars(
     for fact in section.facts:
         if fact.fact_key != "eod_ohlcv_bar" or not fact.value_label:
             continue
-        parsed = _parse_frozen_eod_bar(fact.value_label)
+        parsed = _parse_frozen_eod_bar(fact.value_label, fact=fact)
         if parsed is not None:
             bars.append(parsed)
-    deduped = {bar.bar_date: bar for bar in bars}
+    deduped = {bar.bar_date: bar for bar in bars if bar.completion_status == "completed_session"}
     return tuple(deduped[key] for key in sorted(deduped)), section
 
 
-def _parse_frozen_eod_bar(value: str) -> _FrozenEodBar | None:
+def _parse_frozen_eod_bar(value: str, *, fact: SavedPublicEvidenceFactRead | None = None) -> _FrozenEodBar | None:
     parts = value.split("|")
-    if len(parts) != 6:
+    if len(parts) not in {6, 7}:
         return None
     try:
-        return _FrozenEodBar(
+        parsed = _FrozenEodBar(
             bar_date=date.fromisoformat(parts[0]),
             open=Decimal(parts[1]),
             high=Decimal(parts[2]),
             low=Decimal(parts[3]),
             close=Decimal(parts[4]),
             volume=int(parts[5]) if parts[5] else None,
+            completion_status=parts[6] if len(parts) == 7 else "unknown",
+            currency=fact.currency if fact is not None else None,
+            price_basis=fact.price_basis if fact is not None else None,
         )
     except (InvalidOperation, ValueError):
         return None
+    if parsed.completion_status != "completed_session":
+        return None
+    return parsed
 
 
 def _unable_market_history_result(

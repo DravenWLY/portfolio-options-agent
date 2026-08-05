@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 import re
 from typing import Any, Literal
 from uuid import UUID
@@ -25,6 +26,30 @@ ReportMessageVisibility = Literal["private", "internal", "public_demo"]
 SavedReviewSourceKind = Literal["trade_review_workspace", "agent_team_run"]
 SavedReviewArtifactStatus = Literal["saved", "unavailable"]
 SavedReviewAgentRunStatus = Literal["completed", "partially_completed", "failed"]
+SavedCurrentQuotePriceBasis = Literal["as_traded", "split_adjusted", "split_and_dividend_adjusted"]
+SavedCurrentQuoteSessionState = Literal[
+    "completed_session",
+    "open_session",
+    "pre_market",
+    "after_hours",
+    "unknown",
+]
+SavedCurrentQuoteFreshness = Literal["fresh", "delayed", "outdated", "unknown"]
+SavedCurrentQuoteDataMode = Literal[
+    "live",
+    "delayed",
+    "indicative",
+    "cached",
+    "eod",
+    "manual",
+    "synthetic",
+    "unavailable",
+    "unknown",
+]
+SavedCurrentQuoteProviderStatus = Literal["available", "unavailable", "error", "unknown", "not_applicable"]
+SavedCurrentQuoteRetention = Literal["frozen_review_evidence", "not_reviewed"]
+SavedCurrentQuoteDisplayRights = Literal["not_reviewed", "internal_only", "display_cleared"]
+SavedEodSessionCompletion = Literal["completed_session", "partial_session", "unknown"]
 AnalystNoteFailureCode = Literal[
     "note_unparseable",
     "note_field_empty",
@@ -573,6 +598,7 @@ class SavedDeterministicReviewSummaryRead(BaseModel):
     caveat_codes: tuple[str, ...]
     derived_exposure_sections: tuple["SavedEvidenceSectionRead", ...] = ()
     instrument_identity: InstrumentIdentityRead = Field(default_factory=InstrumentIdentityRead)
+    current_quote: "SavedCurrentQuoteRead | None" = None
 
     @model_validator(mode="after")
     def deterministic_summary_must_be_safe(self) -> "SavedDeterministicReviewSummaryRead":
@@ -1006,6 +1032,52 @@ class SavedEvidenceFreshnessRead(BaseModel):
         return self
 
 
+class SavedCurrentQuoteRead(BaseModel):
+    """One normalized quote frozen with a saved review, if available."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    symbol: str
+    price: str
+    currency: str
+    price_basis: SavedCurrentQuotePriceBasis
+    observed_at: datetime | None = None
+    collected_at: datetime
+    source_label: str
+    data_mode: SavedCurrentQuoteDataMode
+    provider_status: SavedCurrentQuoteProviderStatus
+    freshness_status: SavedCurrentQuoteFreshness
+    session_state: SavedCurrentQuoteSessionState
+    session_complete: bool
+    retention_classification: SavedCurrentQuoteRetention
+    display_rights_classification: SavedCurrentQuoteDisplayRights
+
+    @model_validator(mode="after")
+    def current_quote_must_be_normalized(self) -> "SavedCurrentQuoteRead":
+        if not self.symbol or self.symbol != self.symbol.strip() or not self.symbol.isascii():
+            raise ValueError("saved current quote symbol must be normalized")
+        if len(self.currency) != 3 or self.currency != self.currency.upper() or not self.currency.isalpha():
+            raise ValueError("saved current quote currency must be an uppercase ISO-style code")
+        try:
+            parsed_price = Decimal(self.price)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("saved current quote price must be numeric") from exc
+        if not parsed_price.is_finite() or parsed_price <= 0 or self.price.strip() != self.price:
+            raise ValueError("saved current quote price must be positive and normalized")
+        if any(char in self.source_label for char in "\r\n") or not self.source_label.strip():
+            raise ValueError("saved current quote source label must be safe text")
+        if self.session_state == "completed_session" and not self.session_complete:
+            raise ValueError("completed-session quote must be complete")
+        if self.session_state != "completed_session" and self.session_complete:
+            raise ValueError("only completed-session quotes may be marked complete")
+        if self.observed_at is None and self.session_state != "unknown":
+            raise ValueError("known quote session state requires observation time")
+        if self.observed_at is None and self.freshness_status != "unknown":
+            raise ValueError("quote without observation time must have unknown freshness")
+        validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        return self
+
+
 class SavedEvidenceActionabilityRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -1188,11 +1260,18 @@ class SavedPublicEvidenceFactRead(BaseModel):
     value_label: str | None = None
     as_of_label: str | None = None
     source_label: str | None = None
+    currency: str | None = None
+    price_basis: SavedCurrentQuotePriceBasis | None = None
+    session_completion: SavedEodSessionCompletion | None = None
     # Optional so historical frozen reports retain their original semantics unchanged.
     statement_period: SavedStatementPeriodRead | None = None
 
     @model_validator(mode="after")
     def public_fact_must_be_safe(self) -> "SavedPublicEvidenceFactRead":
+        if self.currency is not None and (
+            len(self.currency) != 3 or self.currency != self.currency.upper() or not self.currency.isalpha()
+        ):
+            raise ValueError("public fact currency must be an uppercase ISO-style code")
         if self.statement_period is not None:
             expected_group = next(
                 (
@@ -1573,6 +1652,7 @@ class SavedEvidencePackageRead(BaseModel):
     cash_collateral_caveats: SavedEvidenceSectionRead
     options_exposure_summary: SavedEvidenceSectionRead
     market_quote_freshness: SavedEvidenceSectionRead
+    current_quote: SavedCurrentQuoteRead | None = None
     economic_awareness_snapshot: SavedEvidenceSectionRead
     market_mood_snapshot: SavedEvidenceSectionRead
     public_evidence: SavedPublicEvidencePackageRead | None = None
@@ -1642,6 +1722,7 @@ class SavedEvidencePackageRead(BaseModel):
                 broker_snapshot_freshness_label=deterministic.broker_snapshot_freshness_label,
                 market_quote_freshness_label=deterministic.market_quote_freshness_label,
             ),
+            current_quote=deterministic.current_quote,
             actionability=SavedEvidenceActionabilityRead(
                 review_actionability_status=deterministic.review_actionability_status,
                 actionability_label=deterministic.actionability_label,

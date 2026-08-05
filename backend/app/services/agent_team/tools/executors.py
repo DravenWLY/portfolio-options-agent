@@ -25,6 +25,7 @@ from app.services.market_data.eod_history import (
     MarketContextExecutionContext,
     get_market_context_snapshot,
 )
+from app.services.market_data.quote_freeze import frozen_quote_tool_payload
 
 __all__ = [
     "execute_tool_request",
@@ -267,6 +268,14 @@ def _tool_market_quote_freshness(
     entry: ToolRegistryEntry,
 ) -> ToolResult:
     section = evidence.market_quote_freshness
+    summary_payload: dict[str, object] = {
+        "summary_label": section.summary_label,
+        "section_label": section.section_label,
+    }
+    if evidence.current_quote is not None:
+        summary_payload["current_quote"] = frozen_quote_tool_payload(
+            evidence.current_quote,
+        )
     return _section_result(
         request=request,
         entry=entry,
@@ -276,10 +285,7 @@ def _tool_market_quote_freshness(
         availability=section.availability,
         freshness=section.summary_label,
         caveat_codes=section.caveat_codes,
-        summary_payload={
-            "summary_label": section.summary_label,
-            "section_label": section.section_label,
-        },
+        summary_payload=summary_payload,
     )
 
 

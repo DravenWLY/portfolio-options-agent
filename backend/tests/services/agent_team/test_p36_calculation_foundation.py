@@ -320,7 +320,10 @@ def _frozen_eod_section(*, row_count: int = 260) -> SavedPublicEvidenceSectionRe
         SavedPublicEvidenceFactRead(
             fact_key="eod_ohlcv_bar",
             fact_label="End-of-day OHLCV row",
-            value_label=f"{(start + timedelta(days=index)).isoformat()}|{index + 1}|{index + 2}|{index}|{index + 1}|{1000 + index}",
+            value_label=(
+                f"{(start + timedelta(days=index)).isoformat()}|{index + 1}|{index + 2}|{index}|"
+                f"{index + 1}|{1000 + index}|completed_session"
+            ),
             as_of_label=f"Window date: {(start + timedelta(days=index)).isoformat()}; collected: 2026-01-01",
             source_label=FMP_EOD_SOURCE_LABEL,
         )
@@ -358,6 +361,7 @@ class _FrozenOnlyEodClient:
                 "low": str(index),
                 "close": str(index + 1),
                 "volume": 1000 + index,
+                "completion_status": "completed_session",
             }
             for index in reversed(range(260))
         )

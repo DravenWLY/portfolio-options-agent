@@ -21,6 +21,12 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from app.config import get_settings
+from app.services.market_data.quote_freeze import (
+    BarCompletionStatus,
+    ExchangeSessionCalendar,
+    NyseSessionCalendar,
+    classify_bar_completion,
+)
 
 
 FMP_EOD_HISTORY_URL = "https://financialmodelingprep.com/stable/historical-price-eod/full"
@@ -71,6 +77,7 @@ class EodBar:
     low: Decimal
     close: Decimal
     volume: int | None = None
+    completion_status: BarCompletionStatus = "unknown"
 
 
 @dataclass(frozen=True)
@@ -311,13 +318,21 @@ def get_frozen_eod_history_window(
         raise
     except Exception:
         raise FmpEodHistoryError("FMP EOD history fetch failed") from None
-    bars = normalize_eod_history_rows(rows, symbol=normalized_symbol)
     collected_at = active_context.collected_at or datetime.now(UTC)
+    bars = normalize_eod_history_rows(
+        rows,
+        symbol=normalized_symbol,
+        collected_at=collected_at,
+        session_calendar=NyseSessionCalendar(),
+    )
+    completed_bars = tuple(bar for bar in bars if bar.completion_status == "completed_session")
+    if len(completed_bars) < 2:
+        raise FmpEodHistoryError("FMP EOD history had insufficient completed sessions")
     window = FrozenEodHistoryWindow(
         symbol=normalized_symbol,
         bars=bars,
         collected_at=collected_at,
-        freshness_category=_freshness_category(bars[-1].bar_date, collected_at=collected_at),
+        freshness_category=_freshness_category(completed_bars[-1].bar_date, collected_at=collected_at),
     )
     active_context.history_cache[normalized_symbol] = window
     return window
@@ -330,7 +345,15 @@ def normalize_market_context_symbol(symbol: str) -> str:
     return normalized
 
 
-def normalize_eod_history_rows(rows: Sequence[Mapping[str, Any]], *, symbol: str) -> tuple[EodBar, ...]:
+def normalize_eod_history_rows(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    symbol: str,
+    collected_at: datetime | None = None,
+    session_calendar: ExchangeSessionCalendar | None = None,
+) -> tuple[EodBar, ...]:
+    collection_time = collected_at or datetime.now(UTC)
+    calendar = session_calendar or NyseSessionCalendar()
     bars: list[EodBar] = []
     normalized_symbol = normalize_market_context_symbol(symbol)
     for row in rows:
@@ -343,6 +366,15 @@ def normalize_eod_history_rows(rows: Sequence[Mapping[str, Any]], *, symbol: str
                 low=_decimal(row.get("low"), field_name="low"),
                 close=_decimal(row.get("close"), field_name="close"),
                 volume=_optional_int(row.get("volume")),
+                completion_status=(
+                    row.get("completion_status")
+                    if row.get("completion_status") in {"completed_session", "partial_session", "unknown"}
+                    else classify_bar_completion(
+                        bar_date=_parse_date(row.get("date")),
+                        collected_at=collection_time,
+                        calendar=calendar,
+                    )
+                ),
             )
         except (InvalidOperation, TypeError, ValueError) as exc:
             raise FmpEodHistoryError("FMP EOD history rows were malformed") from exc
@@ -364,7 +396,14 @@ def build_market_context_snapshot(
 ) -> MarketContextSnapshot:
     if len(bars) < 2:
         raise FmpEodHistoryError("FMP EOD history had insufficient rows")
-    ordered = tuple(sorted(bars, key=lambda bar: bar.bar_date))[-DEFAULT_EOD_HISTORY_LIMIT:]
+    ordered = tuple(
+        sorted(
+            (bar for bar in bars if bar.completion_status == "completed_session"),
+            key=lambda bar: bar.bar_date,
+        )
+    )[-DEFAULT_EOD_HISTORY_LIMIT:]
+    if len(ordered) < 2:
+        raise FmpEodHistoryError("FMP EOD history had insufficient completed sessions")
     closes = tuple(bar.close for bar in ordered)
     latest = ordered[-1]
     prior = ordered[-2]

@@ -348,7 +348,7 @@ def test_sec_carriers_do_not_copy_filing_reference_or_position() -> None:
 
     assert carrier_ref.startswith("evcar_")
     assert "filref_recent_001" not in carrier_ref
-    assert "001" not in carrier_ref
+    assert "2026-08-01" not in carrier_ref
     assert all(fact.fact_key != "carrier_ref" for fact in section.facts)
 
 
@@ -586,17 +586,30 @@ def test_carrier_refs_are_not_returned_by_calculation_rows_or_serialized_report_
 
 def test_carrier_generation_uses_independent_random_hex_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
-    original = public_evidence.secrets.token_hex
+    tokens = iter(("a" * 32, "b" * 32, "c" * 32))
 
     def token_hex(number_of_bytes: int) -> str:
         calls.append(number_of_bytes)
-        return original(number_of_bytes)
+        return next(tokens)
 
     monkeypatch.setattr(public_evidence.secrets, "token_hex", token_hex)
-    section = _normalize_sec_recent_filings_section(
+    sec_section = _normalize_sec_recent_filings_section(
         submissions={"filings": {"recent": {"form": ["8-K", "10-Q"], "filingDate": ["2026-08-01", "2026-08-02"]}}},
         policy=EdgarRecentFilingsSourcePolicy(enabled=True),
     )
+    fred_section = _normalize_fred_economic_awareness_section(
+        _fred_snapshot(
+            (
+                _fred_record(event_reference="econ_evt_first", event_date="2026-08-01", title="First"),
+            )
+        )
+    )
 
-    assert calls == [16, 16]
-    assert all(len(carrier.carrier_ref.removeprefix("evcar_")) == 32 for carrier in section.normalized_events)
+    assert fred_section is not None
+    assert calls == [16, 16, 16]
+    assert tuple(item.carrier_ref for item in sec_section.normalized_events) == (
+        "evcar_" + "a" * 32,
+        "evcar_" + "b" * 32,
+    )
+    assert tuple(item.carrier_ref for item in fred_section.normalized_events) == ("evcar_" + "c" * 32,)
+    assert "econ_evt_first" not in fred_section.model_dump_json()

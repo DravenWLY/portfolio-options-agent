@@ -167,6 +167,15 @@ def _artifact(public_package: SavedPublicEvidencePackageRead | None) -> SavedRev
     )
 
 
+def _assert_carrier_fields_are_absent(exc_info: pytest.ExceptionInfo[ValidationError], *values: str) -> None:
+    serialized_errors = repr(exc_info.value.errors(include_input=True))
+    json_errors = exc_info.value.json(include_input=True)
+    for value in values:
+        assert value not in str(exc_info.value)
+        assert value not in serialized_errors
+        assert value not in json_errors
+
+
 def test_same_date_and_label_retain_distinct_sec_carriers() -> None:
     section = _sec_section(forms=("8-K", "8-K"), dates=("2026-08-01", "2026-08-01"))
 
@@ -225,7 +234,7 @@ def test_duplicate_carriers_across_sec_and_fred_sections_fail_without_echo() -> 
     with pytest.raises(ValidationError) as exc_info:
         _public_package(sec_section=sec, economic_section=fred)
 
-    assert carrier.carrier_ref not in str(exc_info.value)
+    _assert_carrier_fields_are_absent(exc_info, carrier.carrier_ref)
 
 
 def test_malformed_carrier_reference_fails_exact_shape_without_echo() -> None:
@@ -238,7 +247,7 @@ def test_malformed_carrier_reference_fails_exact_shape_without_echo() -> None:
             event_label="Synthetic event",
         )
 
-    assert malformed not in str(exc_info.value)
+    _assert_carrier_fields_are_absent(exc_info, malformed)
 
 
 @pytest.mark.parametrize(
@@ -259,7 +268,78 @@ def test_unsafe_carrier_labels_fail_without_echo(unsafe_label: str) -> None:
             event_label=unsafe_label,
         )
 
-    assert unsafe_label not in str(exc_info.value)
+    _assert_carrier_fields_are_absent(exc_info, unsafe_label, "evcar_" + "b" * 32)
+
+
+@pytest.mark.parametrize(
+    ("section_key", "availability"),
+    (
+        ("public_company_profile", "available"),
+        ("economic_awareness_snapshot", "not_reviewed"),
+    ),
+)
+def test_carrier_wrong_section_or_availability_fails_without_serialized_echo(
+    section_key: str,
+    availability: str,
+) -> None:
+    carrier_ref = "evcar_" + "c" * 32
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedEvidenceSectionRead(
+            section_key=section_key,
+            section_label="Synthetic event section",
+            availability=availability,
+            summary_label="Synthetic event metadata.",
+            normalized_events=(
+                SavedNormalizedEventCarrierRead(
+                    carrier_ref=carrier_ref,
+                    event_date=date(2026, 8, 1),
+                    event_label="Synthetic event",
+                ),
+            ),
+        )
+
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
+
+
+def test_unrelated_public_package_failure_does_not_echo_carrier() -> None:
+    fred = _normalize_fred_economic_awareness_section(_fred_snapshot())
+    package = _public_package(sec_section=_sec_section(), economic_section=fred)
+    carrier_ref = package.economic_awareness_snapshot.normalized_events[0].carrier_ref
+    payload = package.model_dump(mode="python")
+    payload["public_news_snapshot"]["summary_label"] = "You should execute trade"
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedPublicEvidencePackageRead.model_validate(payload)
+
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
+
+
+def test_unrelated_outer_artifact_failure_does_not_echo_carrier() -> None:
+    fred = _normalize_fred_economic_awareness_section(_fred_snapshot())
+    artifact = _artifact(_public_package(sec_section=_sec_section(), economic_section=fred))
+    carrier_ref = artifact.public_evidence.economic_awareness_snapshot.normalized_events[0].carrier_ref
+    payload = artifact.model_dump(mode="python")
+    payload["review_pipeline_label"] = "You should execute trade"
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedReviewArtifactRead.model_validate(payload)
+
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
+
+
+def test_unrelated_derived_package_failure_does_not_echo_carrier() -> None:
+    fred = _normalize_fred_economic_awareness_section(_fred_snapshot())
+    artifact = _artifact(_public_package(sec_section=_sec_section(), economic_section=fred))
+    evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
+    carrier_ref = evidence.public_evidence.economic_awareness_snapshot.normalized_events[0].carrier_ref
+    payload = evidence.model_dump(mode="python")
+    payload["limitations"] = ("You should execute trade",)
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedEvidencePackageRead.model_validate(payload)
+
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
 
 
 def test_sec_carriers_do_not_copy_filing_reference_or_position() -> None:
@@ -366,6 +446,28 @@ def test_frozen_bridge_projects_nested_economic_section_to_existing_consumer_fie
 
     assert evidence.economic_awareness_snapshot is not None
     assert evidence.economic_awareness_snapshot.normalized_events == nested.normalized_events
+
+
+def test_frozen_readback_is_byte_stable_without_any_runtime_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
+    nested = _normalize_fred_economic_awareness_section(_fred_snapshot())
+    package = _public_package(sec_section=_sec_section(), economic_section=nested)
+    artifact = _artifact(package)
+    expected_refs = tuple(item.carrier_ref for item in nested.normalized_events)
+
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("frozen readback attempted a runtime rerun")
+
+    monkeypatch.setattr("app.services.economic_calendar.get_active_economic_calendar_snapshot", fail)
+    monkeypatch.setattr(public_evidence, "build_public_evidence_projection", fail)
+    monkeypatch.setattr(public_evidence, "_normalize_fred_economic_awareness_section", fail)
+    monkeypatch.setattr(public_evidence, "_normalize_sec_recent_filings_section", fail)
+    monkeypatch.setattr("app.services.agent_team.tools.calculations._calc_event_window", fail)
+    monkeypatch.setattr(agent_team_report_service, "prepare_public_evidence_for_thread", fail)
+
+    restored_artifact = SavedReviewArtifactRead.model_validate(json.loads(artifact.model_dump_json()))
+    restored_evidence = SavedEvidencePackageRead.from_saved_review_artifact(restored_artifact)
+
+    assert tuple(item.carrier_ref for item in restored_evidence.economic_awareness_snapshot.normalized_events) == expected_refs
 
 
 def test_absent_nested_economic_section_projects_existing_placeholder() -> None:

@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import re
+from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
@@ -175,6 +176,30 @@ def _raise_normalized_event_carrier_error(message: str) -> None:
             }
         ],
     )
+
+
+def _contains_normalized_event_carriers(value: object) -> bool:
+    if isinstance(value, BaseModel):
+        normalized_events = getattr(value, "normalized_events", ())
+        if normalized_events:
+            return True
+        return any(_contains_normalized_event_carriers(item) for item in value.__dict__.values())
+    if isinstance(value, Mapping):
+        normalized_events = value.get("normalized_events")
+        if normalized_events:
+            return True
+        return any(_contains_normalized_event_carriers(item) for item in value.values())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_contains_normalized_event_carriers(item) for item in value)
+    return False
+
+
+def _replace_carrier_validation_error(value: object, error: ValidationError) -> None:
+    if _contains_normalized_event_carriers(value):
+        _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+    raise error
+
+
 _FMP_EOD_HISTORY_FACT_KEYS = frozenset({"eod_ohlcv_bar"})
 _FMP_FUNDAMENTALS_FACT_KEYS = frozenset(
     {
@@ -983,12 +1008,30 @@ class SavedReviewArtifactRead(BaseModel):
     limitations: tuple[str, ...]
     caveat_codes: tuple[str, ...]
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def carrier_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedReviewArtifactRead":
+        try:
+            return handler(value)
+        except ValidationError as error:
+            _replace_carrier_validation_error(value, error)
+            raise AssertionError("unreachable")
+
     @model_validator(mode="after")
     def saved_review_artifact_must_be_safe(self) -> "SavedReviewArtifactRead":
-        validate_saved_review_reference(self.artifact_reference)
-        if self.source_reference is not None:
-            validate_saved_review_source_reference(self.source_reference)
-        validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        try:
+            validate_saved_review_reference(self.artifact_reference)
+            if self.source_reference is not None:
+                validate_saved_review_source_reference(self.source_reference)
+            validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        except ValueError:
+            if _contains_normalized_event_carriers(self.public_evidence):
+                _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+            raise
         return self
 
 
@@ -1192,28 +1235,46 @@ class SavedEvidenceSectionRead(BaseModel):
     classified_coverage_percent: Decimal | None = None
     normalized_events: tuple[SavedNormalizedEventCarrierRead, ...] = ()
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def carrier_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedEvidenceSectionRead":
+        try:
+            return handler(value)
+        except ValidationError as error:
+            _replace_carrier_validation_error(value, error)
+            raise AssertionError("unreachable")
+
     @model_validator(mode="after")
     def section_must_be_safe(self) -> "SavedEvidenceSectionRead":
-        if (
-            self.trade_impact_narrative_groups is not None
-            and self.section_key != "before_after_portfolio_impact"
-        ):
-            raise ValueError("trade-impact narrative groups are only approved for before/after exposure sections")
-        if self.classified_coverage_percent is not None:
-            if self.section_key != "before_after_portfolio_impact":
-                raise ValueError("classified coverage is only approved for before/after exposure sections")
-            if self.availability not in {"available", "limited"}:
-                raise ValueError("classified coverage requires an available exposure section")
-            if not self.classified_coverage_percent.is_finite() or not (
-                Decimal("0") <= self.classified_coverage_percent <= Decimal("100")
+        try:
+            if (
+                self.trade_impact_narrative_groups is not None
+                and self.section_key != "before_after_portfolio_impact"
             ):
-                raise ValueError("classified coverage must be a finite percentage from 0 through 100")
-        if self.normalized_events:
-            if self.section_key != "economic_awareness_snapshot":
-                raise ValueError("normalized event carriers are only approved for economic awareness sections")
-            if self.availability not in {"available", "limited"}:
-                raise ValueError("normalized event carriers require an available economic awareness section")
-        validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+                raise ValueError("trade-impact narrative groups are only approved for before/after exposure sections")
+            if self.classified_coverage_percent is not None:
+                if self.section_key != "before_after_portfolio_impact":
+                    raise ValueError("classified coverage is only approved for before/after exposure sections")
+                if self.availability not in {"available", "limited"}:
+                    raise ValueError("classified coverage requires an available exposure section")
+                if not self.classified_coverage_percent.is_finite() or not (
+                    Decimal("0") <= self.classified_coverage_percent <= Decimal("100")
+                ):
+                    raise ValueError("classified coverage must be a finite percentage from 0 through 100")
+            if self.normalized_events:
+                if self.section_key != "economic_awareness_snapshot":
+                    raise ValueError("normalized event carriers are only approved for economic awareness sections")
+                if self.availability not in {"available", "limited"}:
+                    raise ValueError("normalized event carriers require an available economic awareness section")
+            validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        except ValueError:
+            if self.normalized_events:
+                _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+            raise
         return self
 
 
@@ -1396,17 +1457,35 @@ class SavedPublicEvidenceSectionRead(BaseModel):
     caveat_codes: tuple[str, ...] = ()
     normalized_events: tuple[SavedNormalizedEventCarrierRead, ...] = ()
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def carrier_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedPublicEvidenceSectionRead":
+        try:
+            return handler(value)
+        except ValidationError as error:
+            _replace_carrier_validation_error(value, error)
+            raise AssertionError("unreachable")
+
     @model_validator(mode="after")
     def public_section_must_be_safe(self) -> "SavedPublicEvidenceSectionRead":
-        validate_public_evidence_payload(self.model_dump(mode="python"))
-        if self.availability in {"available", "limited"} and self.rights_status == "not_reviewed":
-            raise ValueError("available public evidence requires reviewed or internal-demo source rights")
-        if self.normalized_events:
-            if self.section_key != "public_events_calendar":
-                raise ValueError("normalized event carriers are only approved for public event sections")
-            if self.availability not in {"available", "limited"}:
-                raise ValueError("normalized event carriers require an available public event section")
-        _validate_p36_source_snapshot_section(self)
+        try:
+            validate_public_evidence_payload(self.model_dump(mode="python"))
+            if self.availability in {"available", "limited"} and self.rights_status == "not_reviewed":
+                raise ValueError("available public evidence requires reviewed or internal-demo source rights")
+            if self.normalized_events:
+                if self.section_key != "public_events_calendar":
+                    raise ValueError("normalized event carriers are only approved for public event sections")
+                if self.availability not in {"available", "limited"}:
+                    raise ValueError("normalized event carriers require an available public event section")
+            _validate_p36_source_snapshot_section(self)
+        except ValueError:
+            if self.normalized_events:
+                _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+            raise
         return self
 
 
@@ -1473,6 +1552,19 @@ class SavedPublicEvidencePackageRead(BaseModel):
     public_market_context: SavedPublicEvidenceSectionRead
     limitations: tuple[str, ...]
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def carrier_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedPublicEvidencePackageRead":
+        try:
+            return handler(value)
+        except ValidationError as error:
+            _replace_carrier_validation_error(value, error)
+            raise AssertionError("unreachable")
+
     @classmethod
     def not_reviewed(cls, symbol_or_underlying: str | None = None) -> "SavedPublicEvidencePackageRead":
         return cls(
@@ -1520,15 +1612,20 @@ class SavedPublicEvidencePackageRead(BaseModel):
 
     @model_validator(mode="after")
     def public_package_must_be_safe(self) -> "SavedPublicEvidencePackageRead":
-        carrier_refs = [
-            carrier.carrier_ref
-            for section in (self.public_events_calendar, self.economic_awareness_snapshot)
-            if section is not None
-            for carrier in section.normalized_events
-        ]
-        if len(carrier_refs) != len(set(carrier_refs)):
-            raise ValueError("public evidence contains duplicate normalized event carrier references")
-        validate_public_evidence_payload(self.model_dump(mode="python"))
+        try:
+            carrier_refs = [
+                carrier.carrier_ref
+                for section in (self.public_events_calendar, self.economic_awareness_snapshot)
+                if section is not None
+                for carrier in section.normalized_events
+            ]
+            if len(carrier_refs) != len(set(carrier_refs)):
+                raise ValueError("public evidence contains duplicate normalized event carrier references")
+            validate_public_evidence_payload(self.model_dump(mode="python"))
+        except ValueError:
+            if _contains_normalized_event_carriers(self):
+                _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+            raise
         return self
 
 
@@ -1765,6 +1862,19 @@ class SavedEvidencePackageRead(BaseModel):
     limitations: tuple[str, ...]
     requires_runtime_tools: Literal[False] = False
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def carrier_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedEvidencePackageRead":
+        try:
+            return handler(value)
+        except ValidationError as error:
+            _replace_carrier_validation_error(value, error)
+            raise AssertionError("unreachable")
+
     @classmethod
     def from_saved_review_artifact(cls, artifact: SavedReviewArtifactRead) -> "SavedEvidencePackageRead":
         if artifact.scope_metadata is None or artifact.deterministic_summary is None:
@@ -1900,7 +2010,12 @@ class SavedEvidencePackageRead(BaseModel):
 
     @model_validator(mode="after")
     def evidence_package_must_be_safe(self) -> "SavedEvidencePackageRead":
-        validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        try:
+            validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        except ValueError:
+            if _contains_normalized_event_carriers(self):
+                _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+            raise
         return self
 
 

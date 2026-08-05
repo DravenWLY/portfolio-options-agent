@@ -264,7 +264,9 @@ key that is always numeric.
    resolves ≥1 fact; at T_role − 1 the section degrades to a clean withheld
    state, never a malformed one. **Extended by §5.1.**
 5. **Anchor eligibility (§3):** the satisfying ALWAYS key must come from the
-   tool's `value_labels`; the three synthetic keys are not eligible anchors.
+   tool's `value_labels`; the three synthetic keys are not eligible anchors. For
+   multi-instance tools, read as **at least one addressable instance present
+   whenever the tool resolves** (§5.2 amendment).
 
 Per Claude G this subsumes but does not replace the short-history cohort batches:
 the invariant proves it structurally, the cohorts prove it empirically.
@@ -296,6 +298,17 @@ rather than a bar count.
 For any **required** function, the two N4-R redundancy copies must not both
 depend on CONDITIONAL keys of the same tool; at least one copy must be anchored
 on an ALWAYS `value_labels` key.
+
+**Amended wording (Codex B, Track 3a B-4).** For multi-instance tools
+(`calc_freshness_inventory`, `calc_event_window`, `calc_macro_series_change`) the
+*key* is ALWAYS but each *instance* is conditional on that section, event, or
+series existing. The anchor rule is therefore:
+
+> **at least one addressable instance is present whenever the tool resolves.**
+
+True for both Class D anchors here: a role always has ≥1 freshness section, and
+`calc_event_window` resolves only when ≥1 dated event exists. This supersedes the
+bare "ALWAYS key" phrasing wherever it appears in §5.5 and §8.1.
 
 Track 2 supports this structurally by **ordering the ALWAYS anchor first** in
 every required field set, since §2.2's renderer emits in map order and the lead
@@ -362,8 +375,9 @@ one role; adding args-aware resolution would need to fix that at the same time.
 1. **Table completeness and anchor eligibility** — all 22 `(role, function)`
    pairs bound; every bound tool callable by that role per `registry.py`
    `role_allowlist`; **every required binding has ≥1 ALWAYS key drawn from the
-   tool's `value_labels`**, with the three synthetic keys rejected as anchors
-   (§3); import-time failure otherwise.
+   tool's `value_labels`** — for multi-instance tools, ≥1 **addressable
+   instance** present whenever the tool resolves (§5.2 amendment) — with the
+   three synthetic keys rejected as anchors (§3); import-time failure otherwise.
 2. **Anchor leads** — in every required field set the ALWAYS anchor is first
    (§5.2), asserted across all 16.
 3. **Field-set rendering** — three resolvable keys render three rows in map

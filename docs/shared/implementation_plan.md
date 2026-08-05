@@ -89,6 +89,18 @@ Detailed verification history is archived in:
 
 ## Recently Completed
 
+- `P26A Market Mood comparison chart delta` - Status: done 2026-08-04; Claude B
+  delta review PASS. Comparison tooltips route through the existing
+  `indicatorScaleCalibration` guard, gauge labels are non-colliding while bands
+  remain proportional, the comparison panel border matches the focused chart
+  panel, zero-selection copy is separate from insufficient-history copy, chart
+  accessibility text follows keyboard hover values, and the comparison palette
+  is de-conflicted from rating/status colors. Deferred: revisit gauge label
+  centering if the gauge grows; align Market Momentum thousands separators and
+  naming across surfaces; consider separating the comparison orange further from
+  the stale-status hue in light mode. The pre-existing 1024px main overflow
+  remains tracked as a separate slice.
+
 ### Phase 29B - Reviewed Public Evidence And Skyframe
 
 - `P29B-T0` - Public evidence architecture contract: accepted.

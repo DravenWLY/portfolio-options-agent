@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -518,6 +519,38 @@ def test_deterministic_summary_rejects_unapproved_or_duplicate_derived_sections(
         SavedDeterministicReviewSummaryRead.model_validate(payload)
 
 
+@pytest.mark.parametrize(
+    "update",
+    (
+        {"classified_coverage_percent": Decimal("-0.1")},
+        {"classified_coverage_percent": Decimal("100.1")},
+        {"classified_coverage_percent": Decimal("NaN")},
+        {"availability": "not_available", "classified_coverage_percent": Decimal("50")},
+    ),
+)
+def test_saved_exposure_section_rejects_invalid_classified_coverage(update: dict[str, object]) -> None:
+    payload = _derived_exposure_sections()[0].model_dump(mode="python")
+    payload.update(update)
+
+    with pytest.raises(ValidationError):
+        SavedEvidenceSectionRead.model_validate(payload)
+
+
+def test_saved_exposure_section_rejects_classified_coverage_on_other_section() -> None:
+    payload = _derived_exposure_sections()[1].model_dump(mode="python")
+    payload["classified_coverage_percent"] = Decimal("50")
+
+    with pytest.raises(ValidationError):
+        SavedEvidenceSectionRead.model_validate(payload)
+
+
+@pytest.mark.parametrize("value", (Decimal("0"), Decimal("100")))
+def test_saved_exposure_section_accepts_inclusive_classified_coverage_bounds(value: Decimal) -> None:
+    section = _derived_exposure_sections()[0].model_copy(update={"classified_coverage_percent": value})
+
+    assert section.classified_coverage_percent == value
+
+
 def test_saved_evidence_package_uses_frozen_derived_exposure_sections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -537,6 +570,7 @@ def test_saved_evidence_package_uses_frozen_derived_exposure_sections(
     assert evidence.before_after_portfolio_impact.availability == "available"
     assert evidence.before_after_portfolio_impact.summary_label == "Before/after display section."
     assert evidence.before_after_portfolio_impact.detail_labels == ("Before table row: $1,000 to $1,500.",)
+    assert evidence.before_after_portfolio_impact.classified_coverage_percent is None
     assert evidence.before_after_portfolio_impact.trade_impact_narrative_groups is not None
     assert evidence.before_after_portfolio_impact.trade_impact_narrative_groups.proceed_statements == (
         "Proceeding would create a new $1,500 reviewed position.",

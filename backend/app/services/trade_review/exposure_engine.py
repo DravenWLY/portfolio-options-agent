@@ -208,6 +208,7 @@ class ExposureImpactResult:
             detail_labels=detail_labels,
             caveat_codes=self.caveat_codes,
             trade_impact_narrative_groups=self.narrative_statement_groups.saved_section_payload(),
+            classified_coverage_percent=self.classified_coverage.percent,
         )
 
     def concentration_evidence_section(self) -> SavedEvidenceSectionRead:

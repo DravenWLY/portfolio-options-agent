@@ -136,6 +136,7 @@ def test_golden_worked_example_reproduces_memo_numbers_and_sections() -> None:
     )
     assert result.narrative_statement_groups.all_statements == result.narrative_statements
     before_after = result.before_after_evidence_section()
+    assert before_after.classified_coverage_percent == Decimal("54.5")
     assert before_after.trade_impact_narrative_groups is not None
     assert before_after.trade_impact_narrative_groups.proceed_statements == (
         result.narrative_statement_groups.proceed_statements

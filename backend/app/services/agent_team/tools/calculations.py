@@ -176,19 +176,25 @@ def _calc_exposure_delta(
             caveats=("requested_exposure_bucket_not_available",),
             method_label="Frozen before-and-after exposure table parser",
         )
+    value_labels = [
+        _value("bucket_label", row.label, "label"),
+        _value("before_value", _dollars(row.before_value), "dollars"),
+        _value("before_percent", _percent(row.before_percent), "percent"),
+        _value("trade_delta_value", _dollars(row.trade_delta), "dollars"),
+        _value("after_value", _dollars(row.after_value), "dollars"),
+        _value("after_percent", _percent(row.after_percent), "percent"),
+    ]
+    classified_coverage_percent = evidence.before_after_portfolio_impact.classified_coverage_percent
+    if classified_coverage_percent is not None:
+        value_labels.append(
+            _value("classified_coverage_percent", _percent(classified_coverage_percent), "percent")
+        )
     return _available_result(
         request=request,
         entry=entry,
         evidence_refs=("before_after_portfolio_impact",),
         method_label="Frozen before-and-after exposure table parser",
-        value_labels=(
-            _value("bucket_label", row.label, "label"),
-            _value("before_value", _dollars(row.before_value), "dollars"),
-            _value("before_percent", _percent(row.before_percent), "percent"),
-            _value("trade_delta_value", _dollars(row.trade_delta), "dollars"),
-            _value("after_value", _dollars(row.after_value), "dollars"),
-            _value("after_percent", _percent(row.after_percent), "percent"),
-        ),
+        value_labels=tuple(value_labels),
     )
 
 

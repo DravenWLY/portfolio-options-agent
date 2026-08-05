@@ -1016,6 +1016,80 @@ def test_financial_ratios_count_tracks_partial_results_and_keeps_zero_unavailabl
     assert unavailable_result.summary_payload["value_labels"] == ()
 
 
+def test_exposure_delta_uses_frozen_classified_coverage_and_never_parses_detail_text() -> None:
+    base = _evidence_package()
+    table_labels = (
+        "Industry view: Row | Before $ | Before % | Trade Delta $ | After $ | After %.",
+        "Semiconductors | $100.00 | 50.0% | +$20.00 | $120.00 | 60.0%.",
+    )
+    with_carrier = base.before_after_portfolio_impact.model_copy(
+        update={
+            "availability": "available",
+            "detail_labels": table_labels,
+            "classified_coverage_percent": Decimal("54.5"),
+        }
+    )
+    evidence = base.model_copy(update={"before_after_portfolio_impact": with_carrier})
+
+    result = execute_tool_request(
+        ToolRequest(
+            tool_name="calc_exposure_delta",
+            requesting_role="risk_management_agent",
+            args={"scope_category": "industry"},
+        ),
+        evidence=evidence,
+    )
+
+    value_labels = result.summary_payload["value_labels"]
+    assert [row["fact_key"] for row in value_labels] == [
+        "bucket_label",
+        "before_value",
+        "before_percent",
+        "trade_delta_value",
+        "after_value",
+        "after_percent",
+        "classified_coverage_percent",
+    ]
+    assert value_labels[-1] == {
+        "fact_key": "classified_coverage_percent",
+        "value_label": "54.5 percent",
+        "unit_label": "percent",
+    }
+
+    misleading_text_only = with_carrier.model_copy(
+        update={
+            "classified_coverage_percent": None,
+            "detail_labels": (*table_labels, "Sector and industry figures cover 99.9 percent of securities."),
+        }
+    )
+    missing_carrier_result = execute_tool_request(
+        ToolRequest(
+            tool_name="calc_exposure_delta",
+            requesting_role="risk_management_agent",
+            args={"scope_category": "industry"},
+        ),
+        evidence=base.model_copy(update={"before_after_portfolio_impact": misleading_text_only}),
+    )
+    assert missing_carrier_result.availability == "available"
+    assert all(row["fact_key"] != "classified_coverage_percent" for row in missing_carrier_result.summary_payload["value_labels"])
+
+
+def test_exposure_delta_preserves_unavailable_behavior_without_coverage_carrier() -> None:
+    evidence = _evidence_package()
+    result = execute_tool_request(
+        ToolRequest(
+            tool_name="calc_exposure_delta",
+            requesting_role="risk_management_agent",
+            args={"scope_category": "industry"},
+        ),
+        evidence=evidence,
+    )
+
+    assert evidence.before_after_portfolio_impact.classified_coverage_percent is None
+    assert result.availability == "not_available"
+    assert result.summary_payload["value_labels"] == ()
+
+
 def test_fred_economic_awareness_context_returns_safe_saved_metadata() -> None:
     evidence = _evidence_package(economic_awareness_snapshot=_fred_economic_awareness_section())
 

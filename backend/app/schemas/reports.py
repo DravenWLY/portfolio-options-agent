@@ -1115,6 +1115,7 @@ class SavedEvidenceSectionRead(BaseModel):
     detail_labels: tuple[str, ...] = ()
     caveat_codes: tuple[str, ...] = ()
     trade_impact_narrative_groups: SavedTradeImpactNarrativeGroupsRead | None = None
+    classified_coverage_percent: Decimal | None = None
 
     @model_validator(mode="after")
     def section_must_be_safe(self) -> "SavedEvidenceSectionRead":
@@ -1123,6 +1124,15 @@ class SavedEvidenceSectionRead(BaseModel):
             and self.section_key != "before_after_portfolio_impact"
         ):
             raise ValueError("trade-impact narrative groups are only approved for before/after exposure sections")
+        if self.classified_coverage_percent is not None:
+            if self.section_key != "before_after_portfolio_impact":
+                raise ValueError("classified coverage is only approved for before/after exposure sections")
+            if self.availability not in {"available", "limited"}:
+                raise ValueError("classified coverage requires an available exposure section")
+            if not self.classified_coverage_percent.is_finite() or not (
+                Decimal("0") <= self.classified_coverage_percent <= Decimal("100")
+            ):
+                raise ValueError("classified coverage must be a finite percentage from 0 through 100")
         validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         return self
 

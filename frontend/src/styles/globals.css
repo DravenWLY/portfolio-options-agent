@@ -177,6 +177,16 @@
   --mp-info:         #60A5FA;
   --mp-info-soft:    rgba(96, 165, 250, 0.08);
 
+  /* Categorical public-series colors. These do not encode rating or status. */
+  --mp-comparison-cyan:    color-mix(in srgb, hsl(188 90% 44%) 72%, var(--mp-ink));
+  --mp-comparison-blue:    color-mix(in srgb, hsl(221 83% 53%) 72%, var(--mp-ink));
+  --mp-comparison-violet:  color-mix(in srgb, hsl(262 83% 58%) 72%, var(--mp-ink));
+  --mp-comparison-magenta: color-mix(in srgb, hsl(326 78% 48%) 72%, var(--mp-ink));
+  --mp-comparison-orange:  color-mix(in srgb, hsl(25 85% 47%) 72%, var(--mp-ink));
+  --mp-comparison-amber:   color-mix(in srgb, hsl(43 84% 42%) 72%, var(--mp-ink));
+  --mp-comparison-green:   color-mix(in srgb, hsl(174 36% 39%) 72%, var(--mp-ink));
+  --mp-comparison-rose:    color-mix(in srgb, hsl(292 42% 44%) 72%, var(--mp-ink));
+
   /* Font stacks — self-hosted faces first, system fallbacks after. */
   --mp-font-display: "Newsreader", "Source Serif 4", "Iowan Old Style",
                      Georgia, ui-serif, serif;
@@ -429,6 +439,15 @@ a:hover {
 .mp-disclosure[open] > summary .mp-disclosure-chevron {
   transform: rotate(90deg);
 }
+.mp-disclosure > summary:focus-visible {
+  outline: 2px solid var(--mp-accent);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px var(--mp-accent-soft);
+  border-radius: var(--radius-sm);
+}
+.mp-disclosure > summary:focus:not(:focus-visible) {
+  outline: none;
+}
 
 /* P20C-T4 — Keep the trade-review disclosure layout readable when the
    desktop shell leaves too little room for a fixed form/results split. */
@@ -560,14 +579,16 @@ a:hover {
 }
 
 .market-mood-rail-button:focus-visible,
-.market-mood-info-summary:focus-visible {
+.market-mood-info-summary:focus-visible,
+.market-mood-chart:focus-visible {
   outline: 2px solid var(--mp-accent);
   outline-offset: 3px;
   box-shadow: 0 0 0 4px var(--mp-accent-soft);
 }
 
 .market-mood-rail-button:focus:not(:focus-visible),
-.market-mood-info-summary:focus:not(:focus-visible) {
+.market-mood-info-summary:focus:not(:focus-visible),
+.market-mood-chart:focus:not(:focus-visible) {
   outline: 0;
 }
 

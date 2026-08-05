@@ -17,6 +17,7 @@ import type {
 } from "../types/marketMood";
 import { dataModeBadge, formatAxisValue, indicatorScaleCalibration } from "../components/market-context/marketMoodHelpers";
 import MarketMoodIndicatorChart from "../components/market-context/MarketMoodIndicatorChart";
+import MarketMoodComparisonChart, { type MarketMoodComparisonSeries } from "../components/market-context/MarketMoodComparisonChart";
 
 type LoadStatus = "idle" | "loading" | "success" | "error";
 type RefreshIntent = "initial" | "background";
@@ -166,10 +167,120 @@ export default function MarketMoodPage() {
                 </div>
               )}
             </section>
+            <PublicContextComparison data={data} activeIndicatorKey={selectedIndicator?.component_key ?? null} />
           </>
         )
       )}
     </SkyframeSurface>
+  );
+}
+
+const OVERALL_COMPARISON_KEY = "fear_greed";
+const MARKET_MOOD_PANEL_BORDER = "color-mix(in srgb, var(--mp-rule) 58%, var(--mp-card))";
+const COMPARISON_COLORS = [
+  "var(--mp-comparison-cyan)",
+  "var(--mp-comparison-blue)",
+  "var(--mp-comparison-violet)",
+  "var(--mp-comparison-magenta)",
+  "var(--mp-comparison-orange)",
+  "var(--mp-comparison-amber)",
+  "var(--mp-comparison-green)",
+  "var(--mp-comparison-rose)",
+];
+
+function PublicContextComparison({
+  data,
+  activeIndicatorKey,
+}: {
+  data: MarketMoodDetailRead;
+  activeIndicatorKey: string | null;
+}) {
+  const options = useMemo(
+    () => [
+      {
+        key: OVERALL_COMPARISON_KEY,
+        label: "Fear & Greed Index",
+        axisValueFormat: "number" as const,
+        unitLabel: null,
+        neutralScale: false,
+        points: data.trend_series.map((point) => ({ date: point.date, value: point.score, valueLabel: point.score_label })),
+      },
+      ...data.indicators.map((indicator) => ({
+        key: indicator.component_key,
+        label: indicator.display_name,
+        axisValueFormat: indicator.axis_value_format,
+        unitLabel: indicator.unit_label,
+        neutralScale: indicatorScaleCalibration(indicator).neutral,
+        points: indicator.history.map((point) => ({ date: point.date, value: point.value, valueLabel: point.value_label })),
+      })),
+    ],
+    [data],
+  );
+  const optionKeys = useMemo(() => new Set(options.map((option) => option.key)), [options]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([OVERALL_COMPARISON_KEY]);
+  const seededRef = useRef(false);
+
+  useEffect(() => {
+    if (seededRef.current || !options.length) return;
+    const defaultIndicator = activeIndicatorKey && optionKeys.has(activeIndicatorKey)
+      ? activeIndicatorKey
+      : options.find((option) => option.key !== OVERALL_COMPARISON_KEY)?.key;
+    setSelectedKeys(defaultIndicator ? [OVERALL_COMPARISON_KEY, defaultIndicator] : [OVERALL_COMPARISON_KEY]);
+    seededRef.current = true;
+  }, [activeIndicatorKey, optionKeys, options]);
+
+  const colorByKey = useMemo(
+    () => new Map(options.map((option, index) => [option.key, COMPARISON_COLORS[index % COMPARISON_COLORS.length]])),
+    [options],
+  );
+  const selectedOptions = options.filter((option) => selectedKeys.includes(option.key));
+  const chartSeries: MarketMoodComparisonSeries[] = selectedOptions.map((option) => ({
+    ...option,
+    color: colorByKey.get(option.key) ?? "var(--mp-accent)",
+  }));
+
+  const toggleSeries = (key: string) => {
+    setSelectedKeys((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
+  };
+
+  return (
+    <details className="mp-disclosure" open style={styles.comparisonSection}>
+      <summary style={styles.comparisonSummary}>
+        <span style={styles.comparisonSummaryLead}>
+          <MpIcon name="chevron-r" size={13} className="mp-disclosure-chevron" />
+          <span>
+            <span role="heading" aria-level={2} style={styles.sectionTitle}>Public context comparison</span>
+            <span style={styles.comparisonSummaryCopy}>
+              Overlay selected public histories on a display-only relative scale: 0 is each series' own 12-month low, 100 is its own 12-month high. These are not index levels, and line heights are not comparable between series. Raw values remain in the Indicator Desk; this alignment does not establish correlation or causation.
+            </span>
+          </span>
+        </span>
+        <span style={styles.sectionCount}>Relative movement</span>
+      </summary>
+      <div style={styles.comparisonPanel}>
+        <div style={styles.comparisonPicker} role="group" aria-label="Public indicators to compare">
+          <span style={styles.comparisonPickerLabel}>Series</span>
+          {options.map((option) => {
+            const checked = selectedKeys.includes(option.key);
+            return (
+              <label key={option.key} style={styles.comparisonOption}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleSeries(option.key)}
+                  style={styles.comparisonCheckbox}
+                />
+                <span>{option.label}</span>
+              </label>
+            );
+          })}
+        </div>
+        <div style={styles.comparisonChartWrap}>
+          <span style={styles.comparisonAxisLabel}>Relative movement · 0 = series low, 100 = series high</span>
+          <MarketMoodComparisonChart series={chartSeries} />
+        </div>
+      </div>
+    </details>
   );
 }
 
@@ -258,12 +369,12 @@ function refreshStatusLabel(status: MarketMoodRefreshStatusRead): string {
   }
 }
 
-const GAUGE_ZONES: Array<{ rating: MarketMoodRating; label: string }> = [
-  { rating: "extreme_fear", label: "Extreme Fear" },
-  { rating: "fear", label: "Fear" },
-  { rating: "neutral", label: "Neutral" },
-  { rating: "greed", label: "Greed" },
-  { rating: "extreme_greed", label: "Extreme Greed" },
+const GAUGE_ZONES: Array<{ rating: MarketMoodRating; label: string; min: number; max: number }> = [
+  { rating: "extreme_fear", label: "Extreme Fear", min: 0, max: 25 },
+  { rating: "fear", label: "Fear", min: 25, max: 45 },
+  { rating: "neutral", label: "Neutral", min: 45, max: 55 },
+  { rating: "greed", label: "Greed", min: 55, max: 75 },
+  { rating: "extreme_greed", label: "Extreme Greed", min: 75, max: 100 },
 ];
 
 function OverallMoodGauge({
@@ -295,7 +406,7 @@ function OverallMoodGauge({
       aria-label={
         score == null
           ? "Fear and Greed gauge unavailable"
-          : `Fear and Greed gauge, score ${scoreLabel}, rating ${ratingLabel}`
+          : `Fear and Greed gauge, score ${scoreLabel}, rating ${ratingLabel}. Bands: Extreme Fear 0 to 25, Fear 25 to 45, Neutral 45 to 55, Greed 55 to 75, Extreme Greed 75 to 100.`
       }
     >
       <div style={styles.meterReadout}>
@@ -319,6 +430,7 @@ function OverallMoodGauge({
                 key={zone.rating}
                 style={{
                   ...styles.meterSegment,
+                  flexGrow: zone.max - zone.min,
                   backgroundColor: zoneVisual.fg,
                   boxShadow: `inset 0 0 0 1px ${zoneVisual.border}`,
                 }}
@@ -732,8 +844,7 @@ const styles: Record<string, CSSProperties> = {
     width: "100%",
   },
   meterTrack: {
-    display: "grid",
-    gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+    display: "flex",
     gap: 3,
     height: 18,
     padding: 3,
@@ -742,7 +853,7 @@ const styles: Record<string, CSSProperties> = {
     borderRadius: "var(--radius-sm)",
     boxShadow: "inset 0 1px 2px rgba(0,0,0,0.18)",
   },
-  meterSegment: { borderRadius: 3, minWidth: 0 },
+  meterSegment: { borderRadius: 3, minWidth: 0, flexBasis: 0 },
   meterPointer: {
     position: "absolute",
     top: 0,
@@ -755,12 +866,12 @@ const styles: Record<string, CSSProperties> = {
     filter: "drop-shadow(0 2px 3px rgba(0,0,0,0.24))",
   },
   meterLabels: {
-    display: "grid",
-    gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+    display: "flex",
     gap: "var(--space-1)",
   },
   meterLabel: {
     minWidth: 0,
+    flex: "1 1 0",
     fontSize: "var(--font-size-xs)",
     fontWeight: 800,
     lineHeight: 1.25,
@@ -806,6 +917,28 @@ const styles: Record<string, CSSProperties> = {
   compChange: { fontSize: "var(--font-size-xs)", color: "var(--mp-mute)", textAlign: "right", minWidth: 0 },
   compEmpty: { fontSize: "var(--font-size-xs)", color: "var(--mp-mute)" },
 
+  comparisonSection: { display: "flex", flexDirection: "column", gap: "var(--space-3)", minWidth: 0 },
+  comparisonSummary: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-3)", minWidth: 0 },
+  comparisonSummaryLead: { display: "flex", alignItems: "flex-start", gap: "var(--space-2)", minWidth: 0 },
+  comparisonSummaryCopy: { display: "block", marginTop: 3, maxWidth: 940, fontSize: "var(--font-size-xs)", color: "var(--mp-mute)", lineHeight: 1.45 },
+  comparisonPanel: {
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 0.34fr) minmax(0, 1fr)",
+    gap: "var(--space-4)",
+    padding: "var(--space-4)",
+    backgroundColor: "var(--mp-card)",
+    border: `1px solid ${MARKET_MOOD_PANEL_BORDER}`,
+    borderRadius: "var(--radius-md)",
+    boxShadow: "var(--mp-shadow-sm)",
+    minWidth: 0,
+  },
+  comparisonPicker: { display: "flex", flexDirection: "column", gap: "var(--space-2)", minWidth: 0, paddingRight: "var(--space-3)", borderRight: "1px solid var(--mp-rule)" },
+  comparisonPickerLabel: { fontSize: "var(--font-size-xs)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--mp-mute)", fontWeight: 800, marginBottom: "var(--space-1)" },
+  comparisonOption: { display: "flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0, color: "var(--mp-ink-2)", fontSize: "var(--font-size-sm)", lineHeight: 1.25, cursor: "pointer" },
+  comparisonCheckbox: { accentColor: "var(--mp-accent)", flexShrink: 0 },
+  comparisonChartWrap: { position: "relative", minWidth: 0, paddingTop: "var(--space-4)" },
+  comparisonAxisLabel: { position: "absolute", top: 0, left: 0, fontSize: "var(--font-size-xs)", color: "var(--mp-mute)", textTransform: "uppercase", letterSpacing: "0.07em", fontWeight: 700 },
+
   workbenchSection: { display: "flex", flexDirection: "column", gap: "var(--space-3)", minWidth: 0 },
   sectionHead: { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "var(--space-3)", flexWrap: "wrap" },
   sectionTitle: { margin: 0, fontFamily: "var(--mp-font-display)", fontSize: "var(--font-size-lg)", fontWeight: 600, color: "var(--mp-ink)" },
@@ -834,7 +967,7 @@ const styles: Record<string, CSSProperties> = {
     textAlign: "left",
     color: "var(--mp-ink)",
     backgroundColor: "var(--mp-card)",
-    border: "1px solid var(--mp-rule)",
+    border: `1px solid ${MARKET_MOOD_PANEL_BORDER}`,
     borderRadius: "var(--radius-sm)",
     cursor: "pointer",
     outline: "none",
@@ -858,7 +991,7 @@ const styles: Record<string, CSSProperties> = {
     gap: "var(--space-4)",
     padding: "var(--space-5)",
     backgroundColor: "var(--mp-card)",
-    border: "1px solid var(--mp-rule)",
+    border: `1px solid ${MARKET_MOOD_PANEL_BORDER}`,
     borderRadius: "var(--radius-md)",
     boxShadow: "var(--mp-shadow-sm)",
     minWidth: 0,

@@ -48,6 +48,9 @@ app.include_router(agent_team.router, dependencies=protected)
 app.include_router(symbols.router, dependencies=protected)
 app.include_router(economic_calendar.router, dependencies=protected)
 app.include_router(market_context.router, dependencies=protected)
+# The command route remains unregistered until the application has a reviewed
+# acting-user resolver. The admission service is intentionally usable only by
+# an authenticated orchestration boundary, not by a caller-controlled path ID.
 
 
 @app.get("/health")

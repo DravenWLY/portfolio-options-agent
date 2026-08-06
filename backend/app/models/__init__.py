@@ -7,6 +7,7 @@ from app.models.broker_sync_run import BrokerSyncRun
 from app.models.cash_balance import CashBalance
 from app.models.option_contract import OptionContract
 from app.models.option_position import OptionPosition
+from app.models.pre_trade_check import PreTradeCheckRun, PreTradeCheckWorkItem
 from app.models.provider_credentials_metadata import ProviderCredentialsMetadata
 from app.models.report_message import ReportMessage
 from app.models.report_thread import ReportThread
@@ -24,6 +25,8 @@ __all__ = [
     "CashBalance",
     "OptionContract",
     "OptionPosition",
+    "PreTradeCheckRun",
+    "PreTradeCheckWorkItem",
     "ProviderCredentialsMetadata",
     "ReportMessage",
     "ReportThread",

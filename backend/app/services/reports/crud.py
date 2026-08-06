@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
 
 from app.models.account import Account
+from app.models.pre_trade_check import PreTradeCheckRun
 from app.models.report_message import ReportMessage
 from app.models.report_thread import ReportThread
 from app.models.saved_review_source import SavedReviewSource
@@ -20,6 +21,7 @@ from app.schemas.reports import (
     SavedReviewReportMetadataRead,
 )
 from app.schemas.trade_review_workspace import ReportScopeMetadataRead
+from app.services.pre_trade_checks.admission import REPORT_LIBRARY_TERMINAL_OUTCOMES
 
 
 def _user_exists(db: Session, user_id: UUID) -> bool:
@@ -262,13 +264,44 @@ def list_report_threads(db: Session, user_id: UUID) -> list[ReportThread] | None
     if not _user_exists(db, user_id):
         return None
 
-    return list(
+    report_threads = list(
         db.scalars(
             select(ReportThread)
-            .where(ReportThread.user_id == user_id, ReportThread.deleted_at.is_(None))
+            .where(
+                ReportThread.user_id == user_id,
+                ReportThread.deleted_at.is_(None),
+                or_(
+                    ReportThread.report_type != "pre_trade_check",
+                    and_(
+                        ReportThread.saved_artifact_json.is_not(None),
+                        ReportThread.saved_artifact_json["artifact_reference"].as_string().is_not(None),
+                        select(PreTradeCheckRun.id)
+                        .where(
+                            PreTradeCheckRun.report_thread_id == ReportThread.id,
+                            PreTradeCheckRun.state == "terminal",
+                            PreTradeCheckRun.save_state == "saved",
+                            PreTradeCheckRun.terminal_outcome.in_(REPORT_LIBRARY_TERMINAL_OUTCOMES),
+                        )
+                        .exists(),
+                    ),
+                ),
+            )
             .order_by(ReportThread.created_at.desc(), ReportThread.id.desc())
         )
     )
+    return [
+        report_thread
+        for report_thread in report_threads
+        if report_thread.report_type != "pre_trade_check"
+        or _saved_artifact_json_can_be_committed(
+            report_thread.saved_artifact_json or {},
+            title=report_thread.title,
+            report_type=report_thread.report_type,
+            status=report_thread.status,
+            created_at=report_thread.created_at,
+            updated_at=report_thread.updated_at,
+        )
+    ]
 
 
 def get_report_thread(db: Session, user_id: UUID, thread_id: UUID) -> ReportThread | None:

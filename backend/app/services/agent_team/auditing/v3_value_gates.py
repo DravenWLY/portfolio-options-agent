@@ -846,21 +846,42 @@ def _public_structure_flag(
     return None if lower <= word_count <= upper else STRUCTURE_CONTRACT_FLAG
 
 
+def p36_public_content_headings(
+    *,
+    role_name: str,
+    role_results: tuple[_ToolResultLike, ...],
+) -> tuple[str, ...]:
+    """The content headings between the title and "What was verified".
+
+    Single definition: composers render from this and the structure gate expects
+    it. Two places computing conditional headings independently is what let the
+    N4 composer emit "What was reviewed" while the gate expected "Reported
+    record", withholding the section precisely when the tool resolved.
+    """
+
+    tails = P36_PUBLIC_HEADING_TAILS[role_name]
+    if role_name == "technical_analyst":
+        return tails[:-1]
+    if role_name == "fundamentals_analyst":
+        statement_available = _result_is_available(role_results, "calc_financial_ratios")
+        second = "##### Reported record" if statement_available else "##### What was reviewed"
+        return (second, *tails[:-1])
+    macro_available = _result_is_available(role_results, "calc_macro_series_change")
+    macro = ("##### Macro backdrop",) if macro_available else ()
+    return (tails[0], *macro, *tails[1:-1])
+
+
 def _public_expected_headings(
     *,
     role_name: str,
     role_results: tuple[_ToolResultLike, ...],
     title: str,
 ) -> tuple[str, ...]:
-    if role_name == "technical_analyst":
-        return (title, *P36_PUBLIC_HEADING_TAILS[role_name])
-    if role_name == "fundamentals_analyst":
-        statement_available = _result_is_available(role_results, "calc_financial_ratios")
-        second = "##### Reported record" if statement_available else "##### What was reviewed"
-        return (title, second, *P36_PUBLIC_HEADING_TAILS[role_name])
-    macro_available = _result_is_available(role_results, "calc_macro_series_change")
-    macro = ("##### Macro backdrop",) if macro_available else ()
-    return (title, P36_PUBLIC_HEADING_TAILS[role_name][0], *macro, *P36_PUBLIC_HEADING_TAILS[role_name][1:])
+    return (
+        title,
+        *p36_public_content_headings(role_name=role_name, role_results=role_results),
+        "##### What was verified",
+    )
 
 
 def _result_is_available(role_results: tuple[_ToolResultLike, ...], tool_name: str) -> bool:

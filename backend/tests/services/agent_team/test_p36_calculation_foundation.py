@@ -17,6 +17,7 @@ from app.schemas.reports import (
     _render_frozen_role_section,
 )
 from app.schemas.reports import SavedPublicEvidenceFactRead, SavedPublicEvidenceSectionRead, SavedStatementPeriodRead
+from app.services.agent_team.auditing import v3_value_gates
 from app.services.agent_team.auditing.v3_value_gates import (
     ADVICE_BOUNDARY_FLAG,
     GROUNDING_FLAG,
@@ -2711,6 +2712,97 @@ def test_p36_n4_composition_places_prose_under_every_content_heading(role_name: 
     headings = [line.strip() for line in markdown.splitlines() if line.strip().startswith("#")]
     assert headings == sorted(headings, key=markdown.find)
     assert headings[-1] == "##### What was verified"
+
+
+def _p36_symbol_result() -> ToolResult:
+    """A trade_intent_summary result so _frozen_symbol resolves; without it the
+    structure gate's title check fires first and masks any heading mismatch.
+    """
+    return ToolResult(
+        tool_name="trade_intent_summary",
+        role_name="technical_analyst",
+        status="ok",
+        evidence_tier="public",
+        data_mode="public",
+        source_label="Synthetic reviewed record",
+        availability="available",
+        evidence_refs=("trade_intent_summary",),
+        summary_payload={"symbol_or_underlying": "SYNTH"},
+        is_mock=True,
+    )
+
+
+def _p36_heading_probe_result(role_name: str, tool_name: str, *, available: bool) -> ToolResult:
+    return ToolResult(
+        tool_name=tool_name,
+        role_name=role_name,
+        status="ok" if available else "unavailable",
+        evidence_tier="public",
+        data_mode="public",
+        source_label="Synthetic reviewed record",
+        availability="available" if available else "not_available",
+        evidence_refs=("synthetic_reviewed_record",),
+        summary_payload={
+            "calc_name": tool_name,
+            "inputs_used": ("synthetic_reviewed_record",),
+            "value_labels": (),
+            "method_label": "Synthetic heading probe",
+            "as_of_labels": ("saved review time",),
+            "caveats": (),
+            "outcome": "available" if available else "unable_to_verify",
+        },
+        is_mock=True,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION,
+    )
+
+
+@pytest.mark.parametrize(
+    ("role_name", "conditional_tool"),
+    (
+        ("technical_analyst", None),
+        ("fundamentals_analyst", "calc_financial_ratios"),
+        ("news_analyst", "calc_macro_series_change"),
+    ),
+)
+@pytest.mark.parametrize("resolves", (True, False))
+def test_p36_composer_headings_equal_gate_expected_headings(
+    role_name: str, conditional_tool: str | None, resolves: bool
+) -> None:
+    """One definition, two consumers. The N4 composer previously hardcoded
+    headings with no conditionals, so when calc_financial_ratios or
+    calc_macro_series_change RESOLVED the gate expected a different heading and
+    withheld the section -- better data made an empty section more likely, on the
+    two roles the founder named.
+    """
+
+    symbol_result = _p36_symbol_result()
+    role_results: tuple[ToolResult, ...] = (symbol_result,)
+    if conditional_tool is not None:
+        role_results = (*role_results, _p36_heading_probe_result(role_name, conditional_tool, available=resolves))
+
+    functions = tuple(runner.N4_ROLE_FUNCTIONS[role_name])
+    atoms = tuple(
+        AnalystAtom(function=function, claim_type="evidential", text=_k3_clause(20))
+        for function in functions
+    )
+    markdown = runner._compose_n4_analyst_section(role_name, atoms, role_results)
+    emitted = [line.strip() for line in markdown.splitlines() if line.strip().startswith("#")]
+
+    title = emitted[0]
+    expected = list(
+        v3_value_gates._public_expected_headings(
+            role_name=role_name, role_results=role_results, title=title
+        )
+    )
+    assert emitted == expected
+
+    content = list(
+        v3_value_gates.p36_public_content_headings(role_name=role_name, role_results=role_results)
+    )
+    if conditional_tool == "calc_financial_ratios":
+        assert ("##### Reported record" in content) is resolves
+    if conditional_tool == "calc_macro_series_change":
+        assert ("##### Macro backdrop" in content) is resolves
 
 
 def _p36_track2_evidence_with_rows(row_count: int):

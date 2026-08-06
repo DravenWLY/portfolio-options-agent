@@ -93,6 +93,7 @@ from app.services.agent_team.auditing.v3_value_gates import (
     P36_ROLE_PROMPT_VERSION,
     P36_RISK_HEADINGS,
     P36_RISK_TABLE_HEADER,
+    p36_public_content_headings,
     pm_calculation_matches_surfaced_values,
     validate_p36_public_analysis_section,
     validate_p36_risk_analysis_section,
@@ -1569,11 +1570,7 @@ def _compose_n4_analyst_section(
         "fundamentals_analyst": "#### Company context — ",
         "news_analyst": "#### Events and macro context — ",
     }[role_name]
-    content_headings = {
-        "technical_analyst": ("##### Range and trend context", "##### Volatility context", "##### Gaps and caveats"),
-        "fundamentals_analyst": ("##### What was reviewed", "##### Recency and coverage"),
-        "news_analyst": ("##### Filing and release record", "##### Recency against this review"),
-    }[role_name]
+    content_headings = p36_public_content_headings(role_name=role_name, role_results=role_results)
     grouped = _n4_sentences_by_section(role_name, atoms, len(content_headings))
     body = [f"{title_prefix}{symbol or 'unavailable'}"]
     for heading, sentences in zip(content_headings, grouped):
@@ -1710,27 +1707,7 @@ def _compose_k3_analyst_section(
         "news_analyst": "#### Events and macro context — ",
     }
     title = f"{title_prefixes[role_name]}{symbol}" if symbol else f"{title_prefixes[role_name]}unavailable"
-    if role_name == "technical_analyst":
-        headings = ("##### Range and trend context", "##### Volatility context", "##### Gaps and caveats")
-    elif role_name == "fundamentals_analyst":
-        statement_available = any(
-            item.tool_name == "calc_financial_ratios" and item.availability in {"available", "limited"}
-            for item in role_results
-        )
-        headings = (
-            "##### Reported record" if statement_available else "##### What was reviewed",
-            "##### Recency and coverage",
-        )
-    else:
-        macro_available = any(
-            item.tool_name == "calc_macro_series_change" and item.availability in {"available", "limited"}
-            for item in role_results
-        )
-        headings = (
-            "##### Filing and release record",
-            *(("##### Macro backdrop",) if macro_available else ()),
-            "##### Recency against this review",
-        )
+    headings = p36_public_content_headings(role_name=role_name, role_results=role_results)
     prose_groups = (observations, matters)
     sections: list[str] = [title]
     for index, heading in enumerate(headings):

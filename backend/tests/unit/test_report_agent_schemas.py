@@ -14,6 +14,7 @@ from app.schemas.reports import (
     AgentTeamReportRead,
     AgentTeamReportRoleSectionRead,
     AgentTeamReportSynthesisRead,
+    POLICY_SCOPE_NOT_REVIEWED_CAVEAT,
     PublicEvidenceLaneRead,
     PublicEvidencePreparationRead,
     ReportMessageCreate,
@@ -991,6 +992,10 @@ def test_saved_evidence_package_projects_reviewed_account_nickname_without_accou
     assert evidence.market_quote_freshness.summary_label == "Market quote from generated review"
     assert evidence.economic_awareness_snapshot.availability == "not_reviewed"
     assert evidence.market_mood_snapshot.availability == "not_reviewed"
+    assert evidence.economic_awareness_snapshot.caveat_codes == (POLICY_SCOPE_NOT_REVIEWED_CAVEAT,)
+    assert evidence.market_mood_snapshot.caveat_codes == (POLICY_SCOPE_NOT_REVIEWED_CAVEAT,)
+    assert evidence.public_evidence is not None
+    assert evidence.public_evidence.public_news_snapshot.caveat_codes == (POLICY_SCOPE_NOT_REVIEWED_CAVEAT,)
     assert evidence.public_evidence is not None
     assert evidence.public_evidence.public_evidence_schema_version == "p29b_public_v1"
     assert evidence.public_evidence.public_company_profile.availability == "not_reviewed"

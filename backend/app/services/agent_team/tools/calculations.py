@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 import re
 
 from app.schemas.reports import (
+    POLICY_SCOPE_NOT_REVIEWED_CAVEAT,
     SavedEvidencePackageRead,
     SavedEvidenceSectionRead,
     SavedPublicEvidenceFactRead,
@@ -97,6 +98,37 @@ _PUBLIC_FRESHNESS_SECTION_BY_ROLE: dict[str, tuple[str, ...]] = {
         "market_mood_snapshot",
         "fred_macro_series_snapshot",
     ),
+}
+_DOMINANT_LIMITATION_MATERIALITY_BY_ROLE: dict[str, tuple[str, ...]] = {
+    "technical_analyst": (
+        "public_market_context",
+        "public_technical_context",
+        "market_quote_freshness",
+    ),
+    "fundamentals_analyst": (
+        "public_fundamentals_snapshot",
+        "public_company_profile",
+        "public_events_calendar",
+    ),
+    "news_analyst": (
+        "public_events_calendar",
+        "fred_macro_series_snapshot",
+        "economic_awareness_snapshot",
+        "public_market_context",
+    ),
+    "risk_management_agent": (
+        "public_market_context",
+        "market_quote_freshness",
+    ),
+}
+_FRESHNESS_SEVERITY_ORDER = {
+    "error": 0,
+    "unavailable": 1,
+    "manual": 2,
+    "unknown": 3,
+    "stale": 4,
+    "delayed": 5,
+    "eod_only": 6,
 }
 
 
@@ -969,23 +1001,47 @@ def _calc_freshness_inventory(
     entry: ToolRegistryEntry,
 ) -> ToolResult:
     keys = _PUBLIC_FRESHNESS_SECTION_BY_ROLE.get(request.requesting_role, ())
+    ranks_dominant_limitation = request.requesting_role in _DOMINANT_LIMITATION_MATERIALITY_BY_ROLE
     results: list[dict[str, str]] = []
     as_of_labels: list[str] = []
     caveats: list[str] = []
-    for key in keys:
+    sections: list[tuple[int, int, str, SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead, date | None]] = []
+    for tuple_index, key in enumerate(keys):
         section = _evidence_section(evidence, key)
         if section is None:
             continue
         availability = str(getattr(section, "availability", "not_reviewed"))
-        freshness = str(getattr(section, "freshness_label", "not reviewed"))
-        results.append(_value("freshness_inventory_item", f"{_safe_section_label(section)}: {freshness}", "label"))
+        if ranks_dominant_limitation and (
+            availability == "not_applicable"
+            or POLICY_SCOPE_NOT_REVIEWED_CAVEAT in section.caveat_codes
+        ):
+            continue
+        results.append(
+            _value(
+                "freshness_inventory_item",
+                f"{_safe_section_label(section)}: {getattr(section, 'freshness_label', 'not reviewed')}",
+                "label",
+            )
+        )
         if availability not in {"available", "limited"}:
             caveats.append("freshness_inventory_contains_unavailable_section")
-        section_as_of = getattr(section, "as_of", None)
-        if section_as_of is not None:
-            days = abs((evidence.source_snapshot.generated_at.date() - section_as_of.date()).days)
-            results.append(_value("humanized_recency_label", _humanized_recency(days), "recency"))
-            as_of_labels.append(section_as_of.date().isoformat())
+        if ranks_dominant_limitation:
+            freshness = _freshness_category_for_section(evidence, key, section)
+            section_as_of = _section_observation_date(evidence, key, section)
+            if freshness == "fresh" and section_as_of is None:
+                freshness = "unknown"
+            tier = _freshness_tier(availability, freshness, section_as_of)
+            sections.append((tier, tuple_index, freshness, section, section_as_of))
+            if section_as_of is not None:
+                days = abs((evidence.source_snapshot.generated_at.date() - section_as_of).days)
+                results.append(_value("humanized_recency_label", _humanized_recency(days), "recency"))
+                as_of_labels.append(section_as_of.isoformat())
+        else:
+            legacy_as_of = getattr(section, "as_of", None)
+            if legacy_as_of is not None:
+                days = abs((evidence.source_snapshot.generated_at.date() - legacy_as_of.date()).days)
+                results.append(_value("humanized_recency_label", _humanized_recency(days), "recency"))
+                as_of_labels.append(legacy_as_of.date().isoformat())
     if not results:
         return _unable_result(
             request=request,
@@ -994,15 +1050,121 @@ def _calc_freshness_inventory(
             caveats=("freshness_inventory_not_available",),
             method_label="Frozen role-visible freshness inventory",
         )
+    value_labels = tuple(results)
+    if ranks_dominant_limitation:
+        value_labels = (
+            *value_labels,
+            _value(
+                "dominant_limitation",
+                _dominant_freshness_statement(
+                    requesting_role=request.requesting_role,
+                    sections=tuple(sections),
+                ),
+                "label",
+            ),
+        )
     return _available_result(
         request=request,
         entry=entry,
         evidence_refs=keys,
         method_label="Frozen role-visible freshness inventory",
-        value_labels=tuple(results),
+        value_labels=value_labels,
         caveats=tuple(dict.fromkeys(caveats)),
         as_of_labels=tuple(dict.fromkeys(as_of_labels)) or ("saved review time",),
     )
+
+
+def _freshness_category_for_section(
+    evidence: SavedEvidencePackageRead,
+    key: str,
+    section: SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead,
+) -> str:
+    if isinstance(section, SavedPublicEvidenceSectionRead):
+        if section.section_key == "public_market_context" and "eod_not_live_prices" in section.caveat_codes:
+            return "eod_only"
+        return section.freshness_category
+    if key == "market_quote_freshness":
+        quote = evidence.current_quote
+        if quote is not None:
+            return {"fresh": "fresh", "outdated": "stale", "unknown": "unknown"}[quote.freshness_status]
+    if "eod_not_live_prices" in section.caveat_codes:
+        return "eod_only"
+    return "unknown"
+
+
+def _freshness_tier(availability: str, freshness: str, observation_date: date | None = None) -> int:
+    if availability in {"not_available", "not_reviewed"}:
+        return 1
+    if availability == "limited":
+        return 2
+    if availability == "available" and freshness == "fresh" and observation_date is not None:
+        return 4
+    return 3
+
+
+def _section_observation_date(
+    evidence: SavedEvidencePackageRead,
+    key: str,
+    section: SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead,
+) -> date | None:
+    if isinstance(section, SavedPublicEvidenceSectionRead):
+        return section.as_of.date() if section.as_of is not None else None
+    if key == "market_quote_freshness" and evidence.current_quote is not None:
+        observed_at = evidence.current_quote.observed_at
+        return observed_at.date() if observed_at is not None else None
+    return None
+
+
+def _dominant_freshness_statement(
+    *,
+    requesting_role: str,
+    sections: tuple[tuple[int, int, str, SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead, date | None], ...],
+) -> str:
+    from app.services.reports.display_labels import display_label_for_code, display_label_for_section
+
+    materiality = _DOMINANT_LIMITATION_MATERIALITY_BY_ROLE.get(requesting_role)
+    if materiality is None:
+        raise ValueError(f"no reviewed dominant-limitation materiality order for {requesting_role}")
+    materiality_index = {key: index for index, key in enumerate(materiality)}
+    rankable_section_keys = {section.section_key for *_rest, section, _observation_date in sections}
+    uncovered_section_keys = rankable_section_keys.difference(materiality_index)
+    if uncovered_section_keys:
+        raise ValueError(
+            "dominant-limitation materiality order does not cover configured rankable sections: "
+            + ", ".join(sorted(uncovered_section_keys))
+        )
+
+    def sort_key(item: tuple[int, int, str, SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead, date | None]) -> tuple[object, ...]:
+        tier, tuple_index, freshness, _section, observation_date = item
+        # Only Tier 3 uses age before materiality; the other tiers are ranked by
+        # the reviewed per-role materiality order, then the existing tuple order.
+        if tier == 3:
+            age_key = (
+                _FRESHNESS_SEVERITY_ORDER.get(freshness, len(_FRESHNESS_SEVERITY_ORDER)),
+                observation_date is None,
+                observation_date or date.max,
+            )
+        else:
+            age_key = (0, False, date.max)
+        return (tier, *age_key, materiality_index[_section.section_key], tuple_index)
+
+    winner = min(sections, key=sort_key)
+    tier, _tuple_index, freshness, section, observation_date = winner
+    label = display_label_for_section(section.section_key)
+    if tier == 4:
+        observation_dates = tuple(item[4] for item in sections if item[4] is not None)
+        if len(observation_dates) != len(sections):
+            raise ValueError("fresh sections require observation dates before Tier-4 rendering")
+        oldest = min(observation_dates)
+        return f"All reviewed public lanes for this section were available, with the oldest observation dated {oldest.isoformat()}."
+    if tier == 1:
+        if section.availability == "not_reviewed":
+            return f"{label} was not reviewed for this report."
+        return f"{label} could not be supplied by its source for this report."
+    if tier == 2:
+        return f"{label} was reviewed with incomplete coverage."
+    observed = observation_date.isoformat() if observation_date is not None else "an unknown date"
+    return f"{label} is the oldest input this section rests on, observed {observed}, categorized {display_label_for_code(freshness)}."
 
 
 def _available_result(

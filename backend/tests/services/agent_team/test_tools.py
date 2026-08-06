@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from app.schemas.reports import (
+    POLICY_SCOPE_NOT_REVIEWED_CAVEAT,
     SavedEvidenceActionabilityRead,
     SavedEvidenceFreshnessRead,
     SavedEvidencePackageRead,
@@ -65,7 +66,11 @@ def _section(
     )
 
 
-def _not_reviewed_public_section(section_key: str) -> SavedPublicEvidenceSectionRead:
+def _not_reviewed_public_section(
+    section_key: str,
+    *,
+    caveat_codes: tuple[str, ...] = (),
+) -> SavedPublicEvidenceSectionRead:
     return SavedPublicEvidenceSectionRead(
         section_key=section_key,
         section_label=section_key.replace("_", " ").title(),
@@ -76,6 +81,7 @@ def _not_reviewed_public_section(section_key: str) -> SavedPublicEvidenceSection
         rights_status="not_reviewed",
         summary_label="No reviewed public evidence attached.",
         limitations=("Public source was not reviewed for this saved evidence package.",),
+        caveat_codes=caveat_codes,
     )
 
 
@@ -204,18 +210,23 @@ def _evidence_package(
             "economic_awareness_snapshot",
             availability="not_reviewed",
             summary_label="Economic awareness was not included in this saved source.",
+            caveat_codes=(POLICY_SCOPE_NOT_REVIEWED_CAVEAT,),
         ),
         market_mood_snapshot=_section(
             "market_mood_snapshot",
             availability="not_reviewed",
             summary_label="Market Mood was not included in this saved source.",
+            caveat_codes=(POLICY_SCOPE_NOT_REVIEWED_CAVEAT,),
         ),
         public_evidence=SavedPublicEvidencePackageRead(
             public_evidence_mode="provider_reference",
             symbol_or_underlying="XYZ",
             public_company_profile=public_section,
             public_fundamentals_snapshot=_not_reviewed_public_section("public_fundamentals_snapshot"),
-            public_news_snapshot=_not_reviewed_public_section("public_news_snapshot"),
+            public_news_snapshot=_not_reviewed_public_section(
+                "public_news_snapshot",
+                caveat_codes=(POLICY_SCOPE_NOT_REVIEWED_CAVEAT,),
+            ),
             public_events_calendar=public_events_calendar or _not_reviewed_public_section("public_events_calendar"),
             public_technical_context=_not_reviewed_public_section("public_technical_context"),
             public_market_context=_not_reviewed_public_section("public_market_context"),

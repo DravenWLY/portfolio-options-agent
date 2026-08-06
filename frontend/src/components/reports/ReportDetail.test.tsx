@@ -22,7 +22,7 @@ const syntheticScope: ReportScopeMetadataRead = {
   },
   scope_summary_label: "Synthetic saved scope",
   account_level_feasibility_evaluated: false,
-  scope_caveat_codes: [],
+  scope_caveat_codes: ["policy_scope_not_reviewed"],
 };
 
 const syntheticLegacySummary: SavedAgentTeamSummaryRead = {
@@ -106,5 +106,15 @@ describe("ReportDetail retry eligibility", () => {
 
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expectNeutralZeroSectionNote();
+  });
+});
+
+describe("ReportDetail saved-scope disclosures", () => {
+  it("renders the approved policy note without exposing its internal marker", () => {
+    renderDetail(null);
+
+    const approvedNote = "Public news and Market Mood are not sourced for this report.";
+    expect(screen.getByText(approvedNote)).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain("policy_scope_not_reviewed");
   });
 });

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.config import ConfigurationError
 from app.schemas.reports import (
+    POLICY_SCOPE_NOT_REVIEWED_CAVEAT,
     SavedAgentTeamRoleSummaryRead,
     SavedEvidenceSectionRead,
     SavedToolMediatedRunArtifactRead,
@@ -92,9 +93,11 @@ from app.services.agent_team.tools import (
     default_tool_registry,
     execute_tool_request,
 )
+from app.services.agent_team.tools import calculations as calculation_tools
 from app.services.privacy import FORBIDDEN_TRADE_REVIEW_WORKSPACE_KEYS, find_forbidden_keys
 from app.services.reports.agent_team_report import P36_LIVE_LANES_ENV, resolve_p36_live_lane_flags
 from app.services.reports.display_labels import find_internal_display_tokens
+from app.services.reports.display_labels import display_label_for_code, display_label_for_section
 from app.services.reports.display_labels import UNKNOWN_DISPLAY_LABEL
 from app.services.reports.source_snapshots import (
     FMP_EOD_HISTORY_ATTRIBUTION,
@@ -735,6 +738,302 @@ def test_p36_c6_to_c15_are_public_frozen_only_with_labeled_comparison_windows(mo
     assert not find_internal_display_tokens(check.summary_markdown)
     assert "p36-role-analysis-v1" not in frozen.model_dump_json()
     assert "pm-synthesis" not in frozen.model_dump_json()
+
+
+def _policy_scoped_freshness_evidence():
+    evidence = _public_calculation_evidence(
+        include_eod=True,
+        include_statement_prior=True,
+        include_macro_prior=True,
+    )
+    assert evidence.public_evidence is not None
+    public_evidence = evidence.public_evidence
+    return evidence.model_copy(
+        update={
+            "economic_awareness_snapshot": evidence.economic_awareness_snapshot.model_copy(
+                update={"caveat_codes": (POLICY_SCOPE_NOT_REVIEWED_CAVEAT,)}
+            ),
+            "market_mood_snapshot": evidence.market_mood_snapshot.model_copy(
+                update={"caveat_codes": (POLICY_SCOPE_NOT_REVIEWED_CAVEAT,)}
+            ),
+            "public_evidence": public_evidence.model_copy(
+                update={
+                    "public_news_snapshot": public_evidence.public_news_snapshot.model_copy(
+                        update={"caveat_codes": (POLICY_SCOPE_NOT_REVIEWED_CAVEAT,)}
+                    )
+                }
+            ),
+        }
+    )
+
+
+def test_p36_freshness_inventory_emits_one_marker_backed_dominant_limitation_per_role() -> None:
+    evidence = _policy_scoped_freshness_evidence()
+
+    for role in (
+        "risk_management_agent",
+        "technical_analyst",
+        "fundamentals_analyst",
+        "news_analyst",
+    ):
+        result = execute_tool_request(
+            ToolRequest(tool_name="calc_freshness_inventory", requesting_role=role),
+            evidence=evidence,
+        )
+        dominant = tuple(
+            row for row in result.summary_payload["value_labels"] if row["fact_key"] == "dominant_limitation"
+        )
+        assert len(dominant) == 1
+        assert "public news snapshot" not in dominant[0]["value_label"].lower()
+        assert "market mood snapshot" not in dominant[0]["value_label"].lower()
+
+
+def test_p36_freshness_dominance_uses_explicit_materiality_and_marker_removal_changes_scope(monkeypatch) -> None:
+    evidence = _policy_scoped_freshness_evidence()
+    assert evidence.economic_awareness_snapshot is not None
+    unmarked_economic = evidence.economic_awareness_snapshot.model_copy(update={"caveat_codes": ()})
+    unmarked = evidence.model_copy(update={"economic_awareness_snapshot": unmarked_economic})
+    news = execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role="news_analyst"),
+        evidence=unmarked,
+    )
+    dominant_news = next(
+        row["value_label"] for row in news.summary_payload["value_labels"] if row["fact_key"] == "dominant_limitation"
+    )
+    assert dominant_news == "FRED macro calendar metadata was not reviewed for this report."
+
+    company = unmarked.public_evidence.public_company_profile.model_copy(
+        update={"availability": "not_reviewed", "freshness_category": "not_reviewed", "facts": ()}
+    )
+    fundamentals = unmarked.public_evidence.public_fundamentals_snapshot.model_copy(
+        update={"availability": "not_reviewed", "freshness_category": "not_reviewed", "facts": ()}
+    )
+    reordered = unmarked.public_evidence.model_copy(
+        update={"public_company_profile": company, "public_fundamentals_snapshot": fundamentals}
+    )
+    reordered_evidence = unmarked.model_copy(update={"public_evidence": reordered})
+    monkeypatch.setitem(
+        calculation_tools._PUBLIC_FRESHNESS_SECTION_BY_ROLE,
+        "fundamentals_analyst",
+        ("public_events_calendar", "public_company_profile", "public_fundamentals_snapshot"),
+    )
+    fundamentals_result = execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role="fundamentals_analyst"),
+        evidence=reordered_evidence,
+    )
+    dominant_fundamentals = next(
+        row["value_label"]
+        for row in fundamentals_result.summary_payload["value_labels"]
+        if row["fact_key"] == "dominant_limitation"
+    )
+    assert dominant_fundamentals == "public fundamentals snapshot was not reviewed for this report."
+    assert display_label_for_section("public_news_snapshot") == "public news snapshot"
+    assert display_label_for_section("market_mood_snapshot") == "Market Mood snapshot"
+    assert display_label_for_code(POLICY_SCOPE_NOT_REVIEWED_CAVEAT) == (
+        "Public news and Market Mood are not sourced for this report."
+    )
+
+
+def test_p36_freshness_inventory_preserves_pm_rows_without_new_dominant_key() -> None:
+    evidence = _public_calculation_evidence(include_eod=True)
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role="portfolio_manager_agent"),
+        evidence=evidence,
+    )
+
+    actual_rows = [
+        row["value_label"]
+        for row in result.summary_payload["value_labels"]
+        if row["fact_key"] == "freshness_inventory_item"
+    ]
+    expected_rows = []
+    for key in calculation_tools._PUBLIC_FRESHNESS_SECTION_BY_ROLE["portfolio_manager_agent"]:
+        section = calculation_tools._evidence_section(evidence, key)
+        if section is not None:
+            expected_rows.append(f"{section.section_label}: {getattr(section, 'freshness_label', 'not reviewed')}")
+
+    assert actual_rows == expected_rows
+    assert all(row["fact_key"] != "dominant_limitation" for row in result.summary_payload["value_labels"])
+
+
+def test_p36_freshness_fresh_without_observation_date_degrades_to_unknown() -> None:
+    evidence = _public_calculation_evidence()
+    assert evidence.public_evidence is not None
+    public_evidence = evidence.public_evidence
+    public_evidence = public_evidence.model_copy(
+        update={
+            key: getattr(public_evidence, key).model_copy(update={"as_of": None})
+            for key in (
+                "public_company_profile",
+                "public_fundamentals_snapshot",
+                "public_events_calendar",
+            )
+        }
+    )
+    evidence = evidence.model_copy(
+        update={
+            "source_snapshot": evidence.source_snapshot.model_copy(
+                update={"generated_at": datetime(2030, 1, 1, tzinfo=UTC)}
+            ),
+            "public_evidence": public_evidence,
+        }
+    )
+
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role="fundamentals_analyst"),
+        evidence=evidence,
+    )
+    dominant = next(
+        row["value_label"] for row in result.summary_payload["value_labels"] if row["fact_key"] == "dominant_limitation"
+    )
+
+    assert "an unknown date" in dominant
+    assert "categorized unknown" in dominant
+    assert "All reviewed public lanes" not in dominant
+    assert "2030-01-01" not in dominant
+
+
+def test_p36_freshness_inventory_excludes_not_applicable_without_name_rules() -> None:
+    evidence = _public_calculation_evidence()
+    assert evidence.public_evidence is not None
+    public_evidence = evidence.public_evidence.model_copy(
+        update={
+            "public_fundamentals_snapshot": evidence.public_evidence.public_fundamentals_snapshot.model_copy(
+                update={"availability": "not_applicable"}
+            )
+        }
+    )
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role="fundamentals_analyst"),
+        evidence=evidence.model_copy(update={"public_evidence": public_evidence}),
+    )
+
+    assert all(
+        "public fundamentals snapshot" not in row["value_label"].lower()
+        for row in result.summary_payload["value_labels"]
+        if row["fact_key"] == "freshness_inventory_item"
+    )
+
+
+def test_p36_freshness_dominance_ranking_matrix() -> None:
+    def section(key: str, availability: str) -> SimpleNamespace:
+        return SimpleNamespace(section_key=key, availability=availability)
+
+    def dominant(rows: tuple[tuple[int, int, str, str, str, date | None], ...]) -> str:
+        return calculation_tools._dominant_freshness_statement(
+            requesting_role="fundamentals_analyst",
+            sections=tuple(
+                (tier, tuple_index, freshness, section(key, availability), observation_date)
+                for tier, tuple_index, freshness, key, availability, observation_date in rows
+            ),
+        )
+
+    assert dominant(((1, 0, "not_reviewed", "public_company_profile", "not_reviewed", None),)) == (
+        "public company profile was not reviewed for this report."
+    )
+    assert dominant(((1, 0, "not_available", "public_company_profile", "not_available", None),)) == (
+        "public company profile could not be supplied by its source for this report."
+    )
+    assert dominant(((2, 0, "unknown", "public_company_profile", "limited", date(2026, 1, 1)),)) == (
+        "public company profile was reviewed with incomplete coverage."
+    )
+    assert "categorized stale" in dominant(
+        (
+            (3, 0, "eod_only", "public_company_profile", "available", date(2024, 1, 1)),
+            (3, 1, "stale", "public_fundamentals_snapshot", "available", date(2026, 1, 1)),
+        )
+    )
+    assert "public company profile" in dominant(
+        (
+            (3, 0, "stale", "public_company_profile", "available", date(2024, 1, 1)),
+            (3, 1, "stale", "public_fundamentals_snapshot", "available", date(2025, 1, 1)),
+        )
+    )
+    assert "public fundamentals snapshot" in dominant(
+        (
+            (3, 1, "stale", "public_fundamentals_snapshot", "available", date(2025, 1, 1)),
+            (3, 0, "stale", "public_company_profile", "available", date(2025, 1, 1)),
+        )
+    )
+    assert dominant(
+        (
+            (4, 0, "fresh", "public_company_profile", "available", date(2026, 1, 1)),
+            (4, 1, "fresh", "public_fundamentals_snapshot", "available", date(2025, 1, 1)),
+        )
+    ) == "All reviewed public lanes for this section were available, with the oldest observation dated 2025-01-01."
+
+
+def test_p36_freshness_tier3_order_is_exact() -> None:
+    assert tuple(calculation_tools._FRESHNESS_SEVERITY_ORDER) == (
+        "error",
+        "unavailable",
+        "manual",
+        "unknown",
+        "stale",
+        "delayed",
+        "eod_only",
+    )
+    assert calculation_tools._FRESHNESS_SEVERITY_ORDER == {
+        "error": 0,
+        "unavailable": 1,
+        "manual": 2,
+        "unknown": 3,
+        "stale": 4,
+        "delayed": 5,
+        "eod_only": 6,
+    }
+
+
+@pytest.mark.parametrize(
+    ("earlier_category", "later_category"),
+    tuple(
+        zip(
+            ("error", "unavailable", "manual", "unknown", "stale", "delayed"),
+            ("unavailable", "manual", "unknown", "stale", "delayed", "eod_only"),
+        )
+    ),
+)
+def test_p36_freshness_adjacent_tier3_category_order_drives_selection(
+    earlier_category: str,
+    later_category: str,
+) -> None:
+    statement = calculation_tools._dominant_freshness_statement(
+        requesting_role="fundamentals_analyst",
+        sections=(
+            (
+                3,
+                1,
+                earlier_category,
+                SimpleNamespace(section_key="public_company_profile", availability="available"),
+                date(2026, 1, 1),
+            ),
+            (
+                3,
+                0,
+                later_category,
+                SimpleNamespace(section_key="public_fundamentals_snapshot", availability="available"),
+                date(2026, 1, 1),
+            ),
+        ),
+    )
+
+    assert statement.startswith("public company profile is the oldest input")
+
+
+def test_p36_freshness_materiality_completeness_fails_closed(monkeypatch) -> None:
+    evidence = _public_calculation_evidence(include_macro_prior=True)
+    monkeypatch.setitem(
+        calculation_tools._PUBLIC_FRESHNESS_SECTION_BY_ROLE,
+        "fundamentals_analyst",
+        calculation_tools._PUBLIC_FRESHNESS_SECTION_BY_ROLE["fundamentals_analyst"]
+        + ("fred_macro_series_snapshot",),
+    )
+
+    with pytest.raises(ValueError, match="does not cover configured rankable sections"):
+        execute_tool_request(
+            ToolRequest(tool_name="calc_freshness_inventory", requesting_role="fundamentals_analyst"),
+            evidence=evidence,
+        )
 
 
 def test_p36_c12_uses_structured_statement_periods_not_display_labels() -> None:

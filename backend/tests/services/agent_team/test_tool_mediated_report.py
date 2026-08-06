@@ -1926,6 +1926,7 @@ def test_p35_t5_document_uses_frozen_trade_impact_groups_without_parsing_flat_la
     assert "## If you proceed" in synthesis
     assert "## What was not reviewed" in synthesis
     assert "- Market Mood snapshot" in synthesis
+    assert "- public news snapshot" in synthesis
     assert "- public fundamentals snapshot" in synthesis
     assert "## Verify before acting" in synthesis
 

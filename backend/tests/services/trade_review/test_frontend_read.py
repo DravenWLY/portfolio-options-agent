@@ -433,6 +433,7 @@ def test_portfolio_preview_service_returns_safe_context_summary() -> None:
     assert read.scope_metadata.review_account is None
     assert read.scope_metadata.account_level_feasibility_evaluated is False
     assert "review_account_not_selected" in read.scope_metadata.scope_caveat_codes
+    assert "policy_scope_not_reviewed" in read.scope_metadata.scope_caveat_codes
     assert read.actionability.review_actionability_status == "manual_confirmation_required"
     assert read.actionability.broker_snapshot.freshness_scope == "broker_snapshot"
     assert read.actionability.market_quotes.freshness_scope == "market_quote"

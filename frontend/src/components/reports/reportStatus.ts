@@ -68,6 +68,7 @@ const SCOPE_NOTE_LABELS: Record<string, string> = {
   review_account_scope_membership_unknown: "Account scope membership not confirmed",
   selected_context_scope: "Specific saved portfolio context",
   public_evidence_roles_skipped: "Public analyst roles not run",
+  policy_scope_not_reviewed: "Public news and Market Mood are not sourced for this report.",
 };
 
 /** Friendly label for a scope-note / caveat / warning code. Unmapped codes fall

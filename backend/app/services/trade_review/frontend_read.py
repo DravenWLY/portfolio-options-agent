@@ -26,6 +26,7 @@ from app.schemas.actionability import (
     PortfolioActionabilityDecision,
     PortfolioActionabilityInput,
 )
+from app.schemas.reports import POLICY_SCOPE_NOT_REVIEWED_CAVEAT
 from app.schemas.trade_review_workspace import (
     AccountDetailAccountRead,
     AccountCashDisplayRowRead,
@@ -2523,6 +2524,7 @@ def _report_scope_metadata_for_workspace(
     account_snapshot_unavailable: bool = False,
 ) -> ReportScopeMetadataRead:
     if portfolio_context_summary is None:
+        scope_caveat_codes = _with_public_scope_disclosure(("portfolio_scope_unavailable",))
         scope = _portfolio_scope_read(
             scope_reference=_DEMO_SCOPE_UNAVAILABLE_REFERENCE,
             scope_mode="unavailable",
@@ -2533,14 +2535,14 @@ def _report_scope_metadata_for_workspace(
             excluded_account_labels=(),
             account_level_feasibility_evaluated=False,
             account_level_feasibility_label="Account-level feasibility not evaluated",
-            caveat_codes=("portfolio_scope_unavailable",),
+            caveat_codes=scope_caveat_codes,
         )
         read = ReportScopeMetadataRead(
             review_account=None,
             portfolio_context_scope=scope,
             scope_summary_label="No portfolio context was selected for this review.",
             account_level_feasibility_evaluated=False,
-            scope_caveat_codes=("portfolio_scope_unavailable",),
+            scope_caveat_codes=scope_caveat_codes,
         )
         validate_trade_review_workspace_payload(read.model_dump(mode="python"))
         return read
@@ -2557,6 +2559,7 @@ def _report_scope_metadata_for_workspace(
             "account_level_feasibility_not_evaluated",
             *(() if review_account is not None else ("review_account_unresolved",)),
         )
+        scope_caveat_codes = _with_public_scope_disclosure(scope_caveat_codes)
         scope = _portfolio_scope_read(
             scope_reference=_opaque_scope_reference(("review_snapshot_unavailable", portfolio_context_summary.context_reference)),
             scope_mode="unavailable",
@@ -2599,6 +2602,7 @@ def _report_scope_metadata_for_workspace(
             "cash_collateral_policy_not_reviewed",
             "cash_collateral_not_fully_modeled",
         )
+        scope_caveat_codes = _with_public_scope_disclosure(scope_caveat_codes)
         scope = _portfolio_scope_read(
             scope_reference=_opaque_scope_reference(("review_snapshot", portfolio_context_summary.context_reference)),
             scope_mode="single_account",
@@ -2661,6 +2665,8 @@ def _report_scope_metadata_for_workspace(
         scope_summary_label = "Review account not selected · Context scope: Selected demo portfolio context."
         scope_caveat_codes = ("selected_context_scope", "review_account_not_selected")
 
+    scope_caveat_codes = _with_public_scope_disclosure(scope_caveat_codes)
+
     included_account_labels = (
         ("Selected review account",)
         if review_account is not None and review_account.is_included_in_portfolio_scope
@@ -2688,6 +2694,12 @@ def _report_scope_metadata_for_workspace(
     )
     validate_trade_review_workspace_payload(read.model_dump(mode="python"))
     return read
+
+
+def _with_public_scope_disclosure(caveat_codes: tuple[str, ...]) -> tuple[str, ...]:
+    """Keep the current policy-excluded public lanes visible on report scope."""
+
+    return tuple(dict.fromkeys((*caveat_codes, POLICY_SCOPE_NOT_REVIEWED_CAVEAT)))
 
 
 def _review_account_for_workspace_selection(

@@ -107,6 +107,11 @@ SavedPublicEvidenceMode = Literal["not_reviewed", "synthetic_demo", "provider_re
 SavedStatementGroup = Literal["income_statement", "balance_sheet", "cash_flow"]
 SavedStatementMeasureKind = Literal["stock", "flow"]
 SavedStatementPeriodType = Literal["quarter", "annual", "ttm", "other"]
+
+# Positive marker for sections that are outside the reviewed source scope by
+# policy. Consumers must test this marker rather than maintaining a section-name
+# exclusion list; removing it is the reviewed transition to a sourced lane.
+POLICY_SCOPE_NOT_REVIEWED_CAVEAT = "policy_scope_not_reviewed"
 PublicEvidenceReadiness = Literal["ready", "partial", "not_ready"]
 PublicEvidenceState = Literal["prepared", "frozen"]
 AgentTeamGenerationRefusalReadiness = Literal["partial", "not_ready"]
@@ -1589,6 +1594,7 @@ class SavedPublicEvidencePackageRead(BaseModel):
                 "public_news_snapshot",
                 "Public news snapshot",
                 "No reviewed public news snapshot is attached to this saved report.",
+                caveat_codes=(POLICY_SCOPE_NOT_REVIEWED_CAVEAT,),
             ),
             public_events_calendar=_not_reviewed_public_section(
                 "public_events_calendar",
@@ -1824,6 +1830,8 @@ def _not_reviewed_public_section(
     section_key: SavedPublicEvidenceSectionKey,
     section_label: str,
     summary_label: str,
+    *,
+    caveat_codes: tuple[str, ...] = (),
 ) -> SavedPublicEvidenceSectionRead:
     return SavedPublicEvidenceSectionRead(
         section_key=section_key,
@@ -1835,6 +1843,7 @@ def _not_reviewed_public_section(
         rights_status="not_reviewed",
         summary_label=summary_label,
         limitations=("Public source rights and retention were not reviewed for this section.",),
+        caveat_codes=caveat_codes,
     )
 
 
@@ -1909,6 +1918,7 @@ class SavedEvidencePackageRead(BaseModel):
                 section_label="Economic awareness snapshot",
                 availability="not_reviewed",
                 summary_label="Economic awareness was not included in this saved source.",
+                caveat_codes=(POLICY_SCOPE_NOT_REVIEWED_CAVEAT,),
             )
         )
 
@@ -1998,6 +2008,7 @@ class SavedEvidencePackageRead(BaseModel):
                 section_label="Market Mood snapshot",
                 availability="not_reviewed",
                 summary_label="Market Mood was not included in this saved source.",
+                caveat_codes=(POLICY_SCOPE_NOT_REVIEWED_CAVEAT,),
             ),
             public_evidence=(
                 artifact.public_evidence

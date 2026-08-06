@@ -1540,6 +1540,7 @@ _N4_FUNCTION_SECTION_INDEX: dict[tuple[str, str], int] = {
 # SENTINEL, not a non-sentinel -- it must take its atom down before masking. A
 # key-shaped matcher would let model-authored junk fall through to masking and be
 # laundered into validated prose, which is the injection-shaped failure.
+_N4_MAX_SENTENCES_PER_FUNCTION = 2
 _N4_FACT_SENTINEL_RE = re.compile(r"\{\{[^{}]*\}\}")
 _N4_FACT_SENTINEL_DELIMITERS = ("{{", "}}")
 _N4_FACT_MASK_TOKEN = "value"
@@ -1661,9 +1662,42 @@ def _n4_sentences_by_section(
             section_of[key] = min(index, heading_count - 1)
         candidates[key].append(sentence)
 
+    survivors = {key: min(values) for key, values in candidates.items()}
+    kept = _n4_capped_keys(order, survivors)
     for key in order:
-        grouped[section_of[key]].append(min(candidates[key]))
+        if key in kept:
+            grouped[section_of[key]].append(survivors[key])
     return tuple(tuple(group) for group in grouped)
+
+
+def _n4_capped_keys(
+    order: list[tuple[str, tuple[tuple[str, str], ...]]],
+    survivors: dict[tuple[str, tuple[tuple[str, str], ...]], str],
+) -> set[tuple[str, tuple[tuple[str, str], ...]]]:
+    """Keep at most N composed sentences per function.
+
+    Dedup collapses copies resting on the SAME facts, but once atoms carry their
+    own fact references a model can emit several copies with disjoint fact
+    subsets, all legitimately distinct. Without a cap the only bound left is the
+    section word gate, so verbosity would WITHHOLD a section rather than trim it
+    -- more content producing nothing rendered.
+
+    The cap is on composed sentences only. Dropped atoms still count toward the
+    redundancy floor: Stage 1 runs on parsed atoms and Stage 2 on retained atoms,
+    both before composition, so the validation margin is untouched.
+
+    Which copies survive is chosen lexicographically among that function's
+    survivors -- deterministic and backend-owned, the same rule as the dedup
+    tiebreak.
+    """
+
+    by_function: dict[str, list[tuple[str, tuple[tuple[str, str], ...]]]] = {}
+    for key in order:
+        by_function.setdefault(key[0], []).append(key)
+    kept: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
+    for keys in by_function.values():
+        kept.update(sorted(keys, key=lambda key: survivors[key])[:_N4_MAX_SENTENCES_PER_FUNCTION])
+    return kept
 
 
 def _compose_n4_analyst_section(

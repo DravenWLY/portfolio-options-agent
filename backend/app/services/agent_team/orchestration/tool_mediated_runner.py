@@ -1530,6 +1530,56 @@ _N4_FUNCTION_SECTION_INDEX: dict[tuple[str, str], int] = {
 }
 
 
+# Track 3a fact-reference primitives. Inert until the p36_calc_envelope_v2
+# contract lands: with a v1 envelope there is no slot identity, so the offered
+# fact namespace is empty and nothing can resolve. These are the parts that do
+# not touch slot identity, built and tested ahead of the contract.
+#
+# The sentinel is matched by SHAPE ALONE, never by "contents that look like a
+# valid key". A span whose contents are not an authorized key is an UNAUTHORIZED
+# SENTINEL, not a non-sentinel -- it must take its atom down before masking. A
+# key-shaped matcher would let model-authored junk fall through to masking and be
+# laundered into validated prose, which is the injection-shaped failure.
+_N4_FACT_SENTINEL_RE = re.compile(r"\{\{[^{}]*\}\}")
+_N4_FACT_SENTINEL_DELIMITERS = ("{{", "}}")
+_N4_FACT_MASK_TOKEN = "value"
+
+
+def n4_extract_fact_sentinels(text: str) -> tuple[str, ...]:
+    """Every sentinel-shaped span's inner content, in order of appearance.
+
+    Shape-based: arbitrary contents are still sentinels. Callers must resolve
+    every returned entry against the atom's authorized namespace or drop the
+    atom; none may be silently kept.
+    """
+
+    return tuple(match.group(0)[2:-2].strip() for match in _N4_FACT_SENTINEL_RE.finditer(text))
+
+
+def n4_mask_fact_sentinels(text: str) -> str:
+    """Replace resolved sentinel spans with a neutral alphabetic token.
+
+    Runs before the existing atom-local validators so they see ordinary prose --
+    no braces, no digits, no external reference -- leaving the no-facts family,
+    F-4 and the self-containment guard byte-unchanged. Sentinel-free text is
+    returned unmodified.
+    """
+
+    return _N4_FACT_SENTINEL_RE.sub(_N4_FACT_MASK_TOKEN, text)
+
+
+def n4_contains_fact_sentinel_residue(markdown: str) -> bool:
+    """Totality post-condition: no sentinel delimiter may reach output.
+
+    Scans for the DELIMITER CHARACTERS rather than well-formed spans, so an
+    unclosed or malformed fragment that shape extraction never matched is still
+    caught. It does not reason about why something survived, only that nothing
+    may.
+    """
+
+    return any(delimiter in markdown for delimiter in _N4_FACT_SENTINEL_DELIMITERS)
+
+
 def _n4_atom_fact_signature(
     role_name: str,
     atom: AnalystAtom,

@@ -1530,18 +1530,89 @@ _N4_FUNCTION_SECTION_INDEX: dict[tuple[str, str], int] = {
 }
 
 
+def _n4_atom_fact_signature(
+    role_name: str,
+    atom: AnalystAtom,
+    role_results: tuple[ToolResult, ...],
+) -> tuple[tuple[str, str], ...]:
+    """The facts this atom's prose actually rests on, as a sorted signature.
+
+    Today an atom's facts come from its (role, function) binding. Under Track 3a
+    they will come from the atom's own resolved fact references; this is the one
+    place that has to change for that.
+    """
+
+    binding = _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.get((role_name, atom.function))
+    if binding is None:
+        return ()
+    result = next(
+        (
+            candidate
+            for candidate in role_results
+            if candidate.role_name == role_name and candidate.tool_name == binding.tool_name
+        ),
+        None,
+    )
+    if result is None:
+        return ()
+    fact_rows = prompt_fact_labels_for_tool_result(result)
+    return tuple(
+        sorted(
+            (row["fact_key"], row["value_label"])
+            for fact_key in binding.fact_keys
+            for row in fact_rows
+            if row.get("fact_key") == fact_key
+            and isinstance(row.get("value_label"), str)
+            and row.get("value_label")
+        )
+    )
+
+
 def _n4_sentences_by_section(
     role_name: str,
     atoms: tuple[AnalystAtom, ...],
+    role_results: tuple[ToolResult, ...],
     heading_count: int,
 ) -> tuple[tuple[str, ...], ...]:
-    """Group composed sentences under their heading, preserving atom order."""
+    """Group composed sentences under their heading, deduplicating copies that
+    rest on the same facts.
+
+    The redundancy floor requires two atoms per required function as a validation
+    margin. Both are retained when both pass, so without this every required
+    function contributes two near-identical sentences -- and once fact
+    substitution lands, the same figures twice in adjacent sentences.
+
+    Deduplication is on the resolved fact SET, not on the wording: the model
+    authors the prose, so duplicates differ in text while carrying identical
+    figures, which is exactly the case that must collapse. Copies resting on
+    DIFFERENT facts are not duplicates and both survive.
+
+    The function is part of the key so that two functions whose tools are both
+    unavailable -- an empty signature each -- cannot collapse into one another
+    and silently drop content.
+
+    Ties are broken lexicographically on the composed sentence: deterministic,
+    backend-owned, and it removes the "emit the preferred framing first" channel
+    that picking by parsed order would hand to the model.
+    """
 
     grouped: list[list[str]] = [[] for _ in range(heading_count)]
+    order: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+    candidates: dict[tuple[str, tuple[tuple[str, str], ...]], list[str]] = {}
+    section_of: dict[tuple[str, tuple[tuple[str, str], ...]], int] = {}
+
     for atom in atoms:
+        key = (atom.function, _n4_atom_fact_signature(role_name, atom, role_results))
         sentence = f"Computed from the saved evidence, {atom.text.rstrip('.!?')}."
-        index = _N4_FUNCTION_SECTION_INDEX.get((role_name, atom.function), heading_count - 1)
-        grouped[min(index, heading_count - 1)].append(sentence)
+        if key not in candidates:
+            candidates[key] = []
+            order.append(key)
+            index = _N4_FUNCTION_SECTION_INDEX.get((role_name, atom.function), heading_count - 1)
+            section_of[key] = min(index, heading_count - 1)
+        candidates[key].append(sentence)
+
+    for key in order:
+        grouped[section_of[key]].append(min(candidates[key]))
     return tuple(tuple(group) for group in grouped)
 
 
@@ -1555,7 +1626,7 @@ def _compose_n4_analyst_section(
     table = (P36_RISK_TABLE_HEADER, *_n4_function_table_rows(role_name, atoms, role_results))
     if role_name == "risk_management_agent":
         content_headings = (P36_RISK_HEADINGS[1], P36_RISK_HEADINGS[2], P36_RISK_HEADINGS[3])
-        grouped = _n4_sentences_by_section(role_name, atoms, len(content_headings))
+        grouped = _n4_sentences_by_section(role_name, atoms, role_results, len(content_headings))
         body: list[str] = [P36_RISK_HEADINGS[0]]
         for heading, sentences in zip(content_headings, grouped):
             body.append(heading)
@@ -1571,7 +1642,7 @@ def _compose_n4_analyst_section(
         "news_analyst": "#### Events and macro context — ",
     }[role_name]
     content_headings = p36_public_content_headings(role_name=role_name, role_results=role_results)
-    grouped = _n4_sentences_by_section(role_name, atoms, len(content_headings))
+    grouped = _n4_sentences_by_section(role_name, atoms, role_results, len(content_headings))
     body = [f"{title_prefix}{symbol or 'unavailable'}"]
     for heading, sentences in zip(content_headings, grouped):
         body.append(heading)

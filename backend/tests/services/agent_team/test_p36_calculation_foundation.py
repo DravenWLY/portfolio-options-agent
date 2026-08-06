@@ -2714,6 +2714,83 @@ def test_p36_n4_composition_places_prose_under_every_content_heading(role_name: 
     assert headings[-1] == "##### What was verified"
 
 
+def test_p36_n4_redundant_copies_on_the_same_facts_compose_once() -> None:
+    """The redundancy floor requires two atoms per required function as a
+    validation margin. Both are retained when both pass, so without dedup every
+    required function contributes two near-identical sentences -- and once fact
+    substitution lands, the same figures twice in adjacent sentences.
+    """
+
+    role_name = "technical_analyst"
+    results = (_p36_track2_boundary_result(role_name, "calc_ma_relationships", ("close_vs_sma_fifty", "sma_fifty")),)
+    atoms = (
+        AnalystAtom(function="verification", claim_type="evidential", text="zulu the relationship was recomputed"),
+        AnalystAtom(function="verification", claim_type="contextual", text="alpha the relationship was recomputed"),
+    )
+    markdown = runner._compose_n4_analyst_section(role_name, atoms, results)
+    prose = [line.strip() for line in markdown.splitlines() if line.strip() and not line.startswith(("#", "|"))]
+    verification_lines = [line for line in prose if "relationship was recomputed" in line]
+
+    assert len(verification_lines) == 1
+    # Lexicographic tiebreak, not parsed order: "alpha..." sorts before "zulu...".
+    assert "alpha the relationship was recomputed" in verification_lines[0]
+
+
+def test_p36_n4_dedup_tiebreak_is_independent_of_parsed_order() -> None:
+    """Which copy survives must be backend-owned. Selecting by parsed order would
+    hand the model a channel: emit the preferred framing first.
+    """
+
+    role_name = "technical_analyst"
+    results = (_p36_track2_boundary_result(role_name, "calc_ma_relationships", ("close_vs_sma_fifty",)),)
+    first = AnalystAtom(function="verification", claim_type="evidential", text="zulu wording for the same facts")
+    second = AnalystAtom(function="verification", claim_type="contextual", text="alpha wording for the same facts")
+
+    forward = runner._compose_n4_analyst_section(role_name, (first, second), results)
+    reversed_ = runner._compose_n4_analyst_section(role_name, (second, first), results)
+
+    assert "alpha wording for the same facts" in forward
+    assert "zulu wording for the same facts" not in forward
+    assert forward == reversed_
+
+
+def test_p36_n4_copies_resting_on_different_facts_both_survive() -> None:
+    """Not duplicates. A blanket one-sentence-per-function cap would silently drop
+    content once atoms choose their own fact references.
+    """
+
+    role_name = "technical_analyst"
+    results = (
+        _p36_track2_boundary_result(role_name, "calc_ma_relationships", ("close_vs_sma_fifty",)),
+        _p36_track2_boundary_result(role_name, "calc_drawdown_stats", ("maximum_drawdown_percent",)),
+    )
+    atoms = (
+        AnalystAtom(function="verification", claim_type="evidential", text="the relationship was recomputed"),
+        AnalystAtom(function="dominant_limitation", claim_type="evidential", text="the deepest decline bounds the claim"),
+    )
+    markdown = runner._compose_n4_analyst_section(role_name, atoms, results)
+
+    assert "the relationship was recomputed" in markdown
+    assert "the deepest decline bounds the claim" in markdown
+
+
+def test_p36_n4_unresolved_functions_do_not_collapse_into_each_other() -> None:
+    """Two functions whose tools are both unavailable have an empty fact
+    signature each; the function is part of the dedup key so they cannot collapse
+    and silently drop a section's content.
+    """
+
+    role_name = "technical_analyst"
+    atoms = (
+        AnalystAtom(function="verification", claim_type="evidential", text="the first distinct statement"),
+        AnalystAtom(function="dominant_limitation", claim_type="evidential", text="the second distinct statement"),
+    )
+    markdown = runner._compose_n4_analyst_section(role_name, atoms, ())
+
+    assert "the first distinct statement" in markdown
+    assert "the second distinct statement" in markdown
+
+
 def _p36_symbol_result() -> ToolResult:
     """A trade_intent_summary result so _frozen_symbol resolves; without it the
     structure gate's title check fires first and masks any heading mismatch.

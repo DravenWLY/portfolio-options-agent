@@ -481,6 +481,16 @@ def test_absent_nested_economic_section_projects_existing_placeholder() -> None:
 def test_calc_event_window_uses_projected_nested_events_not_placeholder() -> None:
     nested = _normalize_fred_economic_awareness_section(_fred_snapshot())
     evidence = SavedEvidencePackageRead.from_saved_review_artifact(_artifact(_public_package(economic_section=nested)))
+    evidence = evidence.model_copy(
+        update={
+            "economic_awareness_snapshot": SavedEvidenceSectionRead(
+                section_key="economic_awareness_snapshot",
+                section_label="Economic awareness snapshot",
+                availability="not_reviewed",
+                summary_label="Economic awareness was not included in this saved source.",
+            )
+        }
+    )
     request = ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst")
 
     result = _calc_event_window(

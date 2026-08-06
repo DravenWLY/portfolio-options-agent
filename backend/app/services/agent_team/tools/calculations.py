@@ -912,7 +912,7 @@ def _calc_event_window(
         section
         for section in (
             _public_section(evidence, "public_events_calendar"),
-            _evidence_section(evidence, "economic_awareness_snapshot"),
+            _economic_awareness_section(evidence),
         )
         if section is not None and section.availability in {"available", "limited"}
     )
@@ -1206,6 +1206,18 @@ def _public_section(
         return None
     section = getattr(public_evidence, key, None)
     return section if isinstance(section, SavedPublicEvidenceSectionRead) else None
+
+
+def _economic_awareness_section(
+    evidence: SavedEvidencePackageRead,
+) -> SavedEvidenceSectionRead | None:
+    """Resolve the carrier-backed economic section from frozen public evidence."""
+
+    public_evidence = evidence.public_evidence
+    if public_evidence is None:
+        return None
+    section = public_evidence.economic_awareness_snapshot
+    return section if isinstance(section, SavedEvidenceSectionRead) else None
 
 
 def _evidence_section(

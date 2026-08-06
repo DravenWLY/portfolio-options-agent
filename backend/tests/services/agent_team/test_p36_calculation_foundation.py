@@ -2680,6 +2680,39 @@ def test_p36_track2_conditional_key_absence_degrades_without_losing_the_anchor(
     assert f"synthetic {conditional_key}" in with_conditional[1]
 
 
+@pytest.mark.parametrize(
+    "role_name",
+    ("risk_management_agent", "technical_analyst", "fundamentals_analyst", "news_analyst"),
+)
+def test_p36_n4_composition_places_prose_under_every_content_heading(role_name: str) -> None:
+    """No content heading renders empty. Before this, every sentence landed after
+    the last heading, so a reader saw two or three empty headings above one
+    undifferentiated block. The heading set and its order are unchanged.
+    """
+
+    functions = tuple(runner.N4_ROLE_FUNCTIONS[role_name])
+    atoms = tuple(
+        AnalystAtom(function=function, claim_type="evidential", text=_k3_clause(20))
+        for function in functions
+    )
+    markdown = runner._compose_n4_analyst_section(role_name, atoms, ())
+    blocks = [block.strip() for block in markdown.split("\n\n") if block.strip()]
+
+    empty_headings = []
+    for index, block in enumerate(blocks):
+        if not block.startswith("#####"):
+            continue
+        following = blocks[index + 1] if index + 1 < len(blocks) else ""
+        if following.startswith("#") or not following:
+            empty_headings.append(block)
+    assert not empty_headings, f"{role_name} renders empty headings: {empty_headings}"
+
+    # Heading sequence is untouched -- the gates compare it exactly.
+    headings = [line.strip() for line in markdown.splitlines() if line.strip().startswith("#")]
+    assert headings == sorted(headings, key=markdown.find)
+    assert headings[-1] == "##### What was verified"
+
+
 def _p36_track2_evidence_with_rows(row_count: int):
     evidence = _public_calculation_evidence(include_eod=True, include_statement_prior=True, include_macro_prior=True)
     assert evidence.public_evidence is not None

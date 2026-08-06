@@ -1498,6 +1498,52 @@ def _complete_n4_analyst_atoms(
     )
 
 
+# Which content heading each function's prose belongs under, as an index into
+# the role's content headings. Without this every sentence lands after the last
+# heading, so a reader sees the earlier headings rendered empty above a single
+# undifferentiated block. The heading SET and its order are unchanged; only
+# placement of prose within it changes.
+_N4_FUNCTION_SECTION_INDEX: dict[tuple[str, str], int] = {
+    ("risk_management_agent", "scope_coverage"): 0,
+    ("risk_management_agent", "structure_shape"): 0,
+    ("risk_management_agent", "concentration_context"): 1,
+    ("risk_management_agent", "verification"): 1,
+    ("risk_management_agent", "input_vintage"): 2,
+    ("risk_management_agent", "dominant_limitation"): 2,
+    ("technical_analyst", "range_context"): 0,
+    ("technical_analyst", "window_adequacy"): 0,
+    ("technical_analyst", "verification"): 0,
+    ("technical_analyst", "volatility_context"): 1,
+    ("technical_analyst", "dominant_limitation"): 2,
+    ("technical_analyst", "recency_against_review"): 2,
+    ("fundamentals_analyst", "record_coverage"): 0,
+    ("fundamentals_analyst", "verification"): 0,
+    ("fundamentals_analyst", "profile_statement_relation"): 0,
+    ("fundamentals_analyst", "record_recency"): 1,
+    ("fundamentals_analyst", "dominant_limitation"): 1,
+    ("news_analyst", "record_composition"): 0,
+    ("news_analyst", "record_absence"): 0,
+    ("news_analyst", "verification"): 0,
+    ("news_analyst", "timing_against_review"): 1,
+    ("news_analyst", "dominant_limitation"): 1,
+}
+
+
+def _n4_sentences_by_section(
+    role_name: str,
+    atoms: tuple[AnalystAtom, ...],
+    heading_count: int,
+) -> tuple[tuple[str, ...], ...]:
+    """Group composed sentences under their heading, preserving atom order."""
+
+    grouped: list[list[str]] = [[] for _ in range(heading_count)]
+    for atom in atoms:
+        sentence = f"Computed from the saved evidence, {atom.text.rstrip('.!?')}."
+        index = _N4_FUNCTION_SECTION_INDEX.get((role_name, atom.function), heading_count - 1)
+        grouped[min(index, heading_count - 1)].append(sentence)
+    return tuple(tuple(group) for group in grouped)
+
+
 def _compose_n4_analyst_section(
     role_name: str,
     atoms: tuple[AnalystAtom, ...],
@@ -1505,35 +1551,38 @@ def _compose_n4_analyst_section(
 ) -> str:
     """Render N4 atoms with one terminal deterministic evidence table."""
 
-    sentences = tuple(
-        f"Computed from the saved evidence, {atom.text.rstrip('.!?')}."
-        for atom in atoms
-    )
     table = (P36_RISK_TABLE_HEADER, *_n4_function_table_rows(role_name, atoms, role_results))
     if role_name == "risk_management_agent":
-        sections = (
-            P36_RISK_HEADINGS[0],
-            P36_RISK_HEADINGS[1],
-            *sentences,
-            P36_RISK_HEADINGS[2],
-            P36_RISK_HEADINGS[3],
-            P36_RISK_HEADINGS[4],
-            _k3_verified_line(role_results),
-            *table,
-        )
-        return "\n\n".join(sections)
+        content_headings = (P36_RISK_HEADINGS[1], P36_RISK_HEADINGS[2], P36_RISK_HEADINGS[3])
+        grouped = _n4_sentences_by_section(role_name, atoms, len(content_headings))
+        body: list[str] = [P36_RISK_HEADINGS[0]]
+        for heading, sentences in zip(content_headings, grouped):
+            body.append(heading)
+            body.extend(sentences)
+        body.append(P36_RISK_HEADINGS[4])
+        body.append(_k3_verified_line(role_results))
+        body.extend(table)
+        return "\n\n".join(body)
     symbol = _k3_frozen_symbol(role_results)
     title_prefix = {
         "technical_analyst": "#### Technical analysis — ",
         "fundamentals_analyst": "#### Company context — ",
         "news_analyst": "#### Events and macro context — ",
     }[role_name]
-    headings = {
+    content_headings = {
         "technical_analyst": ("##### Range and trend context", "##### Volatility context", "##### Gaps and caveats"),
         "fundamentals_analyst": ("##### What was reviewed", "##### Recency and coverage"),
         "news_analyst": ("##### Filing and release record", "##### Recency against this review"),
     }[role_name]
-    return "\n\n".join((f"{title_prefix}{symbol or 'unavailable'}", *headings, *sentences, "##### What was verified", _k3_verified_line(role_results), *table))
+    grouped = _n4_sentences_by_section(role_name, atoms, len(content_headings))
+    body = [f"{title_prefix}{symbol or 'unavailable'}"]
+    for heading, sentences in zip(content_headings, grouped):
+        body.append(heading)
+        body.extend(sentences)
+    body.append("##### What was verified")
+    body.append(_k3_verified_line(role_results))
+    body.extend(table)
+    return "\n\n".join(body)
 
 
 def _n4_function_table_rows(

@@ -484,6 +484,7 @@ is not precedent for adding another channel silently.
 | --- | --- | --- |
 | Retry affordance on `unavailable` | Provider unavailability may show retry while content withholding does not. | Accepted by Codex A in section 9.4. Both outcomes retain neutral `unavailable` language; no cause, code, diagnostic, or rejected content is exposed. |
 | Equivalent resubmission on `partial` | A fresh submission may start a new run for an ordinary partial result, while section 4.4 returns the existing report immediately when the partial result contains a content withhold. | Accepted as a necessary consequence of preventing key rotation from bypassing a non-retryable content outcome. The response exposes only the existing safe report projection and never names suppression or withholding. |
+| Lexicographic sentence selection for equal resolved-fact sets | When redundant validated atoms resolve to the same function and fact signature, section 6.1 composition retains the lexicographically smallest rendered sentence. Repeated generation could therefore reveal which of two otherwise valid phrasings sorts first. | Accepted as the deterministic alternative to model-controlled parsed-order preference. The reader sees only the selected validated sentence, never the rejected candidate, comparison, or selection reason. |
 
 Any future mechanism whose reader-visible behavior differs for a content
 withhold versus provider unavailability must be added to this register before

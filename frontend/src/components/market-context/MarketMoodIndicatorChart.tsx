@@ -188,7 +188,20 @@ export default function MarketMoodIndicatorChart({
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!geom) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left;
+    setHoverFromClientX(e.clientX, rect.left);
+  };
+
+  const onTouchMove = (e: React.TouchEvent<SVGSVGElement>) => {
+    if (!geom) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    setHoverFromClientX(touch.clientX, rect.left);
+  };
+
+  const setHoverFromClientX = (clientX: number, rectLeft: number) => {
+    if (!geom) return;
+    const px = clientX - rectLeft;
     // Nearest plotted point by x.
     let best = 0;
     let bestD = Infinity;
@@ -197,6 +210,20 @@ export default function MarketMoodIndicatorChart({
       if (d < bestD) { bestD = d; best = i; }
     }
     setHoverIdx(best);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (!geom || visiblePoints.length === 0) return;
+    const current = hoverIdx ?? 0;
+    let next = current;
+    if (e.key === "ArrowLeft") next = Math.max(0, current - 1);
+    if (e.key === "ArrowRight") next = Math.min(visiblePoints.length - 1, current + 1);
+    if (e.key === "Home") next = 0;
+    if (e.key === "End") next = visiblePoints.length - 1;
+    if (next !== current || ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+      e.preventDefault();
+      setHoverIdx(next);
+    }
   };
 
   const hovered = hoverIdx != null ? visiblePoints[hoverIdx] : null;
@@ -220,6 +247,9 @@ export default function MarketMoodIndicatorChart({
       ? null
       : formatTooltipValue(hoveredMa, axisValueFormat, unitLabel, neutralScale);
   const tooltipDate = hovered == null ? "" : formatTooltipDate(hovered.date);
+  const chartAriaLabel = hovered == null
+    ? ariaLabel
+    : `${ariaLabel}. ${tooltipDate}, ${primarySeriesLabel}, ${hoveredValue}${hoveredMaLabel ? `, ${movingAverageTooltipLabel}, ${hoveredMaLabel}` : ""}${hoveredMeta ? `, ${hoveredMeta}` : ""}`;
 
   return (
     <div ref={wrapRef} style={styles.wrap}>
@@ -228,10 +258,16 @@ export default function MarketMoodIndicatorChart({
         height={height}
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={ariaLabel}
+        aria-label={chartAriaLabel}
+        tabIndex={0}
+        className="market-mood-chart"
         style={styles.svg}
         onMouseMove={onMove}
+        onTouchMove={onTouchMove}
+        onKeyDown={onKeyDown}
+        onFocus={() => setHoverIdx((current) => current ?? 0)}
         onMouseLeave={() => setHoverIdx(null)}
+        onBlur={() => setHoverIdx(null)}
       >
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -297,7 +333,6 @@ export default function MarketMoodIndicatorChart({
             left: clampTooltip(hoveredCoord.x, width),
             top: Math.max(0, hoveredCoord.y - 8),
           }}
-          role="status"
           aria-label={`${tooltipDate}, ${primarySeriesLabel}, ${hoveredValue}${hoveredMaLabel ? `, ${movingAverageTooltipLabel}, ${hoveredMaLabel}` : ""}${hoveredMeta ? `, ${hoveredMeta}` : ""}`}
         >
           <span style={styles.ttDate}>{tooltipDate}</span>

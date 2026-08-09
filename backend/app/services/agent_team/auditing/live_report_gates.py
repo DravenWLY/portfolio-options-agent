@@ -13,7 +13,7 @@ import re
 from typing import Any, get_args
 
 from app.services.agent_team.tools import (
-    P36_CALC_TOOL_CONTRACT_VERSION,
+    P36_CALC_TOOL_CONTRACT_VERSIONS,
     TOOL_AVAILABILITIES,
     ToolResult,
     validate_tool_payload,
@@ -261,7 +261,7 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
     validate_tool_payload(
         {"fact_labels": fact_labels},
         label="live provider prompt fact labels",
-        allow_p36_calculation_values=result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION,
+        allow_p36_calculation_values=result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS,
     )
     return fact_labels
 

@@ -181,6 +181,7 @@ def test_same_date_and_label_retain_distinct_sec_carriers() -> None:
 
     assert len(section.normalized_events) == 2
     assert len({item.carrier_ref for item in section.normalized_events}) == 2
+    assert len({item.calculation_slot_ref for item in section.normalized_events}) == 2
     assert {item.event_date for item in section.normalized_events} == {date(2026, 8, 1)}
     assert {item.event_label for item in section.normalized_events} == {"Form 8-K"}
 
@@ -191,6 +192,7 @@ def test_same_fred_snapshot_frozen_into_two_packages_gets_fresh_refs() -> None:
 
     assert first is not None and second is not None
     assert first.normalized_events[0].carrier_ref != second.normalized_events[0].carrier_ref
+    assert first.normalized_events[0].calculation_slot_ref != second.normalized_events[0].calculation_slot_ref
 
 
 def test_frozen_public_package_round_trip_preserves_carriers_without_reruns() -> None:
@@ -212,6 +214,16 @@ def test_historical_package_defaults_empty_and_is_not_backfilled() -> None:
 
     assert restored.public_events_calendar.normalized_events == ()
     assert restored.economic_awareness_snapshot is None
+
+
+def test_historical_carrier_without_calculation_slot_alias_remains_readable() -> None:
+    carrier = SavedNormalizedEventCarrierRead(
+        carrier_ref="evcar_" + "a" * 32,
+        event_date=date(2026, 8, 1),
+        event_label="Historical event",
+    )
+
+    assert carrier.calculation_slot_ref is None
 
 
 def test_duplicate_carriers_across_sec_and_fred_sections_fail_without_echo() -> None:
@@ -250,6 +262,53 @@ def test_malformed_carrier_reference_fails_exact_shape_without_echo() -> None:
     _assert_carrier_fields_are_absent(exc_info, malformed)
 
 
+def test_malformed_calculation_slot_reference_fails_without_echo() -> None:
+    malformed = "evslot_not_a_valid_reference"
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedNormalizedEventCarrierRead(
+            carrier_ref="evcar_" + "d" * 32,
+            calculation_slot_ref=malformed,
+            event_date=date(2026, 8, 1),
+            event_label="Synthetic event",
+        )
+
+    _assert_carrier_fields_are_absent(exc_info, malformed, "evcar_" + "d" * 32)
+
+
+def test_duplicate_calculation_slot_references_fail_without_echo() -> None:
+    first = SavedNormalizedEventCarrierRead(
+        carrier_ref="evcar_" + "e" * 32,
+        calculation_slot_ref="evslot_" + "f" * 32,
+        event_date=date(2026, 8, 1),
+        event_label="First event",
+    )
+    second = SavedNormalizedEventCarrierRead(
+        carrier_ref="evcar_" + "f" * 32,
+        calculation_slot_ref="evslot_" + "f" * 32,
+        event_date=date(2026, 8, 2),
+        event_label="Second event",
+    )
+    sec = _sec_section().model_copy(update={"normalized_events": (first,)})
+    fred = SavedEvidenceSectionRead(
+        section_key="economic_awareness_snapshot",
+        section_label="Economic awareness snapshot",
+        availability="available",
+        summary_label="Synthetic event metadata.",
+        normalized_events=(second,),
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        _public_package(sec_section=sec, economic_section=fred)
+
+    _assert_carrier_fields_are_absent(
+        exc_info,
+        first.carrier_ref,
+        second.carrier_ref,
+        first.calculation_slot_ref,
+    )
+
+
 @pytest.mark.parametrize(
     "unsafe_label",
     (
@@ -258,6 +317,7 @@ def test_malformed_carrier_reference_fails_exact_shape_without_echo() -> None:
         "accession 0000000000-26-000001",
         "api_key secret-value",
         "econ_evt_external_001",
+        "evslot_external_001",
     ),
 )
 def test_unsafe_carrier_labels_fail_without_echo(unsafe_label: str) -> None:
@@ -306,26 +366,28 @@ def test_unrelated_public_package_failure_does_not_echo_carrier() -> None:
     fred = _normalize_fred_economic_awareness_section(_fred_snapshot())
     package = _public_package(sec_section=_sec_section(), economic_section=fred)
     carrier_ref = package.economic_awareness_snapshot.normalized_events[0].carrier_ref
+    calculation_slot_ref = package.economic_awareness_snapshot.normalized_events[0].calculation_slot_ref
     payload = package.model_dump(mode="python")
     payload["public_news_snapshot"]["summary_label"] = "You should execute trade"
 
     with pytest.raises(ValidationError) as exc_info:
         SavedPublicEvidencePackageRead.model_validate(payload)
 
-    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref, calculation_slot_ref)
 
 
 def test_unrelated_outer_artifact_failure_does_not_echo_carrier() -> None:
     fred = _normalize_fred_economic_awareness_section(_fred_snapshot())
     artifact = _artifact(_public_package(sec_section=_sec_section(), economic_section=fred))
     carrier_ref = artifact.public_evidence.economic_awareness_snapshot.normalized_events[0].carrier_ref
+    calculation_slot_ref = artifact.public_evidence.economic_awareness_snapshot.normalized_events[0].calculation_slot_ref
     payload = artifact.model_dump(mode="python")
     payload["review_pipeline_label"] = "You should execute trade"
 
     with pytest.raises(ValidationError) as exc_info:
         SavedReviewArtifactRead.model_validate(payload)
 
-    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref, calculation_slot_ref)
 
 
 def test_unrelated_derived_package_failure_does_not_echo_carrier() -> None:
@@ -333,21 +395,25 @@ def test_unrelated_derived_package_failure_does_not_echo_carrier() -> None:
     artifact = _artifact(_public_package(sec_section=_sec_section(), economic_section=fred))
     evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
     carrier_ref = evidence.public_evidence.economic_awareness_snapshot.normalized_events[0].carrier_ref
+    calculation_slot_ref = evidence.public_evidence.economic_awareness_snapshot.normalized_events[0].calculation_slot_ref
     payload = evidence.model_dump(mode="python")
     payload["limitations"] = ("You should execute trade",)
 
     with pytest.raises(ValidationError) as exc_info:
         SavedEvidencePackageRead.model_validate(payload)
 
-    _assert_carrier_fields_are_absent(exc_info, carrier_ref)
+    _assert_carrier_fields_are_absent(exc_info, carrier_ref, calculation_slot_ref)
 
 
 def test_sec_carriers_do_not_copy_filing_reference_or_position() -> None:
     section = _sec_section()
     carrier_ref = section.normalized_events[0].carrier_ref
+    calculation_slot_ref = section.normalized_events[0].calculation_slot_ref
 
     assert carrier_ref.startswith("evcar_")
+    assert calculation_slot_ref is not None and calculation_slot_ref.startswith("evslot_")
     assert "filref_recent_001" not in carrier_ref
+    assert "filref_recent_001" not in calculation_slot_ref
     assert "2026-08-01" not in carrier_ref
     assert all(fact.fact_key != "carrier_ref" for fact in section.facts)
 
@@ -360,6 +426,7 @@ def test_fred_carriers_do_not_copy_event_reference() -> None:
 
     assert section is not None
     assert section.normalized_events[0].carrier_ref != "econ_evt_external_001"
+    assert section.normalized_events[0].calculation_slot_ref is not None
     assert "econ_evt_external_001" not in section.model_dump_json()
 
 
@@ -372,6 +439,7 @@ def test_reusable_snapshot_cache_content_mints_fresh_refs_per_artifact() -> None
     second_section = second.economic_awareness_snapshot
     assert first_section is not None and second_section is not None
     assert first_section.normalized_events[0].carrier_ref != second_section.normalized_events[0].carrier_ref
+    assert first_section.normalized_events[0].calculation_slot_ref != second_section.normalized_events[0].calculation_slot_ref
 
 
 def test_carriers_are_not_in_role_projection() -> None:
@@ -385,6 +453,7 @@ def test_carriers_are_not_in_role_projection() -> None:
 
     assert all(not section.normalized_events for section in projection.sections)
     assert "evcar_" not in projection.model_dump_json()
+    assert "evslot_" not in projection.model_dump_json()
 
 
 def test_missing_carrier_is_not_treated_as_available_event_evidence() -> None:
@@ -453,6 +522,7 @@ def test_frozen_readback_is_byte_stable_without_any_runtime_rerun(monkeypatch: p
     package = _public_package(sec_section=_sec_section(), economic_section=nested)
     artifact = _artifact(package)
     expected_refs = tuple(item.carrier_ref for item in nested.normalized_events)
+    expected_calculation_slots = tuple(item.calculation_slot_ref for item in nested.normalized_events)
 
     def fail(*args: object, **kwargs: object) -> object:
         raise AssertionError("frozen readback attempted a runtime rerun")
@@ -468,6 +538,9 @@ def test_frozen_readback_is_byte_stable_without_any_runtime_rerun(monkeypatch: p
     restored_evidence = SavedEvidencePackageRead.from_saved_review_artifact(restored_artifact)
 
     assert tuple(item.carrier_ref for item in restored_evidence.economic_awareness_snapshot.normalized_events) == expected_refs
+    assert tuple(
+        item.calculation_slot_ref for item in restored_evidence.economic_awareness_snapshot.normalized_events
+    ) == expected_calculation_slots
 
 
 def test_absent_nested_economic_section_projects_existing_placeholder() -> None:
@@ -588,6 +661,12 @@ def test_carrier_refs_are_not_returned_by_calculation_rows_or_serialized_report_
     )
 
     assert "evcar_" not in repr(result)
+    calculation_slot_ref = nested.normalized_events[0].calculation_slot_ref
+    assert calculation_slot_ref is not None and calculation_slot_ref in repr(result)
+    assert calculation_slot_ref not in json.dumps(build_public_role_evidence_projection(
+        evidence,
+        role_name="news_analyst",
+    ).model_dump(mode="json"))
     assert "evcar_" not in json.dumps(build_public_role_evidence_projection(
         evidence,
         role_name="news_analyst",
@@ -596,7 +675,7 @@ def test_carrier_refs_are_not_returned_by_calculation_rows_or_serialized_report_
 
 def test_carrier_generation_uses_independent_random_hex_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
-    tokens = iter(("a" * 32, "b" * 32, "c" * 32))
+    tokens = iter(("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32, "f" * 32))
 
     def token_hex(number_of_bytes: int) -> str:
         calls.append(number_of_bytes)
@@ -616,10 +695,20 @@ def test_carrier_generation_uses_independent_random_hex_tokens(monkeypatch: pyte
     )
 
     assert fred_section is not None
-    assert calls == [16, 16, 16]
+    assert calls == [16, 16, 16, 16, 16, 16]
     assert tuple(item.carrier_ref for item in sec_section.normalized_events) == (
         "evcar_" + "a" * 32,
-        "evcar_" + "b" * 32,
+        "evcar_" + "c" * 32,
     )
-    assert tuple(item.carrier_ref for item in fred_section.normalized_events) == ("evcar_" + "c" * 32,)
+    assert tuple(item.calculation_slot_ref for item in sec_section.normalized_events) == (
+        "evslot_" + "b" * 32,
+        "evslot_" + "d" * 32,
+    )
+    assert tuple(item.carrier_ref for item in fred_section.normalized_events) == ("evcar_" + "e" * 32,)
+    assert tuple(item.calculation_slot_ref for item in fred_section.normalized_events) == ("evslot_" + "f" * 32,)
+    assert all(
+        item.carrier_ref.removeprefix("evcar_") != item.calculation_slot_ref.removeprefix("evslot_")
+        for section in (sec_section, fred_section)
+        for item in section.normalized_events
+    )
     assert "econ_evt_first" not in fred_section.model_dump_json()

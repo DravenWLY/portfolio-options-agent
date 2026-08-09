@@ -6,6 +6,7 @@ envelope contracts, and validators live in ``envelopes``; registry building
 lives in ``registry``. No behavior change from the pre-split module.
 """
 
+from dataclasses import replace
 from datetime import datetime  # noqa: F401  (used by per-tool projections)
 
 from app.schemas.reports import (
@@ -43,8 +44,12 @@ def execute_tool_request(
     evidence: SavedEvidencePackageRead,
     registry: dict[str, ToolRegistryEntry] | None = None,
     market_context: MarketContextExecutionContext | None = None,
+    contract_version: str = P36_CALC_TOOL_CONTRACT_VERSION_V1,
 ) -> ToolResult:
     """Execute one reviewed offline tool over the provided frozen saved evidence package."""
+
+    if contract_version not in P36_CALC_TOOL_CONTRACT_VERSIONS:
+        raise ValueError(f"unsupported calculation contract version: {contract_version}")
 
     active_registry = registry or default_tool_registry()
     entry = active_registry.get(request.tool_name)
@@ -67,7 +72,8 @@ def execute_tool_request(
             reason="Public roles cannot receive portfolio-aware evidence.",
         )
     if entry.tool_name in P36_CALC_TOOL_NAMES:
-        return execute_calculation_tool(request=request, evidence=evidence, entry=entry)
+        result = execute_calculation_tool(request=request, evidence=evidence, entry=entry)
+        return _project_calculation_contract_version(result, contract_version)
 
     builders = {
         "trade_intent_summary": _tool_trade_intent_summary,
@@ -89,6 +95,28 @@ def execute_tool_request(
             market_context=market_context,
         )
     return builders[entry.tool_name](request=request, evidence=evidence, entry=entry)
+
+
+def _project_calculation_contract_version(result: ToolResult, contract_version: str) -> ToolResult:
+    """Project the reviewed internal calculation result at the execution seam."""
+
+    if contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2:
+        return result
+    payload = dict(result.summary_payload)
+    payload.pop("invocation_args", None)
+    rows = payload.get("value_labels")
+    if isinstance(rows, (tuple, list)):
+        payload["value_labels"] = tuple(
+            {key: value for key, value in row.items() if key != "slot_id"}
+            if isinstance(row, dict)
+            else row
+            for row in rows
+        )
+    return replace(
+        result,
+        summary_payload=payload,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V1,
+    )
 
 
 def _degraded_result(

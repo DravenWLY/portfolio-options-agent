@@ -20,7 +20,7 @@ from app.schemas.reports import (
     SavedPublicEvidenceSectionRead,
 )
 from app.services.agent_team.tools.envelopes import (
-    P36_CALC_TOOL_CONTRACT_VERSION,
+    P36_CALC_TOOL_CONTRACT_VERSION_V2,
     ToolRegistryEntry,
     ToolRequest,
     ToolResult,
@@ -697,6 +697,7 @@ def _calc_macro_series_change(
     values: list[dict[str, str]] = []
     as_of_labels: list[str] = []
     for current, prior in _macro_comparison_pairs(section.facts):
+        series_slot_suffix = current.fact_key
         current_value = _fact_decimal(current)
         prior_value = _fact_decimal(prior)
         if current_value is None or prior_value is None:
@@ -705,13 +706,48 @@ def _calc_macro_series_change(
         unit = _fact_unit(current) or "reported units"
         values.extend(
             (
-                _value("macro_series_label", current.fact_label, "label"),
-                _value("macro_current_value", _number_with_unit(current_value, unit), unit),
-                _value("macro_prior_value", _number_with_unit(prior_value, unit), unit),
-                _value("macro_absolute_change", _number_with_unit(change, unit), unit),
-                _value("macro_change_direction", _direction(change), "direction"),
-                _value("macro_current_observation", current.as_of_label or "saved current observation", "period"),
-                _value("macro_prior_observation", prior.as_of_label or "saved prior observation", "period"),
+                _value(
+                    "macro_series_label",
+                    current.fact_label,
+                    "label",
+                    slot_id=_instance_slot_id("macro_series_label", series_slot_suffix),
+                ),
+                _value(
+                    "macro_current_value",
+                    _number_with_unit(current_value, unit),
+                    unit,
+                    slot_id=_instance_slot_id("macro_current_value", series_slot_suffix),
+                ),
+                _value(
+                    "macro_prior_value",
+                    _number_with_unit(prior_value, unit),
+                    unit,
+                    slot_id=_instance_slot_id("macro_prior_value", series_slot_suffix),
+                ),
+                _value(
+                    "macro_absolute_change",
+                    _number_with_unit(change, unit),
+                    unit,
+                    slot_id=_instance_slot_id("macro_absolute_change", series_slot_suffix),
+                ),
+                _value(
+                    "macro_change_direction",
+                    _direction(change),
+                    "direction",
+                    slot_id=_instance_slot_id("macro_change_direction", series_slot_suffix),
+                ),
+                _value(
+                    "macro_current_observation",
+                    current.as_of_label or "saved current observation",
+                    "period",
+                    slot_id=_instance_slot_id("macro_current_observation", series_slot_suffix),
+                ),
+                _value(
+                    "macro_prior_observation",
+                    prior.as_of_label or "saved prior observation",
+                    "period",
+                    slot_id=_instance_slot_id("macro_prior_observation", series_slot_suffix),
+                ),
             )
         )
         as_of_labels.extend(_fact_as_of_labels(current, prior))
@@ -949,13 +985,21 @@ def _calc_event_window(
         if section is not None and section.availability in {"available", "limited"}
     )
     reference_date = evidence.source_snapshot.generated_at.date()
-    event_dates = tuple(
+    if any(_section_has_legacy_event_candidates(section) for section in sections):
+        return _unable_result(
+            request=request,
+            entry=entry,
+            evidence_refs=("public_events_calendar", "economic_awareness_snapshot"),
+            caveats=("event_slot_identity_not_available",),
+            method_label="Frozen event-date recency calculation",
+        )
+    candidate_events = tuple(
         item
         for section in sections
         for item in _section_dates(section)
         if item[1] is not None
     )
-    if not event_dates:
+    if not candidate_events:
         return _unable_result(
             request=request,
             entry=entry,
@@ -963,10 +1007,25 @@ def _calc_event_window(
             caveats=("event_window_not_available",),
             method_label="Frozen event-date recency calculation",
         )
+    # The reviewed calculation-slot alias is not present on historical
+    # normalized carriers yet. Fail the whole event calculation closed rather
+    # than silently dropping an unaddressable event or deriving identity from
+    # its carrier, date, label, or position.
+    if any(not isinstance(item[2], str) or not item[2].strip() for item in candidate_events):
+        return _unable_result(
+            request=request,
+            entry=entry,
+            evidence_refs=("public_events_calendar", "economic_awareness_snapshot"),
+            caveats=("event_slot_identity_not_available",),
+            method_label="Frozen event-date recency calculation",
+        )
+    event_dates = candidate_events
     values: list[dict[str, str]] = []
     as_of_labels: list[str] = []
     caveats: list[str] = []
-    for label, event_date in event_dates[:3]:
+    for label, event_date, calculation_slot_ref in event_dates[:3]:
+        assert event_date is not None and isinstance(calculation_slot_ref, str)
+        event_slot_suffix = calculation_slot_ref
         days_from_snapshot = (reference_date - event_date).days
         if days_from_snapshot < 0:
             values.append(
@@ -974,14 +1033,36 @@ def _calc_event_window(
                     "event_timing_label",
                     f"{abs(days_from_snapshot)} days after the saved snapshot",
                     "timing",
+                    slot_id=_instance_slot_id("event_timing_label", event_slot_suffix),
                 )
             )
             caveats.append("event_after_saved_snapshot")
         else:
-            values.append(_value("event_recency_label", _humanized_recency(days_from_snapshot), "recency"))
-        values.append(_value("event_date", event_date.isoformat(), "date"))
+            values.append(
+                _value(
+                    "event_recency_label",
+                    _humanized_recency(days_from_snapshot),
+                    "recency",
+                    slot_id=_instance_slot_id("event_recency_label", event_slot_suffix),
+                )
+            )
+        values.append(
+            _value(
+                "event_date",
+                event_date.isoformat(),
+                "date",
+                slot_id=_instance_slot_id("event_date", event_slot_suffix),
+            )
+        )
         if label:
-            values.append(_value("event_name", label, "label"))
+            values.append(
+                _value(
+                    "event_name",
+                    label,
+                    "label",
+                    slot_id=_instance_slot_id("event_name", event_slot_suffix),
+                )
+            )
         as_of_labels.append(reference_date.isoformat())
     return _available_result(
         request=request,
@@ -1016,11 +1097,13 @@ def _calc_freshness_inventory(
             or POLICY_SCOPE_NOT_REVIEWED_CAVEAT in section.caveat_codes
         ):
             continue
+        section_slot_suffix = section.section_key
         results.append(
             _value(
                 "freshness_inventory_item",
                 f"{_safe_section_label(section)}: {getattr(section, 'freshness_label', 'not reviewed')}",
                 "label",
+                slot_id=_instance_slot_id("freshness_inventory_item", section_slot_suffix),
             )
         )
         if availability not in {"available", "limited"}:
@@ -1034,13 +1117,27 @@ def _calc_freshness_inventory(
             sections.append((tier, tuple_index, freshness, section, section_as_of))
             if section_as_of is not None:
                 days = abs((evidence.source_snapshot.generated_at.date() - section_as_of).days)
-                results.append(_value("humanized_recency_label", _humanized_recency(days), "recency"))
+                results.append(
+                    _value(
+                        "humanized_recency_label",
+                        _humanized_recency(days),
+                        "recency",
+                        slot_id=_instance_slot_id("humanized_recency_label", section_slot_suffix),
+                    )
+                )
                 as_of_labels.append(section_as_of.isoformat())
         else:
             legacy_as_of = getattr(section, "as_of", None)
             if legacy_as_of is not None:
                 days = abs((evidence.source_snapshot.generated_at.date() - legacy_as_of.date()).days)
-                results.append(_value("humanized_recency_label", _humanized_recency(days), "recency"))
+                results.append(
+                    _value(
+                        "humanized_recency_label",
+                        _humanized_recency(days),
+                        "recency",
+                        slot_id=_instance_slot_id("humanized_recency_label", section_slot_suffix),
+                    )
+                )
                 as_of_labels.append(legacy_as_of.date().isoformat())
     if not results:
         return _unable_result(
@@ -1268,10 +1365,11 @@ def _calculation_result(
             "as_of_labels": as_of_labels,
             "caveats": caveats,
             "outcome": outcome,
+            "invocation_args": dict(sorted(request.args.items())),
         },
         provenance="frozen_saved_evidence",
         is_mock=False,
-        contract_version=P36_CALC_TOOL_CONTRACT_VERSION,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
     )
 
 
@@ -1343,8 +1441,25 @@ def _decimal(value: str) -> Decimal | None:
         return None
 
 
-def _value(fact_key: str, value_label: str, unit_label: str) -> dict[str, str]:
-    return {"fact_key": fact_key, "value_label": value_label, "unit_label": unit_label}
+def _value(
+    fact_key: str,
+    value_label: str,
+    unit_label: str,
+    *,
+    slot_id: str | None = None,
+) -> dict[str, str]:
+    return {
+        "fact_key": fact_key,
+        "slot_id": slot_id or fact_key,
+        "value_label": value_label,
+        "unit_label": unit_label,
+    }
+
+
+def _instance_slot_id(fact_key: str, discriminator: str) -> str:
+    """Bind a multi-instance value to its reviewed source identity."""
+
+    return f"{fact_key}__{discriminator}"
 
 
 def _dollars(value: Decimal) -> str:
@@ -1429,18 +1544,27 @@ def _fact_as_of_labels(*facts: SavedPublicEvidenceFactRead | None) -> tuple[str,
 
 def _section_dates(
     section: SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead,
-) -> tuple[tuple[str | None, date | None], ...]:
-    if isinstance(section, SavedPublicEvidenceSectionRead):
-        return tuple(
-            (fact.fact_label, _date_from_text(fact.value_label or ""))
-            for fact in section.facts
-            if fact.fact_key in {"filing_date", "event_date", "release_date"}
-        )
+) -> tuple[tuple[str | None, date | None, str | None], ...]:
+    # Event-window emission requires the separately minted calculation-slot
+    # alias. Historical carriers do not have it and therefore fail closed in
+    # _calc_event_window; this helper never returns the raw carrier reference.
     return tuple(
-        (None, _date_from_text(label))
-        for label in section.detail_labels
-        if "date" in label.lower()
+        (event.event_label, event.event_date, getattr(event, "calculation_slot_ref", None))
+        for event in section.normalized_events
     )
+
+
+def _section_has_legacy_event_candidates(
+    section: SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead,
+) -> bool:
+    """Detect unaddressable legacy event markers without interpreting them."""
+
+    if section.normalized_events:
+        return False
+    facts = getattr(section, "facts", ())
+    if any(fact.fact_key in {"filing_date", "event_date", "release_date"} for fact in facts):
+        return True
+    return any("date" in label.lower() for label in section.detail_labels)
 
 
 def _date_from_text(value: str) -> date | None:

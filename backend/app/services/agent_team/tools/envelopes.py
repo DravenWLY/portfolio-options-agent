@@ -83,7 +83,108 @@ TOOL_AVAILABILITIES: tuple[str, ...] = (
 )
 TOOL_DEGRADED_STATUSES: tuple[str, ...] = ("unavailable", "timeout", "rate_limited", "blocked", "budget_exceeded")
 P33A_TOOL_CONTRACT_VERSION = "p33a_tool_result_v1"
-P36_CALC_TOOL_CONTRACT_VERSION = "p36_calc_envelope_v1"
+P36_CALC_TOOL_CONTRACT_VERSION_V1 = "p36_calc_envelope_v1"
+P36_CALC_TOOL_CONTRACT_VERSION_V2 = "p36_calc_envelope_v2"
+# Keep the pre-v2 name as the historical envelope constant. New calculation
+# emission imports the explicit v2 constant; old frozen fixtures and readback
+# continue to identify v1 without migration or recomposition.
+P36_CALC_TOOL_CONTRACT_VERSION = P36_CALC_TOOL_CONTRACT_VERSION_V1
+P36_CALC_TOOL_CONTRACT_VERSIONS = frozenset(
+    {P36_CALC_TOOL_CONTRACT_VERSION_V1, P36_CALC_TOOL_CONTRACT_VERSION_V2}
+)
+P36_CALC_SLOT_FACT_KEYS: dict[str, frozenset[str]] = {
+    "calc_exposure_delta": frozenset(
+        {
+            "bucket_label",
+            "before_value",
+            "before_percent",
+            "trade_delta_value",
+            "after_value",
+            "after_percent",
+            "classified_coverage_percent",
+        }
+    ),
+    "calc_concentration_metrics": frozenset(
+        {"largest_single_name_percent", "largest_single_name_value", "top_three_percent", "position_count"}
+    ),
+    "calc_cash_impact": frozenset(
+        {"cash_before_value", "cash_after_value", "trade_cash_delta_value", "cash_consumption_percent"}
+    ),
+    "calc_option_structure": frozenset(),
+    "calc_scenario_exposure": frozenset(),
+    "calc_price_range_position": frozenset(
+        {
+            "range_latest_close",
+            "range_high",
+            "range_low",
+            "range_position_percent",
+            "range_window_start_date",
+            "range_window_end_date",
+        }
+    ),
+    "calc_return_windows": frozenset(
+        {
+            "return_one_week_percent",
+            "return_one_month_percent",
+            "return_three_month_percent",
+            "return_six_month_percent",
+            "return_one_year_percent",
+        }
+    ),
+    "calc_drawdown_stats": frozenset(
+        {"maximum_drawdown_percent", "drawdown_peak_date", "drawdown_trough_date"}
+    ),
+    "calc_volatility_stats": frozenset({"annualized_volatility_percent", "volatility_return_count"}),
+    "calc_ma_relationships": frozenset(
+        {"sma_fifty", "close_vs_sma_fifty", "sma_two_hundred", "close_vs_sma_two_hundred", "quote_vs_latest_completed_close"}
+    ),
+    "calc_financial_ratios": frozenset(
+        {
+            "gross_margin_percent",
+            "operating_margin_percent",
+            "net_margin_percent",
+            "free_cash_flow_margin_percent",
+            "current_ratio",
+            "computed_ratio_count",
+        }
+    ),
+    "calc_period_change": frozenset(
+        {
+            "statement_metric_label",
+            "statement_current_value",
+            "statement_prior_value",
+            "statement_absolute_change",
+            "statement_percent_change",
+            "statement_change_direction",
+            "statement_current_period",
+            "statement_prior_period",
+        }
+    ),
+    "calc_macro_series_change": frozenset(
+        {
+            "macro_series_label",
+            "macro_current_value",
+            "macro_prior_value",
+            "macro_absolute_change",
+            "macro_change_direction",
+            "macro_current_observation",
+            "macro_prior_observation",
+        }
+    ),
+    "calc_event_window": frozenset(
+        {"event_date", "event_name", "event_recency_label", "event_timing_label"}
+    ),
+    "calc_freshness_inventory": frozenset(
+        {"freshness_inventory_item", "humanized_recency_label", "dominant_limitation"}
+    ),
+}
+P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS: dict[str, frozenset[str]] = {
+    "calc_macro_series_change": P36_CALC_SLOT_FACT_KEYS["calc_macro_series_change"],
+    "calc_event_window": P36_CALC_SLOT_FACT_KEYS["calc_event_window"],
+    "calc_freshness_inventory": frozenset({"freshness_inventory_item", "humanized_recency_label"}),
+}
+P36_CALC_SLOT_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,79}(?:__[a-z][a-z0-9_]{0,79})?$")
+P36_CALC_EVENT_SLOT_SUFFIX_RE = re.compile(r"^evslot_[a-f0-9]{32}$")
 P36_CALC_TOOL_NAMES = frozenset(
     {
         "calc_exposure_delta",
@@ -103,6 +204,12 @@ P36_CALC_TOOL_NAMES = frozenset(
         "calc_freshness_inventory",
     }
 )
+P36_CALC_REVIEWED_ARG_KEYS: dict[str, frozenset[str]] = {
+    tool_name: frozenset()
+    for tool_name in P36_CALC_TOOL_NAMES
+}
+P36_CALC_REVIEWED_ARG_KEYS["calc_exposure_delta"] = frozenset({"scope_category"})
+P36_CALC_SCOPE_CATEGORIES = frozenset({"single_name", "industry", "sector"})
 FRED_ECONOMIC_AWARENESS_SOURCE_KEY = "fred_macro_calendar_metadata"
 FRED_ECONOMIC_AWARENESS_SOURCE_LABEL = "FRED macro calendar metadata · economic context only"
 FRED_ECONOMIC_AWARENESS_ATTRIBUTION = (
@@ -293,6 +400,29 @@ TOOL_GENERATED_METRIC_PATTERNS = (
 )
 
 
+def _validate_p36_calculation_args(
+    tool_name: str,
+    args: dict[str, object],
+    *,
+    label: str,
+    require_canonical: bool = False,
+) -> None:
+    """Enforce the reviewed argument vocabulary and canonical enum values."""
+
+    allowed_keys = P36_CALC_REVIEWED_ARG_KEYS[tool_name]
+    unknown_args = sorted(set(args) - allowed_keys)
+    if unknown_args:
+        raise ValueError(f"{label} contains unsupported calculation arg(s): {', '.join(unknown_args)}")
+    if tool_name == "calc_exposure_delta":
+        if require_canonical and "scope_category" not in args:
+            raise ValueError(f"{label} must carry canonical scope_category")
+        value = args.get("scope_category")
+        if value is None:
+            return
+        if value not in P36_CALC_SCOPE_CATEGORIES:
+            raise ValueError(f"{label} scope_category must be one of the reviewed calculation categories")
+
+
 def validate_tool_payload(
     value: object,
     *,
@@ -479,6 +609,12 @@ class ToolRequest:
         unknown_args = sorted(set(self.args) - TOOL_REQUEST_ARG_KEYS)
         if unknown_args:
             raise ValueError(f"tool request contains unsupported arg(s): {', '.join(unknown_args)}")
+        if self.tool_name in P36_CALC_REVIEWED_ARG_KEYS:
+            canonical_args = dict(self.args)
+            _validate_p36_calculation_args(self.tool_name, canonical_args, label="tool request")
+            if self.tool_name == "calc_exposure_delta":
+                canonical_args.setdefault("scope_category", "industry")
+            object.__setattr__(self, "args", canonical_args)
         validate_tool_payload(asdict(self), label="tool request")
 
 
@@ -520,8 +656,8 @@ class ToolResult:
             raise ValueError("latency_ms must not be negative")
         if not self.summary_payload and self.payload:
             object.__setattr__(self, "summary_payload", dict(self.payload))
-        is_p36_calculation = self.contract_version == P36_CALC_TOOL_CONTRACT_VERSION
-        if self.contract_version not in {P33A_TOOL_CONTRACT_VERSION, P36_CALC_TOOL_CONTRACT_VERSION}:
+        is_p36_calculation = self.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS
+        if self.contract_version not in {P33A_TOOL_CONTRACT_VERSION, *P36_CALC_TOOL_CONTRACT_VERSIONS}:
             raise ValueError("unsupported tool result contract version")
         if is_p36_calculation:
             _validate_p36_calculation_result(self)
@@ -546,7 +682,10 @@ def _validate_p36_calculation_result(result: ToolResult) -> None:
     if result.evidence_tier != expected_tier or result.data_mode != expected_tier:
         raise ValueError("p36 calculation result tier does not match its reviewed tool contract")
     payload = result.summary_payload
+    is_v2 = result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
     required = {"calc_name", "inputs_used", "value_labels", "method_label", "as_of_labels", "caveats", "outcome"}
+    if is_v2:
+        required.add("invocation_args")
     if set(payload) != required:
         raise ValueError("p36 calculation payload must use the approved envelope keys")
     if payload.get("calc_name") != result.tool_name:
@@ -567,12 +706,35 @@ def _validate_p36_calculation_result(result: ToolResult) -> None:
         raise ValueError("p36 calculation caveats must be a string sequence")
     if payload.get("outcome") not in {"available", "limited", "unable_to_verify", "not_applicable"}:
         raise ValueError("p36 calculation outcome is not approved")
+    if is_v2:
+        invocation_args = payload.get("invocation_args")
+        if not isinstance(invocation_args, dict):
+            raise ValueError("p36 v2 invocation_args must be a structured mapping")
+        if not all(
+            isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
+            for key, value in invocation_args.items()
+        ):
+            raise ValueError("p36 v2 invocation_args must contain safe non-empty string keys and values")
+        _validate_p36_calculation_args(
+            result.tool_name,
+            dict(invocation_args),
+            label="p36 v2 invocation_args",
+            require_canonical=True,
+        )
     labels = payload.get("value_labels")
     if not isinstance(labels, (tuple, list)):
         raise ValueError("p36 calculation value_labels must be a sequence")
+    seen_slot_ids: set[str] = set()
     for row in labels:
-        if not isinstance(row, dict) or set(row) != {"fact_key", "value_label", "unit_label"}:
-            raise ValueError("p36 calculation value labels require fact_key, value_label, and unit_label")
+        expected_row_keys = {"fact_key", "value_label", "unit_label"}
+        if is_v2:
+            expected_row_keys.add("slot_id")
+        if not isinstance(row, dict) or set(row) != expected_row_keys:
+            raise ValueError(
+                "p36 v2 calculation value labels require fact_key, slot_id, value_label, and unit_label"
+                if is_v2
+                else "p36 calculation value labels require fact_key, value_label, and unit_label"
+            )
         fact_key = row.get("fact_key")
         value_label = row.get("value_label")
         unit_label = row.get("unit_label")
@@ -580,6 +742,30 @@ def _validate_p36_calculation_result(result: ToolResult) -> None:
             raise ValueError("p36 calculation value labels must contain safe non-empty text")
         if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", fact_key) is None:
             raise ValueError("p36 calculation fact_key must be a safe machine label")
+        if is_v2 and fact_key not in P36_CALC_SLOT_FACT_KEYS[result.tool_name]:
+            raise ValueError("p36 calculation fact_key is not declared for this tool")
+        if not is_v2:
+            continue
+        slot_id = row.get("slot_id")
+        if not isinstance(slot_id, str) or P36_CALC_SLOT_ID_RE.fullmatch(slot_id) is None:
+            raise ValueError("p36 v2 calculation slot_id must use the approved safe shape")
+        if slot_id in seen_slot_ids:
+            raise ValueError("p36 v2 calculation slot_id must be unique within one result")
+        seen_slot_ids.add(slot_id)
+        is_multi_instance = fact_key in P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS.get(result.tool_name, frozenset())
+        if slot_id == fact_key:
+            if is_multi_instance:
+                raise ValueError("p36 v2 multi-instance calculation fact requires a discriminator")
+            continue
+        if not is_multi_instance:
+            raise ValueError("p36 v2 non-multi-instance calculation fact must not use a discriminator")
+        expected_prefix = f"{fact_key}__"
+        if not slot_id.startswith(expected_prefix):
+            raise ValueError("p36 v2 slot_id must preserve its declared fact_key")
+        if result.tool_name == "calc_event_window":
+            discriminator = slot_id.removeprefix(expected_prefix)
+            if P36_CALC_EVENT_SLOT_SUFFIX_RE.fullmatch(discriminator) is None:
+                raise ValueError("p36 v2 event calculation slot must use its opaque event alias discriminator")
 
 
 @dataclass(frozen=True)

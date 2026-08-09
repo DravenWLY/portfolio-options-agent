@@ -12,11 +12,13 @@ from app.schemas.reports import (
     SavedEvidenceSectionRead,
     SavedEvidenceSourceSnapshotRead,
     SavedEvidenceTradeIntentSummaryRead,
+    SavedNormalizedEventCarrierRead,
     SavedPublicEvidenceFactRead,
     SavedPublicEvidencePackageRead,
     SavedPublicEvidenceSectionRead,
 )
 from app.services.agent_team.tools import (
+    P36_CALC_TOOL_CONTRACT_VERSION_V2,
     ToolAuditRecord,
     ToolRequest,
     ToolRegistryEntry,
@@ -250,7 +252,23 @@ def _fred_economic_awareness_section(*, availability: str = "available") -> Save
                 "release_date: 2026-07-15",
                 "event_name: Federal Open Market Committee calendar",
                 "event_date: 2026-07-29",
+            ),
+            "normalized_events": (
+                SavedNormalizedEventCarrierRead(
+                    carrier_ref="evcar_" + "a" * 32,
+                    calculation_slot_ref="evslot_" + "a" * 32,
+                    event_date=date(2026, 7, 15),
+                    event_label="Consumer Price Index release",
+                ),
+                SavedNormalizedEventCarrierRead(
+                    carrier_ref="evcar_" + "b" * 32,
+                    calculation_slot_ref="evslot_" + "b" * 32,
+                    event_date=date(2026, 7, 29),
+                    event_label="Federal Open Market Committee calendar",
+                ),
             )
+            if availability in {"available", "limited"}
+            else (),
         }
     )
 
@@ -292,6 +310,19 @@ def _sec_recent_filings_section(*, availability: str = "available") -> SavedPubl
             "Recent filing metadata is company-event context only; filing contents are not interpreted.",
         ),
         caveat_codes=("sec_edgar_recent_filings_metadata",) if is_citable else (),
+        normalized_events=(
+            tuple(
+                SavedNormalizedEventCarrierRead(
+                    carrier_ref=f"evcar_{index + 1:032x}",
+                    calculation_slot_ref=f"evslot_{index + 1:032x}",
+                    event_date=date.fromisoformat(event_date),
+                    event_label=form,
+                )
+                for index, (form, event_date) in enumerate((("8-K", "2026-05-29"),))
+            )
+            if is_citable
+            else ()
+        ),
     )
 
 
@@ -955,11 +986,17 @@ def test_financial_ratios_emits_computed_ratio_count_for_available_results() -> 
     result = execute_tool_request(
         ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
         evidence=evidence,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
     )
 
     assert result.availability == "available"
     value_labels = result.summary_payload["value_labels"]
-    assert value_labels[-1] == {"fact_key": "computed_ratio_count", "value_label": "5", "unit_label": "count"}
+    assert value_labels[-1] == {
+        "fact_key": "computed_ratio_count",
+        "slot_id": "computed_ratio_count",
+        "value_label": "5",
+        "unit_label": "count",
+    }
     assert [row["fact_key"] for row in value_labels[:-1]] == [
         "gross_margin_percent",
         "operating_margin_percent",
@@ -1011,10 +1048,12 @@ def test_financial_ratios_count_tracks_partial_results_and_keeps_zero_unavailabl
     partial_result = execute_tool_request(
         ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
         evidence=partial_evidence,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
     )
     assert partial_result.availability == "available"
     assert partial_result.summary_payload["value_labels"][-1] == {
         "fact_key": "computed_ratio_count",
+        "slot_id": "computed_ratio_count",
         "value_label": "1",
         "unit_label": "count",
     }
@@ -1049,6 +1088,7 @@ def test_exposure_delta_uses_frozen_classified_coverage_and_never_parses_detail_
             args={"scope_category": "industry"},
         ),
         evidence=evidence,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
     )
 
     value_labels = result.summary_payload["value_labels"]
@@ -1063,6 +1103,7 @@ def test_exposure_delta_uses_frozen_classified_coverage_and_never_parses_detail_
     ]
     assert value_labels[-1] == {
         "fact_key": "classified_coverage_percent",
+        "slot_id": "classified_coverage_percent",
         "value_label": "54.5 percent",
         "unit_label": "percent",
     }

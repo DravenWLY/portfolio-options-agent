@@ -161,9 +161,11 @@ SavedPublicEvidenceSourceKey = Literal[
 ]
 
 _NORMALIZED_EVENT_CARRIER_REF_RE = re.compile(r"^evcar_[a-f0-9]{32}$")
+_NORMALIZED_EVENT_CALCULATION_SLOT_REF_RE = re.compile(r"^evslot_[a-f0-9]{32}$")
+_NORMALIZED_EVENT_IDENTITY_RE = re.compile(r"(?:evcar|evslot)_[a-z0-9_-]+", re.IGNORECASE)
 _NORMALIZED_EVENT_LABEL_FORBIDDEN_RE = re.compile(
     r"(?:https?://|www\.|/archives/|\\archives\\|edgar/data|\b(?:accession|cik|api[_ -]?key|"
-    r"secret|token|password)\b|\b(?:econ_evt|filref)_[a-z0-9_-]+\b)",
+    r"secret|token|password)\b|\b(?:econ_evt|filref|evcar|evslot)_[a-z0-9_-]+\b)",
     re.IGNORECASE,
 )
 
@@ -199,9 +201,66 @@ def _contains_normalized_event_carriers(value: object) -> bool:
     return False
 
 
-def _replace_carrier_validation_error(value: object, error: ValidationError) -> None:
-    if _contains_normalized_event_carriers(value):
-        _raise_normalized_event_carrier_error("normalized event carrier validation failed")
+def _contains_normalized_event_identities(value: object) -> bool:
+    """Find carrier or calculation aliases before Pydantic serializes errors."""
+
+    if isinstance(value, str):
+        return _NORMALIZED_EVENT_IDENTITY_RE.search(value) is not None
+    if isinstance(value, BaseModel):
+        return any(_contains_normalized_event_identities(item) for item in value.__dict__.values())
+    if isinstance(value, Mapping):
+        return any(
+            _contains_normalized_event_identities(key) or _contains_normalized_event_identities(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_contains_normalized_event_identities(item) for item in value)
+    attributes = getattr(value, "__dict__", None)
+    if isinstance(attributes, dict):
+        return any(_contains_normalized_event_identities(item) for item in attributes.values())
+    return False
+
+
+def _redact_normalized_event_identities(value: object) -> object:
+    """Make a safe retry value for Pydantic errors that otherwise echo input."""
+
+    if isinstance(value, str):
+        return _NORMALIZED_EVENT_IDENTITY_RE.sub("opaque_event_identity", value)
+    if isinstance(value, BaseModel):
+        return _redact_normalized_event_identities(value.model_dump(mode="python"))
+    if isinstance(value, Mapping):
+        return {
+            _redact_normalized_event_identities(key): _redact_normalized_event_identities(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_normalized_event_identities(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_normalized_event_identities(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return type(value)(_redact_normalized_event_identities(item) for item in value)
+    attributes = getattr(value, "__dict__", None)
+    if isinstance(attributes, dict):
+        return _redact_normalized_event_identities(attributes)
+    return value
+
+
+def _raise_redacted_event_identity_validation_error(value: object, handler: Any) -> None:
+    redacted = _redact_normalized_event_identities(value)
+    if isinstance(redacted, Mapping):
+        redacted = {**redacted, "__event_identity_redaction__": None}
+    try:
+        handler(redacted)
+    except (ValidationError, ValueError) as error:
+        raise error
+    _raise_normalized_event_carrier_error("normalized event identity validation failed")
+
+
+def _replace_carrier_validation_error(value: object, error: ValidationError, handler: Any | None = None) -> None:
+    if _contains_normalized_event_carriers(value) or _contains_normalized_event_identities(value):
+        if handler is not None:
+            _raise_redacted_event_identity_validation_error(value, handler)
+        _raise_normalized_event_carrier_error("normalized event identity validation failed")
     raise error
 
 
@@ -423,7 +482,6 @@ _SAVED_TOOL_FREEZE_GENERATED_METRIC_PATTERNS = (
     re.compile(r"\b(?:roi|yield|breakeven|break-even)\b", re.IGNORECASE),
     re.compile(r"\b[0-9]+(?:\.[0-9]+)?\s*(?:shares?|contracts?)\b", re.IGNORECASE),
 )
-_P36_CALC_TOOL_CONTRACT_VERSION = "p36_calc_envelope_v1"
 _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION = "p36_tool_run_freeze_v1"
 
 
@@ -599,7 +657,7 @@ class ReportThreadRead(BaseModel):
     updated_at: datetime
     deleted_at: datetime | None
     scope_metadata: ReportScopeMetadataRead | None = None
-    agent_summary: "SavedAgentTeamSummaryRead | None" = None
+    agent_summary: "SavedAgentTeamSummaryApiRead | None" = None
     public_evidence_attribution: ReportPublicEvidenceAttributionRead | None = None
     projected_role_section_coverage: ProjectedRoleSectionCoverageRead | None = None
 
@@ -746,20 +804,41 @@ class SavedToolMediatedToolResultRead(BaseModel):
     is_mock: bool
     contract_version: str
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def event_identity_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedToolMediatedToolResultRead":
+        try:
+            return handler(value)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(value):
+                _raise_redacted_event_identity_validation_error(value, handler)
+            raise error
+
     @model_validator(mode="after")
     def tool_result_must_be_safe(self) -> "SavedToolMediatedToolResultRead":
-        validate_saved_tool_freeze_payload(
-            self.model_dump(mode="python"),
-            allow_p36_calculation_values=self.contract_version == _P36_CALC_TOOL_CONTRACT_VERSION,
-        )
-        if self.contract_version == _P36_CALC_TOOL_CONTRACT_VERSION:
-            # P36 results are value-bearing. Reconstruct the app-owned envelope
-            # on readback so a persisted artifact cannot bypass the same exact
-            # shape, tier, privacy, and legacy-scanner reconciliation used when
-            # the calculation was first frozen.
-            from app.services.agent_team.tools.envelopes import ToolResult
+        try:
+            from app.services.agent_team.tools.envelopes import P36_CALC_TOOL_CONTRACT_VERSIONS
 
-            ToolResult(**self.model_dump(mode="python"))
+            validate_saved_tool_freeze_payload(
+                self.model_dump(mode="python"),
+                allow_p36_calculation_values=self.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS,
+            )
+            if self.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS:
+                # P36 results are value-bearing. Reconstruct the app-owned envelope
+                # on readback so a persisted artifact cannot bypass the same exact
+                # shape, tier, privacy, and legacy-scanner reconciliation used when
+                # the calculation was first frozen.
+                from app.services.agent_team.tools.envelopes import ToolResult
+
+                ToolResult(**self.model_dump(mode="python"))
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(self):
+                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+            raise error
         return self
 
 
@@ -909,24 +988,43 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
     tool_result_count: int = Field(ge=0)
     frozen_at: datetime
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def event_identity_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedToolMediatedRunArtifactRead":
+        try:
+            return handler(value)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(value):
+                _raise_redacted_event_identity_validation_error(value, handler)
+            raise error
+
     @model_validator(mode="after")
     def tool_run_artifact_must_be_safe(self) -> "SavedToolMediatedRunArtifactRead":
-        if self.tool_result_count != len(self.tool_results):
-            raise ValueError("tool_result_count must match frozen tool results")
-        if self.pm_synthesis is not None and not any(
-            run.role_name == "portfolio_manager_agent" and run.prompt_version == "p36-pm-synthesis-v1"
-            for run in self.provider_runs
-        ):
-            raise ValueError("frozen P36 PM synthesis requires its matching PM provider run")
-        validate_saved_tool_freeze_payload(
-            self.model_dump(mode="python"),
-            allow_p36_calculation_values=self.artifact_schema_version == _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION,
-            allow_p36_live_markdown=self.artifact_schema_version == _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION,
-            allow_p36_pm_synthesis=self.artifact_schema_version == _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION,
-        )
-        from app.services.agent_team.auditing.v3_value_gates import validate_frozen_artifact_gate_set
+        try:
+            if self.tool_result_count != len(self.tool_results):
+                raise ValueError("tool_result_count must match frozen tool results")
+            if self.pm_synthesis is not None and not any(
+                run.role_name == "portfolio_manager_agent" and run.prompt_version == "p36-pm-synthesis-v1"
+                for run in self.provider_runs
+            ):
+                raise ValueError("frozen P36 PM synthesis requires its matching PM provider run")
+            validate_saved_tool_freeze_payload(
+                self.model_dump(mode="python"),
+                allow_p36_calculation_values=self.artifact_schema_version == _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION,
+                allow_p36_live_markdown=self.artifact_schema_version == _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION,
+                allow_p36_pm_synthesis=self.artifact_schema_version == _P36_TOOL_RUN_ARTIFACT_SCHEMA_VERSION,
+            )
+            from app.services.agent_team.auditing.v3_value_gates import validate_frozen_artifact_gate_set
 
-        validate_frozen_artifact_gate_set(self)
+            validate_frozen_artifact_gate_set(self)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(self):
+                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+            raise error
         return self
 
 
@@ -945,12 +1043,72 @@ class SavedAgentTeamSummaryRead(BaseModel):
     evidence_references: tuple[str, ...] = ()
     tool_run_artifact: SavedToolMediatedRunArtifactRead | None = None
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def event_identity_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedAgentTeamSummaryRead":
+        try:
+            return handler(value)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(value):
+                _raise_redacted_event_identity_validation_error(value, handler)
+            raise error
+
     @model_validator(mode="after")
     def agent_summary_must_be_safe(self) -> "SavedAgentTeamSummaryRead":
+        try:
+            validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+            from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
+
+            validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team summary")
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(self):
+                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+            raise error
+        return self
+
+
+class SavedAgentTeamSummaryApiRead(BaseModel):
+    """Lossy report-reader summary without the internal frozen tool artifact."""
+
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
+
+    run_status: SavedReviewAgentRunStatus
+    provider_mode: str
+    report_generated_at: datetime | None = None
+    role_summaries: tuple[SavedAgentTeamRoleSummaryRead, ...]
+    warning_codes: tuple[str, ...]
+    report_status: AgentTeamReportStatus | None = None
+    final_synthesis_markdown: str | None = None
+    final_synthesis_authored_by: AgentTeamReportSynthesisAuthor | None = None
+    evidence_schema_version: str | None = None
+    evidence_references: tuple[str, ...] = ()
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def event_identity_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedAgentTeamSummaryApiRead":
+        try:
+            return handler(value)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(value):
+                _raise_redacted_event_identity_validation_error(value, handler)
+            raise error
+
+    @model_validator(mode="after")
+    def api_summary_must_be_safe(self) -> "SavedAgentTeamSummaryApiRead":
+        if _contains_normalized_event_identities(self):
+            _raise_normalized_event_carrier_error("normalized event identity validation failed")
         validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
 
-        validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team summary")
+        validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team API summary")
         return self
 
 
@@ -971,10 +1129,29 @@ class SavedReviewArtifactCreateRequest(BaseModel):
     )
     caveat_codes: tuple[str, ...] = ()
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def event_identity_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedReviewArtifactCreateRequest":
+        try:
+            return handler(value)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(value):
+                _raise_redacted_event_identity_validation_error(value, handler)
+            raise error
+
     @model_validator(mode="after")
     def saved_review_create_request_must_be_safe(self) -> "SavedReviewArtifactCreateRequest":
-        validate_saved_review_source_reference(self.source_reference)
-        validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        try:
+            validate_saved_review_source_reference(self.source_reference)
+            validate_saved_review_artifact_payload(self.model_dump(mode="python"))
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(self):
+                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+            raise error
         return self
 
 
@@ -1022,8 +1199,8 @@ class SavedReviewArtifactRead(BaseModel):
     ) -> "SavedReviewArtifactRead":
         try:
             return handler(value)
-        except ValidationError as error:
-            _replace_carrier_validation_error(value, error)
+        except (ValidationError, ValueError) as error:
+            _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
 
     @model_validator(mode="after")
@@ -1033,10 +1210,10 @@ class SavedReviewArtifactRead(BaseModel):
             if self.source_reference is not None:
                 validate_saved_review_source_reference(self.source_reference)
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
-        except ValueError:
-            if _contains_normalized_event_carriers(self.public_evidence):
-                _raise_normalized_event_carrier_error("normalized event carrier validation failed")
-            raise
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(self):
+                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+            raise error
         return self
 
 
@@ -1168,17 +1345,30 @@ class SavedNormalizedEventCarrierRead(BaseModel):
     carrier_ref: str
     event_date: date
     event_label: str | None = None
+    # Optional keeps historical frozen carriers readable without migration;
+    # new normalization constructors always populate this alias.
+    calculation_slot_ref: str | None = None
 
     @model_validator(mode="before")
     @classmethod
     def normalized_event_carrier_input_must_be_safe(cls, value: object) -> object:
         if not isinstance(value, dict):
             _raise_normalized_event_carrier_error("normalized event carrier is invalid")
-        if set(value) != {"carrier_ref", "event_date", "event_label"}:
+        allowed_shapes = (
+            {"carrier_ref", "event_date", "event_label"},
+            {"carrier_ref", "event_date", "event_label", "calculation_slot_ref"},
+        )
+        if set(value) not in allowed_shapes:
             _raise_normalized_event_carrier_error("normalized event carrier shape is invalid")
         carrier_ref = value.get("carrier_ref")
         if not isinstance(carrier_ref, str) or _NORMALIZED_EVENT_CARRIER_REF_RE.fullmatch(carrier_ref) is None:
             _raise_normalized_event_carrier_error("normalized event carrier reference is invalid")
+        calculation_slot_ref = value.get("calculation_slot_ref")
+        if calculation_slot_ref is not None and (
+            not isinstance(calculation_slot_ref, str)
+            or _NORMALIZED_EVENT_CALCULATION_SLOT_REF_RE.fullmatch(calculation_slot_ref) is None
+        ):
+            _raise_normalized_event_carrier_error("normalized event calculation slot reference is invalid")
         event_date = value.get("event_date")
         if isinstance(event_date, datetime) or not isinstance(event_date, date):
             if not isinstance(event_date, str) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", event_date) is None:
@@ -1250,7 +1440,7 @@ class SavedEvidenceSectionRead(BaseModel):
         try:
             return handler(value)
         except ValidationError as error:
-            _replace_carrier_validation_error(value, error)
+            _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
 
     @model_validator(mode="after")
@@ -1472,7 +1662,7 @@ class SavedPublicEvidenceSectionRead(BaseModel):
         try:
             return handler(value)
         except ValidationError as error:
-            _replace_carrier_validation_error(value, error)
+            _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
 
     @model_validator(mode="after")
@@ -1567,7 +1757,7 @@ class SavedPublicEvidencePackageRead(BaseModel):
         try:
             return handler(value)
         except ValidationError as error:
-            _replace_carrier_validation_error(value, error)
+            _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
 
     @classmethod
@@ -1627,11 +1817,62 @@ class SavedPublicEvidencePackageRead(BaseModel):
             ]
             if len(carrier_refs) != len(set(carrier_refs)):
                 raise ValueError("public evidence contains duplicate normalized event carrier references")
+            calculation_slot_refs = [
+                carrier.calculation_slot_ref
+                for section in (self.public_events_calendar, self.economic_awareness_snapshot)
+                if section is not None
+                for carrier in section.normalized_events
+                if carrier.calculation_slot_ref is not None
+            ]
+            if len(calculation_slot_refs) != len(set(calculation_slot_refs)):
+                raise ValueError("public evidence contains duplicate normalized event calculation slot references")
             validate_public_evidence_payload(self.model_dump(mode="python"))
         except ValueError:
             if _contains_normalized_event_carriers(self):
                 _raise_normalized_event_carrier_error("normalized event carrier validation failed")
             raise
+        return self
+
+
+class SavedReviewArtifactApiRead(BaseModel):
+    """Lossy API projection that excludes internal event and tool identities."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    artifact_reference: str
+    source_kind: SavedReviewSourceKind | None = None
+    source_reference: str | None = None
+    status: SavedReviewArtifactStatus
+    report: SavedReviewReportMetadataRead
+    scope_metadata: ReportScopeMetadataRead | None = None
+    deterministic_summary: SavedDeterministicReviewSummaryRead | None = None
+    agent_summary: SavedAgentTeamSummaryApiRead | None = None
+    public_evidence: SavedPublicEvidencePackageRead | None = None
+    generated_at: datetime
+    saved_at: datetime
+    review_pipeline_label: str
+    limitations: tuple[str, ...]
+    caveat_codes: tuple[str, ...]
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def event_identity_validation_errors_must_not_echo(
+        cls,
+        value: object,
+        handler: Any,
+    ) -> "SavedReviewArtifactApiRead":
+        try:
+            return handler(value)
+        except (ValidationError, ValueError) as error:
+            if _contains_normalized_event_identities(value):
+                _raise_redacted_event_identity_validation_error(value, handler)
+            raise error
+
+    @model_validator(mode="after")
+    def api_artifact_must_not_contain_internal_identities(self) -> "SavedReviewArtifactApiRead":
+        if _contains_normalized_event_identities(self):
+            _raise_normalized_event_carrier_error("normalized event identity validation failed")
+        validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         return self
 
 
@@ -1881,7 +2122,7 @@ class SavedEvidencePackageRead(BaseModel):
         try:
             return handler(value)
         except ValidationError as error:
-            _replace_carrier_validation_error(value, error)
+            _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
 
     @classmethod

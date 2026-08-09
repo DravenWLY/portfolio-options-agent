@@ -72,6 +72,7 @@ _SEC_FILING_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 def _mint_normalized_event_carrier(*, event_date: date, event_label: str | None) -> SavedNormalizedEventCarrierRead:
     return SavedNormalizedEventCarrierRead(
         carrier_ref=f"evcar_{secrets.token_hex(16)}",
+        calculation_slot_ref=f"evslot_{secrets.token_hex(16)}",
         event_date=event_date,
         event_label=event_label,
     )

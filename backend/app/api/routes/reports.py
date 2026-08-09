@@ -15,7 +15,9 @@ from app.schemas.reports import (
     ReportThreadDetailRead,
     ReportThreadRead,
     SavedReviewArtifactCreateRequest,
+    SavedReviewArtifactApiRead,
     SavedReviewArtifactRead,
+    SavedPublicEvidencePackageRead,
 )
 from app.services import economic_calendar
 from app.services.reports import crud as report_service
@@ -104,6 +106,34 @@ def _projected_role_section_coverage(
     )
 
 
+def _api_public_evidence_projection(
+    public_evidence: SavedPublicEvidencePackageRead | None,
+) -> SavedPublicEvidencePackageRead | None:
+    """Keep reader-facing public facts while dropping internal event carriers."""
+
+    if public_evidence is None:
+        return None
+    payload = public_evidence.model_dump(mode="python")
+    for section in payload.values():
+        if isinstance(section, dict) and "normalized_events" in section:
+            section["normalized_events"] = ()
+    return SavedPublicEvidencePackageRead.model_validate(payload)
+
+
+def _api_saved_review_artifact_projection(
+    artifact: SavedReviewArtifactRead,
+) -> SavedReviewArtifactApiRead:
+    """Project a frozen artifact without recomputation or internal identities."""
+
+    payload = artifact.model_dump(mode="python")
+    summary = payload.get("agent_summary")
+    if isinstance(summary, dict):
+        summary.pop("tool_run_artifact", None)
+    public_evidence = artifact.public_evidence
+    payload["public_evidence"] = _api_public_evidence_projection(public_evidence)
+    return SavedReviewArtifactApiRead.model_validate(payload)
+
+
 def _report_thread_read_from_frozen_projection(
     report_thread: object,
     agent_team_report: AgentTeamReportRead | None,
@@ -188,18 +218,18 @@ def create_report_thread(user_id: UUID, payload: ReportThreadCreate, db: Session
 
 @router.post(
     "/users/{user_id}/reports/from-trade-review",
-    response_model=SavedReviewArtifactRead,
+    response_model=SavedReviewArtifactApiRead,
     status_code=status.HTTP_201_CREATED,
 )
 def create_report_from_trade_review(
     user_id: UUID,
     payload: SavedReviewArtifactCreateRequest,
     db: Session = Depends(get_db),
-) -> SavedReviewArtifactRead:
+) -> SavedReviewArtifactApiRead:
     saved_artifact = report_service.create_saved_review_artifact(db, user_id, payload)
     if saved_artifact is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Saved review source not found")
-    return saved_artifact
+    return _api_saved_review_artifact_projection(saved_artifact)
 
 
 @router.post(
@@ -242,14 +272,14 @@ def prepare_report_public_evidence(
 
 @router.post(
     "/users/{user_id}/reports/{thread_id}/agent-team-report",
-    response_model=SavedReviewArtifactRead,
+    response_model=SavedReviewArtifactApiRead,
     status_code=status.HTTP_201_CREATED,
 )
 def generate_report_agent_team_summary(
     user_id: UUID,
     thread_id: UUID,
     db: Session = Depends(get_db),
-) -> SavedReviewArtifactRead:
+) -> SavedReviewArtifactApiRead:
     generation_mode = agent_team_report_service.resolve_backend_agent_team_report_generation_mode()
     if generation_mode == "tool_mediated":
         gate = agent_team_report_service.evaluate_tool_mediated_generation_readiness_for_thread(
@@ -321,7 +351,10 @@ def generate_report_agent_team_summary(
     report_thread = report_service.get_report_thread(db, user_id, thread_id)
     if report_thread is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Saved review artifact not found")
-    return report_service.saved_review_artifact_for_thread(report_thread)
+    artifact = report_service.saved_review_artifact_for_thread(report_thread)
+    if artifact is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Saved review artifact not found")
+    return _api_saved_review_artifact_projection(artifact)
 
 
 @router.get("/users/{user_id}/reports", response_model=list[ReportThreadRead])

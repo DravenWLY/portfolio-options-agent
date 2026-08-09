@@ -24,7 +24,7 @@ from app.services.agent_team.auditing.p36_constants import (
 )
 from app.services.agent_team.llm_clients.contracts import find_secret_like_values
 from app.services.agent_team.safety.report_output_safety import SOURCE_LEAK_PATTERNS
-from app.services.agent_team.tools import P36_CALC_TOOL_CONTRACT_VERSION, SEC_RAW_PATH_OR_FILE_RE
+from app.services.agent_team.tools import P36_CALC_TOOL_CONTRACT_VERSIONS, SEC_RAW_PATH_OR_FILE_RE
 from app.services.reports.source_snapshots import FRED_MACRO_SERIES
 
 
@@ -412,7 +412,10 @@ def frozen_artifact_gate_version(artifact: object) -> str:
     schema_version = str(getattr(artifact, "artifact_schema_version", ""))
     tool_results = tuple(getattr(artifact, "tool_results", ()) or ())
     provider_runs = tuple(getattr(artifact, "provider_runs", ()) or ())
-    has_p36_calc = any(getattr(item, "contract_version", None) == P36_CALC_TOOL_CONTRACT_VERSION for item in tool_results)
+    has_p36_calc = any(
+        getattr(item, "contract_version", None) in P36_CALC_TOOL_CONTRACT_VERSIONS
+        for item in tool_results
+    )
     prompt_versions = {str(getattr(item, "prompt_version", "")) for item in provider_runs}
     supported_prompt_versions = _P36_ROLE_PROMPT_VERSIONS | {P36_PM_PROMPT_VERSION}
     has_v3_prompt = bool(prompt_versions.intersection(supported_prompt_versions))

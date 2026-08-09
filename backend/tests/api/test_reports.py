@@ -516,7 +516,7 @@ def test_generate_agent_team_report_route_ignores_client_requested_tool_mode(
     assert response.status_code == 201
     saved = response.json()
     assert saved["agent_summary"]["provider_mode"] == "deterministic_template"
-    assert saved["agent_summary"]["tool_run_artifact"] is None
+    assert "tool_run_artifact" not in saved["agent_summary"]
 
 
 def test_prepare_evidence_operating_company_freezes_all_lanes_and_reuses_them_without_llm_or_source_calls(
@@ -1267,13 +1267,16 @@ def test_generate_agent_team_report_route_tool_mediated_mock_opt_in_persists_fro
     assert response.status_code == 201
     saved = response.json()
     summary = saved["agent_summary"]
-    artifact = summary["tool_run_artifact"]
     assert provider.calls == []
     assert summary["provider_mode"] == "tool_mediated_mock"
-    assert artifact is not None
-    assert artifact["provider_mode"] == "tool_mediated_mock"
-    assert artifact["tool_result_count"] > 0
-    assert artifact["provider_runs"] == []
+    assert "tool_run_artifact" not in summary
+    assert "evslot_" not in repr(saved)
+    assert "evcar_" not in repr(saved)
+    frozen_thread = report_service.get_report_thread(db_session, UUID(user_id), UUID(thread_id))
+    frozen_artifact = report_service.saved_review_artifact_for_thread(frozen_thread)
+    assert frozen_artifact is not None and frozen_artifact.agent_summary is not None
+    assert frozen_artifact.agent_summary.tool_run_artifact is not None
+    assert frozen_artifact.agent_summary.tool_run_artifact.artifact_schema_version == "p36_tool_run_freeze_v1"
     rendered = repr(saved).lower()
     for forbidden in (
         "raw_payload",
@@ -1303,6 +1306,9 @@ def test_generate_agent_team_report_route_tool_mediated_mock_opt_in_persists_fro
     assert detail_response.status_code == 200
     detail = detail_response.json()
     assert detail["agent_summary"] == summary
+    assert "tool_run_artifact" not in detail["agent_summary"]
+    assert "evslot_" not in repr(detail)
+    assert "evcar_" not in repr(detail)
     assert detail["agent_team_report"] is not None
     assert detail["agent_team_report"]["role_sections"]
     assert "tool_run_artifact" not in detail["agent_team_report"]
@@ -1349,14 +1355,11 @@ def test_generate_agent_team_report_route_tool_mediated_live_opt_in_freezes_prov
     assert response.status_code == 201
     saved = response.json()
     summary = saved["agent_summary"]
-    artifact = summary["tool_run_artifact"]
     assert summary["provider_mode"] == "tool_mediated_live"
-    assert artifact["provider_mode"] == "tool_mediated_live"
     assert provider.calls
-    assert {run["provider"] for run in artifact["provider_runs"]} == {"fake_live_provider"}
-    assert {run["model"] for run in artifact["provider_runs"]} == {"fake-live-model"}
-    assert {run["prompt_version"] for run in artifact["provider_runs"]} == {LIVE_PROMPT_VERSION}
-    assert all(run["status"] == "ok" for run in artifact["provider_runs"])
+    assert "tool_run_artifact" not in summary
+    assert "evslot_" not in repr(saved)
+    assert "evcar_" not in repr(saved)
     assert "live_provider_reasoning_used" in repr(summary).lower()
 
     provider.calls.clear()
@@ -1367,6 +1370,9 @@ def test_generate_agent_team_report_route_tool_mediated_live_opt_in_freezes_prov
     assert provider.calls == []
     assert detail_response.json()["agent_summary"] == summary
     assert list_response.json()[0]["agent_summary"] == summary
+    assert "tool_run_artifact" not in detail_response.json()["agent_summary"]
+    assert "evslot_" not in repr(detail_response.json())
+    assert "evcar_" not in repr(detail_response.json())
 
 
 def test_generate_agent_team_report_route_unsafe_live_provider_output_fails_closed(
@@ -1406,7 +1412,9 @@ def test_generate_agent_team_report_route_unsafe_live_provider_output_fails_clos
     saved = response.json()
     rendered = repr(saved["agent_summary"]).lower()
     assert saved["agent_summary"]["provider_mode"] == "tool_mediated_live"
-    assert saved["agent_summary"]["tool_run_artifact"] is not None
+    assert "tool_run_artifact" not in saved["agent_summary"]
+    assert "evslot_" not in repr(saved)
+    assert "evcar_" not in repr(saved)
     assert "live_provider_safety_fallback" in rendered
     assert "you should" not in rendered
     assert "submit order" not in rendered
@@ -1918,7 +1926,7 @@ def test_db_backed_golden_path_preview_save_generate_readback_and_regenerate(
     generated = generated_response.json()
     assert generated["agent_summary"]["report_generated_at"] == first_generated_at.isoformat().replace("+00:00", "Z")
     assert generated["agent_summary"]["provider_mode"] == "deterministic_template"
-    assert generated["agent_summary"]["tool_run_artifact"] is None
+    assert "tool_run_artifact" not in generated["agent_summary"]
     assert generated["source_reference"] == saved["source_reference"]
     assert generated["scope_metadata"] == saved["scope_metadata"]
     assert repr(generated["scope_metadata"]).lower().count("swing account") == 1
@@ -1934,7 +1942,7 @@ def test_db_backed_golden_path_preview_save_generate_readback_and_regenerate(
         "buying_power",
     ):
         assert forbidden not in generated_summary_rendered
-    assert generated["agent_summary"]["tool_run_artifact"] is None
+    assert "tool_run_artifact" not in generated["agent_summary"]
     assert "swing account" not in repr(generated["agent_summary"]).lower()
     assert "swing account" not in repr(generated["public_evidence"]).lower()
 
@@ -1983,7 +1991,7 @@ def test_db_backed_golden_path_preview_save_generate_readback_and_regenerate(
         "buying_power",
     ):
         assert forbidden not in regenerated_summary_rendered
-    assert regenerated["agent_summary"]["tool_run_artifact"] is None
+    assert "tool_run_artifact" not in regenerated["agent_summary"]
     assert "swing account" not in repr(regenerated["agent_summary"]).lower()
     assert "swing account" not in repr(regenerated["public_evidence"]).lower()
 

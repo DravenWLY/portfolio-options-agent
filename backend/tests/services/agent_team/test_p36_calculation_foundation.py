@@ -1,10 +1,11 @@
 from datetime import UTC, date, datetime, timedelta
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -12,8 +13,17 @@ from pydantic import ValidationError
 from app.config import ConfigurationError
 from app.schemas.reports import (
     POLICY_SCOPE_NOT_REVIEWED_CAVEAT,
+    ReportThreadDetailRead,
+    ReportThreadRead,
+    SavedAgentTeamSummaryApiRead,
+    SavedAgentTeamSummaryRead,
     SavedAgentTeamRoleSummaryRead,
     SavedEvidenceSectionRead,
+    SavedNormalizedEventCarrierRead,
+    SavedReviewArtifactCreateRequest,
+    SavedReviewArtifactApiRead,
+    SavedReviewArtifactRead,
+    SavedToolMediatedToolResultRead,
     SavedToolMediatedRunArtifactRead,
     _render_frozen_role_section,
 )
@@ -88,6 +98,8 @@ from app.services.agent_team.safety.report_output_safety import validate_agent_t
 from app.services.agent_team.safety.report_output_safety import INVENTED_LEVEL_PATTERNS
 from app.services.agent_team.tools import (
     P36_CALC_TOOL_CONTRACT_VERSION,
+    P36_CALC_TOOL_CONTRACT_VERSION_V1,
+    P36_CALC_TOOL_CONTRACT_VERSION_V2,
     ToolRequest,
     ToolResult,
     default_tool_registry,
@@ -440,8 +452,9 @@ def test_p36_registry_and_c1_to_c3_use_only_frozen_derived_evidence() -> None:
             ToolRequest(tool_name=name, requesting_role="risk_management_agent"),
             evidence=evidence,
             registry=registry,
+            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
         )
-        assert result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION
+        assert result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
         assert result.evidence_tier == "agent_safe"
         assert result.data_mode == "agent_safe"
         assert result.provenance == "frozen_saved_evidence"
@@ -682,7 +695,11 @@ def test_p36_c6_to_c15_are_public_frozen_only_with_labeled_comparison_windows(mo
                     fact_label="Filing date",
                     value_label="Filed 2026-06-04",
                 ),
-            )
+            ),
+            "normalized_events": tuple(
+                event.model_copy(update={"event_date": date(2026, 6, 4)})
+                for event in _sec_recent_filings_section().normalized_events
+            ),
         }
     )
     assert evidence.public_evidence is not None
@@ -738,6 +755,752 @@ def test_p36_c6_to_c15_are_public_frozen_only_with_labeled_comparison_windows(mo
     assert not find_internal_display_tokens(check.summary_markdown)
     assert "p36-role-analysis-v1" not in frozen.model_dump_json()
     assert "pm-synthesis" not in frozen.model_dump_json()
+
+
+def _public_eod_history_evidence(row_count: int):
+    evidence = _public_calculation_evidence(include_eod=True)
+    assert evidence.public_evidence is not None
+    return evidence.model_copy(
+        update={
+            "public_evidence": evidence.public_evidence.model_copy(
+                update={"public_market_context": _frozen_eod_section(row_count=row_count)}
+            )
+        }
+    )
+
+
+def _slot_fact_map(result: ToolResult) -> dict[str, str]:
+    return {
+        row["slot_id"]: row["fact_key"]
+        for row in result.summary_payload["value_labels"]
+    }
+
+
+def _execute_v2_calculation(
+    request: ToolRequest,
+    *,
+    evidence,
+    registry=None,
+) -> ToolResult:
+    return execute_tool_request(
+        request,
+        evidence=evidence,
+        registry=registry,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+
+
+def test_p36_event_legacy_candidate_guard_distinguishes_addressable_sections() -> None:
+    legacy_fact_section = SavedPublicEvidenceSectionRead(
+        section_key="public_events_calendar",
+        section_label="Public events calendar",
+        availability="available",
+        freshness_category="fresh",
+        freshness_label="Historical event metadata.",
+        source_label="Synthetic event source",
+        rights_status="internal_demo_only",
+        summary_label="Historical event metadata.",
+        limitations=(),
+        facts=(
+            SavedPublicEvidenceFactRead(
+                fact_key="filing_date",
+                fact_label="Filing date",
+                value_label="Filed 2026-05-29",
+            ),
+        ),
+    )
+    legacy_detail_section = SavedEvidenceSectionRead(
+        section_key="economic_awareness_snapshot",
+        section_label="Economic awareness snapshot",
+        availability="available",
+        summary_label="Historical event metadata.",
+        detail_labels=("event_date: 2026-05-29",),
+    )
+    addressable_section = SavedPublicEvidenceSectionRead(
+        section_key="public_events_calendar",
+        section_label="Public events calendar",
+        availability="available",
+        freshness_category="fresh",
+        freshness_label="Carrier-backed event metadata.",
+        source_label="Synthetic event source",
+        rights_status="internal_demo_only",
+        summary_label="Carrier-backed event metadata.",
+        limitations=(),
+        normalized_events=(
+            SavedNormalizedEventCarrierRead(
+                carrier_ref="evcar_" + "a" * 32,
+                calculation_slot_ref="evslot_" + "a" * 32,
+                event_date=date(2026, 5, 29),
+                event_label="Form 8-K",
+            ),
+        ),
+    )
+
+    assert calculation_tools._section_has_legacy_event_candidates(legacy_fact_section)
+    assert calculation_tools._section_has_legacy_event_candidates(legacy_detail_section)
+    assert not calculation_tools._section_has_legacy_event_candidates(addressable_section)
+
+
+def test_p36_v2_saved_result_validation_does_not_echo_calculation_slot_alias() -> None:
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=_public_calculation_evidence(),
+        registry=default_tool_registry(),
+    )
+    payload = asdict(result)
+    payload.pop("payload")
+    summary_payload = dict(payload["summary_payload"])
+    value_labels = [dict(row) for row in summary_payload["value_labels"]]
+    value_labels[0]["slot_id"] = "event_date__evslot_bad"
+    summary_payload["value_labels"] = value_labels
+    payload["summary_payload"] = summary_payload
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedToolMediatedToolResultRead.model_validate(payload)
+
+    assert "evslot_bad" not in str(exc_info.value)
+    assert "evslot_bad" not in repr(exc_info.value.errors(include_input=True))
+    assert "evslot_bad" not in exc_info.value.json(include_input=True)
+
+
+def _assert_identity_not_echoed(exc_info: pytest.ExceptionInfo[ValidationError], identity: str) -> None:
+    assert identity not in str(exc_info.value)
+    assert identity not in repr(exc_info.value.errors(include_input=True))
+    assert identity not in exc_info.value.json(include_input=True)
+
+
+def _v2_alias_bearing_summary() -> tuple[object, str]:
+    evidence = _public_calculation_evidence()
+    check = build_deterministic_standalone_summary_check(evidence)
+    check = replace(
+        check,
+        calculation_results=tuple(
+            execute_tool_request(
+                ToolRequest(tool_name=result.tool_name, requesting_role=result.role_name),
+                evidence=evidence,
+                registry=default_tool_registry(),
+                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+            )
+            for result in check.calculation_results
+        ),
+    )
+    frozen = freeze_deterministic_standalone_summary_check(
+        check,
+        frozen_at=datetime(2026, 7, 12, tzinfo=UTC),
+    )
+    summary = SavedAgentTeamSummaryRead(
+        run_status="completed",
+        provider_mode="deterministic_template",
+        role_summaries=(),
+        warning_codes=(),
+        report_status="deterministic_draft",
+        tool_run_artifact=frozen,
+    )
+    alias = next(
+        row["slot_id"]
+        for result in frozen.tool_results
+        for row in result.summary_payload["value_labels"]
+        if "evslot_" in row["slot_id"]
+    )
+    return summary, alias
+
+
+def test_p36_v2_run_artifact_unrelated_failure_does_not_echo_calculation_slot_alias() -> None:
+    summary, alias = _v2_alias_bearing_summary()
+    assert summary.tool_run_artifact is not None
+    payload = summary.tool_run_artifact.model_dump(mode="python")
+    payload["tool_result_count"] += 1
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedToolMediatedRunArtifactRead.model_validate(payload)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+def test_p36_v2_summary_unrelated_warning_failure_does_not_echo_calculation_slot_alias() -> None:
+    summary, alias = _v2_alias_bearing_summary()
+    payload = summary.model_dump(mode="python")
+    payload["warning_codes"] = ("I recommend",)
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedAgentTeamSummaryRead.model_validate(payload)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+def test_p36_v2_create_request_unrelated_failure_does_not_echo_calculation_slot_alias() -> None:
+    summary, alias = _v2_alias_bearing_summary()
+    payload = {
+        "source_kind": "trade_review_workspace",
+        "source_reference": "bad-source-reference",
+        "title": "Synthetic saved report",
+        "agent_summary": summary.model_dump(mode="python"),
+    }
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedReviewArtifactCreateRequest.model_validate(payload)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+def test_p36_v2_saved_artifact_unrelated_failure_does_not_echo_calculation_slot_alias() -> None:
+    from tests.services.reports.test_normalized_event_carrier import _artifact
+
+    summary, alias = _v2_alias_bearing_summary()
+    artifact = _artifact(None).model_copy(update={"agent_summary": summary})
+    payload = artifact.model_dump(mode="python")
+    payload["artifact_reference"] = "bad-artifact-reference"
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedReviewArtifactRead.model_validate(payload)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+def test_p36_v2_api_projection_hides_internal_event_and_tool_identities_without_rerun() -> None:
+    from app.api.routes import reports as report_routes
+    from tests.services.reports.test_normalized_event_carrier import _artifact
+
+    evidence = _public_calculation_evidence()
+    assert evidence.public_evidence is not None
+    summary, alias = _v2_alias_bearing_summary()
+    internal_artifact = _artifact(evidence.public_evidence).model_copy(update={"agent_summary": summary})
+    internal_bytes_before = internal_artifact.model_dump_json()
+
+    api_artifact = report_routes._api_saved_review_artifact_projection(internal_artifact)
+    assert internal_artifact.model_dump_json() == internal_bytes_before
+    assert alias in internal_artifact.model_dump_json()
+    assert "evcar_" in internal_artifact.model_dump_json()
+    assert "evslot_" not in api_artifact.model_dump_json()
+    assert "evcar_" not in api_artifact.model_dump_json()
+    assert not hasattr(api_artifact.agent_summary, "tool_run_artifact")
+    assert all(
+        not getattr(section, "normalized_events", ())
+        for section in (
+            api_artifact.public_evidence.public_events_calendar,
+            api_artifact.public_evidence.economic_awareness_snapshot,
+        )
+        if section is not None
+    )
+
+    raw_thread = SimpleNamespace(
+        id=uuid4(),
+        user_id=uuid4(),
+        account_id=None,
+        title="Synthetic report",
+        report_type="trade_review",
+        status="completed",
+        created_at=datetime(2026, 7, 12, tzinfo=UTC),
+        updated_at=datetime(2026, 7, 12, tzinfo=UTC),
+        deleted_at=None,
+        scope_metadata=None,
+        agent_summary=summary.model_dump(mode="python"),
+        public_evidence_attribution=None,
+        projected_role_section_coverage=None,
+    )
+    api_thread = ReportThreadRead.model_validate(raw_thread)
+    assert "evslot_" not in api_thread.model_dump_json()
+    assert "evcar_" not in api_thread.model_dump_json()
+    assert not hasattr(api_thread.agent_summary, "tool_run_artifact")
+
+
+def test_p36_v2_api_summary_validation_does_not_echo_internal_identity() -> None:
+    summary, alias = _v2_alias_bearing_summary()
+    payload = summary.model_dump(mode="python")
+    payload["final_synthesis_markdown"] = f"Synthetic malformed label {alias}"
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedAgentTeamSummaryApiRead.model_validate(payload)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+def test_p36_v2_api_artifact_validation_does_not_echo_internal_identity() -> None:
+    from tests.services.reports.test_normalized_event_carrier import _artifact
+
+    summary, alias = _v2_alias_bearing_summary()
+    artifact = _artifact(None).model_copy(update={"agent_summary": summary})
+    payload = artifact.model_dump(mode="python")
+    payload["review_pipeline_label"] = f"Synthetic malformed label {alias}"
+
+    with pytest.raises(ValidationError) as exc_info:
+        SavedReviewArtifactApiRead.model_validate(payload)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+@pytest.mark.parametrize("detail_model", (ReportThreadRead, ReportThreadDetailRead))
+def test_p36_v2_report_thread_api_validation_does_not_echo_nested_identity(
+    detail_model: type[ReportThreadRead] | type[ReportThreadDetailRead],
+) -> None:
+    summary, alias = _v2_alias_bearing_summary()
+    summary_payload = summary.model_dump(mode="python")
+    summary_payload["final_synthesis_markdown"] = f"Synthetic malformed label {alias}"
+    raw_thread = SimpleNamespace(
+        id=uuid4(),
+        user_id=uuid4(),
+        account_id=None,
+        title="Synthetic report",
+        report_type="trade_review",
+        status="completed",
+        created_at=datetime(2026, 7, 12, tzinfo=UTC),
+        updated_at=datetime(2026, 7, 12, tzinfo=UTC),
+        deleted_at=None,
+        scope_metadata=None,
+        agent_summary=summary_payload,
+        public_evidence_attribution=None,
+        projected_role_section_coverage=None,
+        messages=[],
+        agent_team_report=None,
+        agent_team_retry_eligible=None,
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        detail_model.model_validate(raw_thread)
+
+    _assert_identity_not_echoed(exc_info, alias)
+
+
+def _replace_first_calculation_slot(result: ToolResult, *, slot_id: str) -> ToolResult:
+    summary_payload = dict(result.summary_payload)
+    value_labels = [dict(row) for row in summary_payload["value_labels"]]
+    value_labels[0]["slot_id"] = slot_id
+    summary_payload["value_labels"] = value_labels
+    return replace(result, summary_payload=summary_payload)
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "requesting_role", "evidence_kwargs", "bare_fact_key"),
+    (
+        ("calc_event_window", "news_analyst", {}, "event_recency_label"),
+        ("calc_macro_series_change", "news_analyst", {"include_macro_prior": True}, "macro_series_label"),
+        ("calc_freshness_inventory", "news_analyst", {}, "freshness_inventory_item"),
+    ),
+)
+def test_p36_v2_every_multi_instance_fact_requires_a_discriminator(
+    tool_name: str,
+    requesting_role: str,
+    evidence_kwargs: dict[str, object],
+    bare_fact_key: str,
+) -> None:
+    result = _execute_v2_calculation(
+        ToolRequest(tool_name=tool_name, requesting_role=requesting_role),
+        evidence=_public_calculation_evidence(**evidence_kwargs),
+        registry=default_tool_registry(),
+    )
+    assert any(row["fact_key"] == bare_fact_key for row in result.summary_payload["value_labels"])
+
+    with pytest.raises(ValueError, match="requires a discriminator"):
+        _replace_first_calculation_slot(result, slot_id=bare_fact_key)
+
+
+@pytest.mark.parametrize(
+    "slot_id",
+    (
+        "event_recency_label__position_one",
+        "event_recency_label__ordinal_1",
+        "event_recency_label__2026_08_01",
+        "event_recency_label__form_8_k",
+        "event_recency_label__arbitrary",
+        "event_recency_label__evcar_" + "a" * 32,
+        "event_recency_label__evslot_bad",
+    ),
+)
+def test_p36_v2_event_slots_require_exact_opaque_event_alias_discriminator(slot_id: str) -> None:
+    result = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=_public_calculation_evidence(),
+        registry=default_tool_registry(),
+    )
+
+    with pytest.raises(ValueError, match="opaque event alias discriminator"):
+        _replace_first_calculation_slot(result, slot_id=slot_id)
+
+
+def test_p36_v2_non_multi_instance_fact_rejects_a_discriminator() -> None:
+    result = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_cash_impact", requesting_role="risk_management_agent"),
+        evidence=_calculation_evidence(),
+        registry=default_tool_registry(),
+    )
+
+    with pytest.raises(ValueError, match="non-multi-instance"):
+        _replace_first_calculation_slot(result, slot_id="cash_before_value__arbitrary")
+
+
+def test_p36_v2_compacting_slots_stay_bound_to_fact_keys_across_history_lengths() -> None:
+    registry = default_tool_registry()
+
+    short_returns = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_return_windows", requesting_role="technical_analyst"),
+        evidence=_public_eod_history_evidence(6),
+        registry=registry,
+    )
+    long_returns = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_return_windows", requesting_role="technical_analyst"),
+        evidence=_public_eod_history_evidence(22),
+        registry=registry,
+    )
+    short_return_slots = _slot_fact_map(short_returns)
+    long_return_slots = _slot_fact_map(long_returns)
+    assert short_returns.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
+    assert short_returns.summary_payload["invocation_args"] == {}
+    assert short_return_slots.items() <= long_return_slots.items()
+
+    short_ratios_evidence = _public_calculation_evidence()
+    long_ratios_evidence = short_ratios_evidence.model_copy(
+        update={
+            "public_evidence": short_ratios_evidence.public_evidence.model_copy(
+                update={"public_fundamentals_snapshot": _fmp_fundamentals_section(include_prior=True)}
+            )
+        }
+    )
+    short_ratios = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
+        evidence=short_ratios_evidence,
+        registry=registry,
+    )
+    long_ratios = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_financial_ratios", requesting_role="fundamentals_analyst"),
+        evidence=long_ratios_evidence,
+        registry=registry,
+    )
+    assert _slot_fact_map(short_ratios).items() <= _slot_fact_map(long_ratios).items()
+
+    short_ma = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_ma_relationships", requesting_role="technical_analyst"),
+        evidence=_public_eod_history_evidence(50),
+        registry=registry,
+    )
+    long_ma = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_ma_relationships", requesting_role="technical_analyst"),
+        evidence=_public_eod_history_evidence(200),
+        registry=registry,
+    )
+    assert _slot_fact_map(short_ma).items() <= _slot_fact_map(long_ma).items()
+    assert "sma_two_hundred" not in _slot_fact_map(short_ma)
+    assert "sma_two_hundred" in _slot_fact_map(long_ma)
+
+    macro_short = _public_calculation_evidence(include_macro_prior=True)
+    assert macro_short.public_evidence is not None
+    macro_section = macro_short.public_evidence.fred_macro_series_snapshot
+    assert macro_section is not None
+    macro_long_section = macro_section.model_copy(
+        update={
+            "facts": (
+                *macro_section.facts,
+                SavedPublicEvidenceFactRead(
+                    fact_key="fred_unemployment_rate",
+                    fact_label="Unemployment rate",
+                    value_label="4.1 Percent",
+                    as_of_label="Observation date: 2026-06-01; frequency: Monthly",
+                    source_label=macro_section.source_label,
+                ),
+                SavedPublicEvidenceFactRead(
+                    fact_key="fred_unemployment_rate",
+                    fact_label="Unemployment rate",
+                    value_label="4.0 Percent",
+                    as_of_label="Observation date: 2026-05-01; frequency: Monthly",
+                    source_label=macro_section.source_label,
+                ),
+            )
+        }
+    )
+    macro_long = macro_short.model_copy(
+        update={
+            "public_evidence": macro_short.public_evidence.model_copy(
+                update={"fred_macro_series_snapshot": macro_long_section}
+            )
+        }
+    )
+    short_macro = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_macro_series_change", requesting_role="news_analyst"),
+        evidence=macro_short,
+        registry=registry,
+    )
+    long_macro = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_macro_series_change", requesting_role="news_analyst"),
+        evidence=macro_long,
+        registry=registry,
+    )
+    assert _slot_fact_map(short_macro).items() <= _slot_fact_map(long_macro).items()
+    assert any(slot.endswith("__fred_unemployment_rate") for slot in _slot_fact_map(long_macro))
+
+    from tests.services.agent_team.test_tools import _sec_recent_filings_section
+
+    event_short_section = _sec_recent_filings_section()
+    assert event_short_section.normalized_events
+    event_long_section = event_short_section.model_copy(
+        update={
+            "normalized_events": (
+                *event_short_section.normalized_events,
+                SavedNormalizedEventCarrierRead(
+                    carrier_ref="evcar_" + "c" * 32,
+                    calculation_slot_ref="evslot_" + "c" * 32,
+                    event_date=event_short_section.normalized_events[0].event_date,
+                    event_label=event_short_section.normalized_events[0].event_label,
+                ),
+            )
+        }
+    )
+    event_short = _public_calculation_evidence().model_copy(
+        update={
+            "public_evidence": _public_calculation_evidence().public_evidence.model_copy(
+                update={"public_events_calendar": event_short_section}
+            )
+        }
+    )
+    event_long = event_short.model_copy(
+        update={
+            "public_evidence": event_short.public_evidence.model_copy(
+                update={"public_events_calendar": event_long_section}
+            )
+        }
+    )
+    short_events = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=event_short,
+        registry=registry,
+    )
+    long_events = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=event_long,
+        registry=registry,
+    )
+    assert short_events.summary_payload["outcome"] == "available"
+    assert long_events.summary_payload["outcome"] == "available"
+    assert _slot_fact_map(short_events).items() <= _slot_fact_map(long_events).items()
+    event_date_slots = [slot for slot in _slot_fact_map(long_events) if slot.startswith("event_date__")]
+    assert len(event_date_slots) == 2
+    assert len(set(event_date_slots)) == 2
+    assert event_date_slots[0] == f"event_date__{event_long_section.normalized_events[0].calculation_slot_ref}"
+    assert event_date_slots[1] == f"event_date__{event_long_section.normalized_events[1].calculation_slot_ref}"
+
+    legacy_event_section = SavedEvidenceSectionRead(
+        section_key="economic_awareness_snapshot",
+        section_label="Economic awareness snapshot",
+        availability="available",
+        summary_label="Historical event metadata.",
+        detail_labels=("event_date: 2026-05-29",),
+    )
+    mixed_event_evidence = event_short.model_copy(
+        update={
+            "public_evidence": event_short.public_evidence.model_copy(
+                update={"economic_awareness_snapshot": legacy_event_section}
+            )
+        }
+    )
+    mixed_events = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=mixed_event_evidence,
+        registry=registry,
+    )
+    assert mixed_events.summary_payload["outcome"] == "unable_to_verify"
+    assert "event_slot_identity_not_available" in mixed_events.caveat_codes
+
+    historical_event_section = event_short_section.model_copy(
+        update={
+            "normalized_events": (
+                SavedNormalizedEventCarrierRead(
+                    carrier_ref="evcar_" + "d" * 32,
+                    event_date=event_short_section.normalized_events[0].event_date,
+                    event_label=event_short_section.normalized_events[0].event_label,
+                ),
+            )
+        }
+    )
+    historical_event_evidence = event_short.model_copy(
+        update={
+            "public_evidence": event_short.public_evidence.model_copy(
+                update={"public_events_calendar": historical_event_section}
+            )
+        }
+    )
+    historical_events = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=historical_event_evidence,
+        registry=registry,
+    )
+    assert historical_events.summary_payload["outcome"] == "unable_to_verify"
+    assert "event_slot_identity_not_available" in historical_events.caveat_codes
+
+    default_exposure_request = ToolRequest(
+        tool_name="calc_exposure_delta",
+        requesting_role="risk_management_agent",
+    )
+    explicit_exposure_request = ToolRequest(
+        tool_name="calc_exposure_delta",
+        requesting_role="risk_management_agent",
+        args={"scope_category": "industry"},
+    )
+    assert default_exposure_request.args == explicit_exposure_request.args == {"scope_category": "industry"}
+
+    zero_prior_section = _frozen_eod_section(row_count=22)
+    zero_prior_facts = list(zero_prior_section.facts)
+    zero_prior_facts[0] = zero_prior_facts[0].model_copy(
+        update={"value_label": "2025-01-01|1|2|0|0|1000|completed_session"}
+    )
+    zero_prior_evidence = _public_eod_history_evidence(22).model_copy(
+        update={
+            "public_evidence": _public_eod_history_evidence(22).public_evidence.model_copy(
+                update={
+                    "public_market_context": zero_prior_section.model_copy(
+                        update={"facts": tuple(zero_prior_facts)}
+                    )
+                }
+            )
+        }
+    )
+    zero_prior = _execute_v2_calculation(
+        ToolRequest(tool_name="calc_return_windows", requesting_role="technical_analyst"),
+        evidence=zero_prior_evidence,
+        registry=registry,
+    )
+    assert "return_one_month_percent" not in _slot_fact_map(zero_prior)
+
+
+def test_p36_v2_invocation_args_preserve_validated_request_identity() -> None:
+    default_result = _execute_v2_calculation(
+        ToolRequest(
+            tool_name="calc_exposure_delta",
+            requesting_role="risk_management_agent",
+        ),
+        evidence=_calculation_evidence(),
+        registry=default_tool_registry(),
+    )
+    explicit_result = _execute_v2_calculation(
+        ToolRequest(
+            tool_name="calc_exposure_delta",
+            requesting_role="risk_management_agent",
+            args={"scope_category": "industry"},
+        ),
+        evidence=_calculation_evidence(),
+        registry=default_tool_registry(),
+    )
+
+    assert default_result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
+    assert default_result.summary_payload["invocation_args"] == {"scope_category": "industry"}
+    assert explicit_result.summary_payload["invocation_args"] == default_result.summary_payload["invocation_args"]
+
+    sector_request = ToolRequest(
+        tool_name="calc_exposure_delta",
+        requesting_role="risk_management_agent",
+        args={"scope_category": "sector"},
+    )
+    assert sector_request.args == {"scope_category": "sector"}
+    assert sector_request.args != default_result.summary_payload["invocation_args"]
+
+
+def test_p36_calculation_version_activation_seam_is_dormant_by_default() -> None:
+    evidence = _calculation_evidence()
+    request = ToolRequest(tool_name="calc_exposure_delta", requesting_role="risk_management_agent")
+
+    omitted = execute_tool_request(request, evidence=evidence)
+    explicit_v1 = execute_tool_request(
+        request,
+        evidence=evidence,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V1,
+    )
+    explicit_v2 = execute_tool_request(
+        request,
+        evidence=evidence,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+
+    assert omitted.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V1
+    assert asdict(omitted) == asdict(explicit_v1)
+    assert "invocation_args" not in omitted.summary_payload
+    assert all("slot_id" not in row for row in omitted.summary_payload["value_labels"])
+    assert explicit_v2.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
+    assert explicit_v2.summary_payload["invocation_args"] == {"scope_category": "industry"}
+    assert all("slot_id" in row for row in explicit_v2.summary_payload["value_labels"])
+
+    from app.services.agent_team.tools.executors import _project_calculation_contract_version
+
+    v2_before_projection = asdict(explicit_v2)
+    projected_v1 = _project_calculation_contract_version(
+        explicit_v2,
+        P36_CALC_TOOL_CONTRACT_VERSION_V1,
+    )
+    assert asdict(explicit_v2) == v2_before_projection
+    assert asdict(projected_v1) == asdict(omitted)
+
+    with pytest.raises(ValueError, match="unsupported calculation contract version"):
+        execute_tool_request(request, evidence=evidence, contract_version="p36_calc_envelope_unknown")
+
+    frozen_payload = asdict(omitted)
+    frozen_payload.pop("payload", None)
+    frozen = SavedToolMediatedToolResultRead.model_validate(frozen_payload)
+    restored = SavedToolMediatedToolResultRead.model_validate(frozen.model_dump(mode="json"))
+    assert restored.model_dump_json() == frozen.model_dump_json()
+
+
+def _v2_envelope_result(*, value_labels: tuple[dict[str, str], ...], invocation_args: dict[str, str] | None = None) -> ToolResult:
+    return ToolResult(
+        tool_name="calc_return_windows",
+        role_name="technical_analyst",
+        status="ok",
+        evidence_tier="public",
+        data_mode="public",
+        evidence_refs=("public_market_context",),
+        summary_payload={
+            "calc_name": "calc_return_windows",
+            "inputs_used": ("public_market_context",),
+            "value_labels": value_labels,
+            "method_label": "Synthetic v2 envelope",
+            "as_of_labels": ("saved review time",),
+            "caveats": (),
+            "outcome": "available",
+            "invocation_args": invocation_args or {},
+        },
+        provenance="frozen_saved_evidence",
+        is_mock=True,
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+
+
+def test_p36_v2_envelope_rejects_mixed_shapes_and_slot_collisions() -> None:
+    valid = {"fact_key": "return_one_week_percent", "slot_id": "return_one_week_percent", "value_label": "1 percent", "unit_label": "percent"}
+    _v2_envelope_result(value_labels=(valid,))
+
+    with pytest.raises(ValueError, match="slot_id must be unique"):
+        _v2_envelope_result(value_labels=(valid, {**valid, "value_label": "2 percent"}))
+
+    with pytest.raises(ValueError, match="fact_key is not declared"):
+        _v2_envelope_result(
+            value_labels=(
+                {**valid, "fact_key": "invented_fact", "slot_id": "invented_fact"},
+            )
+        )
+
+    with pytest.raises(ValueError, match="require fact_key, slot_id"):
+        _v2_envelope_result(
+            value_labels=(
+                {key: value for key, value in valid.items() if key != "slot_id"},
+            )
+        )
+
+    with pytest.raises(ValueError, match="unsupported calculation arg"):
+        _v2_envelope_result(value_labels=(valid,), invocation_args={"section_key": "public_market_context"})
+
+    with pytest.raises(ValueError, match="scope_category must be one"):
+        ToolRequest(
+            tool_name="calc_exposure_delta",
+            requesting_role="risk_management_agent",
+            args={"scope_category": "industry:Semiconductors"},
+        )
+
+    for key, value in (
+        ("symbol_or_underlying", "XYZ"),
+        ("section_key", "public_market_context"),
+        ("role_key", "news_analyst"),
+    ):
+        with pytest.raises(ValueError, match="unsupported calculation arg"):
+            ToolRequest(
+                tool_name="calc_exposure_delta",
+                requesting_role="risk_management_agent",
+                args={key: value},
+            )
 
 
 def _policy_scoped_freshness_evidence():

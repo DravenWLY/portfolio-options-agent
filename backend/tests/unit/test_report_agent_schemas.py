@@ -34,6 +34,7 @@ from app.schemas.reports import (
     SavedReviewArtifactCreateRequest,
     SavedReviewArtifactRead,
     SavedReviewReportMetadataRead,
+    SavedToolMediatedRoleFindingSetRead,
 )
 from app.schemas.trade_review_workspace import (
     InstrumentIdentityRead,
@@ -971,6 +972,76 @@ def test_saved_review_artifact_read_preserves_generation_time_scope_and_summarie
     assert payload.report.report_reference == "svrev_savedreview1"
     assert payload.deterministic_summary is not None
     assert payload.agent_summary is not None
+
+
+def test_note_fact_contract_is_accepted_by_role_and_frozen_finding_schemas() -> None:
+    role = SavedAgentTeamRoleSummaryRead(
+        role_name="risk_management_agent",
+        display_name="Risk Manager",
+        provider_status="ok",
+        summary_markdown="Analysis-only synthetic role summary.",
+        analyst_note_failure_code="note_fact_contract",
+        warning_codes=(),
+    )
+    finding_set = SavedToolMediatedRoleFindingSetRead(
+        role_name="risk_management_agent",
+        role_status="validation_failed",
+        findings=(),
+        warning_codes=(),
+        analyst_note_failure_code="note_fact_contract",
+    )
+
+    assert role.analyst_note_failure_code == "note_fact_contract"
+    assert finding_set.analyst_note_failure_code == "note_fact_contract"
+
+
+def test_note_fact_contract_survives_frozen_artifact_round_trip() -> None:
+    payload = _saved_review_artifact().model_dump(mode="json")
+    payload["agent_summary"]["role_summaries"][0]["analyst_note_failure_code"] = "note_fact_contract"
+
+    restored = SavedReviewArtifactRead.model_validate(payload)
+
+    assert restored.agent_summary is not None
+    assert restored.agent_summary.role_summaries[0].analyst_note_failure_code == "note_fact_contract"
+
+
+def test_note_failure_code_defaults_remain_none_for_historical_payloads() -> None:
+    role = SavedAgentTeamRoleSummaryRead(
+        role_name="risk_management_agent",
+        display_name="Risk Manager",
+        provider_status="unavailable",
+        warning_codes=(),
+    )
+    finding_set = SavedToolMediatedRoleFindingSetRead(
+        role_name="risk_management_agent",
+        role_status="unavailable",
+        findings=(),
+        warning_codes=(),
+    )
+
+    assert role.analyst_note_failure_code is None
+    assert finding_set.analyst_note_failure_code is None
+
+
+def test_note_failure_code_rejects_arbitrary_free_form_replacements() -> None:
+    with pytest.raises(ValidationError):
+        SavedAgentTeamRoleSummaryRead(
+            role_name="risk_management_agent",
+            display_name="Risk Manager",
+            provider_status="ok",
+            summary_markdown="Analysis-only synthetic role summary.",
+            analyst_note_failure_code="free_form_provider_text",
+            warning_codes=(),
+        )
+
+    with pytest.raises(ValidationError):
+        SavedToolMediatedRoleFindingSetRead(
+            role_name="risk_management_agent",
+            role_status="validation_failed",
+            findings=(),
+            warning_codes=(),
+            analyst_note_failure_code="free_form_provider_text",
+        )
 
 
 def test_saved_evidence_package_projects_reviewed_account_nickname_without_account_refs() -> None:

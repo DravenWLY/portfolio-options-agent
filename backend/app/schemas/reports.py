@@ -54,6 +54,7 @@ SavedEodSessionCompletion = Literal["completed_session", "partial_session", "unk
 AnalystNoteFailureCode = Literal[
     "note_unparseable",
     "note_field_empty",
+    "note_fact_contract",
     "note_clause_punctuation",
     "note_verify_form",
     "no_facts_number",

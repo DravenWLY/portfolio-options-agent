@@ -8,11 +8,13 @@ Product gate: Codex A PASS, 2026-08-10
 
 ## 1. Decision
 
-Account Details exposes one selected-account action named **Remove from
-Portfolio Copilot**. It removes exactly one imported brokerage account from
-active Portfolio Copilot use. It does not close the brokerage account, sell or
-move assets, revoke broker authorization, disconnect the provider connection,
-or affect sibling imported accounts.
+The Broker connection page exposes one per-imported-account action named
+**Remove from Portfolio Copilot**. Account Details remains a read-only account
+inspection surface and exposes no removal affordance. The action removes
+exactly one imported brokerage account from active Portfolio Copilot use. It
+does not close the brokerage account, sell or move assets, revoke broker
+authorization, disconnect the provider connection, or affect sibling imported
+accounts.
 
 The action is local and read-model scoped. Existing frozen reports remain
 readable and are never recomputed. A removed provider account remains suppressed
@@ -110,8 +112,9 @@ run, gate, provider, or status code.
 
 ## 6. Reader Copy
 
-The action appears only in a restrained danger section of the selected-account
-detail panel, never on selector cards.
+The action appears only in the imported account row within its Broker connection
+card. It never appears on Account Details, account selector cards, portfolio
+summary cards, or report surfaces.
 
 Section action:
 
@@ -169,10 +172,15 @@ No accounts are currently available in Portfolio Copilot.
 
 ## 7. Frontend Behavior
 
-After success, the frontend reloads Account Details from the backend. It does
-not splice financial data or infer the next account from a removed reference.
-The first account in the refreshed backend list becomes selected through the
-existing selection behavior; an empty list renders the approved empty state.
+After success, the frontend reloads the Broker connection/account lists from the
+backend. It does not splice account data or infer a replacement from a removed
+reference. If the connection has no remaining imported accounts, its existing
+empty-account state is rendered. Account Details reflects the removal on its
+next ordinary backend read and contains no removal-specific state.
+
+The Broker account read model supplies the opaque `acctref_...` value used by
+the command as a backend-owned field. The frontend must not derive it from the
+broker-account UUID, provider identifiers, display labels, or list order.
 
 The confirmation is an accessible modal with focus containment, Escape and
 Cancel support, return-focus behavior, `aria-modal=true`, and an explicit busy
@@ -202,11 +210,13 @@ Synthetic backend tests must prove:
 
 Synthetic frontend tests must prove:
 
-1. the control exists only in selected-account detail;
+1. the control exists only on an imported account row in the Broker connection
+   surface and is absent from Account Details and selector cards;
 2. the exact confirmation and non-brokerage-effect copy renders;
 3. Cancel/Escape perform no request and restore focus;
 4. confirm sends only user ID plus opaque account reference once;
-5. success reloads the backend list and shows safe success copy;
+5. success reloads the Broker connection/account lists and shows safe success
+   copy;
 6. conflict uses the static active-work copy;
 7. selector cards remain free of removal controls; and
 8. no provider IDs, account IDs, raw statuses, or financial values enter the
@@ -218,7 +228,8 @@ Synthetic frontend tests must prove:
    scrubbed tombstone behavior, refresh suppression, and synthetic tests.
 2. Codex B reviews ownership, transaction, historical-readback, suppression,
    active-work, and privacy boundaries.
-3. Codex F implements the selected-detail danger section, accessible
-   confirmation, API binding, reload behavior, and synthetic tests.
+3. Codex F implements the Broker account-row action, accessible confirmation,
+   API binding, reload behavior, and synthetic tests. Account Details receives
+   no removal control.
 4. Codex B performs final contract review and the visible surface receives its
    normal UI-safety review before isolated commits.

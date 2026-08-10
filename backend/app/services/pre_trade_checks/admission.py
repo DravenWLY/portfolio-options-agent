@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 from app.config import ConfigurationError, Settings, get_settings
 from app.models.agent_run import AgentRun
 from app.models.agent_step import AgentStep
+from app.models.broker_account import BrokerAccount
+from app.models.broker_connection import BrokerConnection
 from app.models.pre_trade_check import PreTradeCheckRun, PreTradeCheckWorkItem
 from app.models.report_thread import ReportThread
 from app.models.user import User
@@ -25,8 +27,9 @@ from app.schemas.pre_trade_checks import (
     PreTradeCheckVersionBundle,
     validate_idempotency_key,
 )
+from app.schemas.trade_review_workspace import validate_account_reference
 from app.services.agent_team.auditing.v3_value_gates import P36_ROLE_PROMPT_VERSION
-from app.services.trade_review.frontend_read import _broker_account_detail_row_for_account_reference
+from app.services.trade_review.frontend_read import _opaque_account_reference
 
 
 CONTENT_WITHHOLD_SUPPRESSION_COOLDOWN_SECONDS: Final[int] = 300
@@ -106,6 +109,22 @@ def keyed_digest(value: str, *, key: bytes, domain: str) -> str:
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
+def review_account_digest(
+    user_id: UUID,
+    account_reference: str,
+    *,
+    digest_key: bytes | None = None,
+) -> str:
+    """Return the private, domain-separated digest for a selected account ref."""
+
+    reference = validate_account_reference(account_reference)
+    return keyed_digest(
+        f"{user_id}:{reference}",
+        key=digest_key or _digest_key(),
+        domain="upc-review-account-v1",
+    )
+
+
 def _review_basis_digest(
     user_id: UUID,
     payload: PreTradeCheckCommand,
@@ -180,16 +199,26 @@ def _validate_owned_account_selector(
     if selection.mode != "selected_account" or selection.account_reference is None:
         return
     try:
-        owned_row = _broker_account_detail_row_for_account_reference(
-            db,
-            user_id=user_id,
-            account_reference=selection.account_reference,
+        account_reference = validate_account_reference(selection.account_reference)
+        owned_accounts = db.scalars(
+            select(BrokerAccount)
+            .join(BrokerConnection, BrokerAccount.broker_connection_id == BrokerConnection.id)
+            .where(
+                BrokerAccount.deleted_at.is_(None),
+                BrokerConnection.user_id == user_id,
+                BrokerConnection.deleted_at.is_(None),
+            )
+            .with_for_update()
+        ).all()
+        owned_account = next(
+            (account for account in owned_accounts if _opaque_account_reference(account.id) == account_reference),
+            None,
         )
     except Exception:
         # Ownership resolution is a fail-closed local read. It does not refresh
         # the broker or expose the underlying lookup failure.
         raise PreTradeCheckNotFound from None
-    if owned_row is None:
+    if owned_account is None:
         raise PreTradeCheckNotFound
 
 
@@ -283,11 +312,12 @@ def admit_pre_trade_check(
     active_version_bundle = PreTradeCheckVersionBundle.model_validate(
         version_bundle or CURRENT_REVIEW_BASIS_VERSION_BUNDLE
     )
+    admission_key = digest_key or _digest_key(settings)
     idempotency_digest, active_digest, basis_digest = command_digests(
         user_id,
         payload,
         idempotency_key,
-        digest_key=digest_key or _digest_key(settings),
+        digest_key=admission_key,
         version_bundle=active_version_bundle,
     )
     if not _user_exists(db, user_id):
@@ -298,6 +328,14 @@ def admit_pre_trade_check(
     except PreTradeCheckNotFound:
         db.rollback()
         raise
+    selected_account_digest = None
+    selection = payload.review_account_selection
+    if selection.mode == "selected_account" and selection.account_reference is not None:
+        selected_account_digest = review_account_digest(
+            user_id,
+            selection.account_reference,
+            digest_key=admission_key,
+        )
 
     try:
         existing = _existing_for_idempotency(db, user_id, idempotency_digest)
@@ -357,6 +395,7 @@ def admit_pre_trade_check(
             idempotency_digest=idempotency_digest,
             active_command_digest=active_digest,
             review_basis_digest=basis_digest,
+            review_account_digest=selected_account_digest,
             review_basis_version_bundle_json=active_version_bundle.model_dump(mode="json"),
         )
         db.add(record)

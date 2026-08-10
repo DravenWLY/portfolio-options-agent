@@ -51,8 +51,14 @@ def list_user_connection_broker_accounts(
     return list_connection_broker_accounts(db, broker_connection_id)
 
 
-def get_user_broker_account(db: Session, user_id: UUID, broker_account_id: UUID) -> BrokerAccount | None:
-    return db.scalar(
+def get_user_broker_account(
+    db: Session,
+    user_id: UUID,
+    broker_account_id: UUID,
+    *,
+    for_update: bool = False,
+) -> BrokerAccount | None:
+    statement = (
         select(BrokerAccount)
         .join(BrokerConnection, BrokerAccount.broker_connection_id == BrokerConnection.id)
         .where(
@@ -62,3 +68,6 @@ def get_user_broker_account(db: Session, user_id: UUID, broker_account_id: UUID)
             BrokerConnection.deleted_at.is_(None),
         )
     )
+    if for_update:
+        statement = statement.with_for_update()
+    return db.scalar(statement)

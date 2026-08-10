@@ -10,6 +10,7 @@ from app.db.session import get_db
 from app.schemas.account import AccountNicknameUpdate
 from app.schemas.trade_review_workspace import (
     AccountDetailsRead,
+    AccountDetailsRemovalRead,
     AccountDetailsSyncRead,
     DashboardAccountSummaryRead,
     PortfolioContextDetailRead,
@@ -24,6 +25,11 @@ from app.schemas.trade_review_workspace import (
 from app.schemas.user import UserCreate, UserRead
 from app.services import users as user_service
 from app.services.broker_import import sync as broker_sync_service
+from app.services.broker_import.removal import (
+    AccountRemovalConflict,
+    AccountRemovalNotFound,
+    remove_account_from_portfolio_copilot,
+)
 from app.services.broker_import.providers.snaptrade import SnapTradeAdapter
 from app.services.trade_review.frontend_read import (
     get_account_details_for_user,
@@ -41,6 +47,10 @@ from app.services.trade_review.frontend_read import (
 )
 
 router = APIRouter(prefix="/users", tags=["users"])
+_ACCOUNT_REMOVAL_CONFLICT_MESSAGE = (
+    "This account can't be removed while Portfolio Copilot is updating or using it for a review. "
+    "Wait for the activity to finish and try again."
+)
 
 
 @router.post("", response_model=UserRead, status_code=status.HTTP_201_CREATED)
@@ -145,6 +155,35 @@ def get_user_selected_account_details(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account details not found") from exc
+
+
+@router.delete(
+    "/{user_id}/account-details/{account_reference}",
+    response_model=AccountDetailsRemovalRead,
+)
+def remove_user_selected_account(
+    user_id: UUID,
+    account_reference: str,
+    db: Session = Depends(get_db),
+) -> AccountDetailsRemovalRead | JSONResponse:
+    """Suppress one owned imported account without contacting the provider."""
+
+    try:
+        remove_account_from_portfolio_copilot(db, user_id, account_reference)
+    except (ValueError, AccountRemovalNotFound):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account details not found") from None
+    except AccountRemovalConflict:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "status": "conflict",
+                "message": _ACCOUNT_REMOVAL_CONFLICT_MESSAGE,
+            },
+        )
+    return AccountDetailsRemovalRead(
+        status="removed",
+        message="Account removed from Portfolio Copilot.",
+    )
 
 
 @router.post(

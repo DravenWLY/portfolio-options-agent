@@ -31,7 +31,7 @@ def sync_broker_account(
     adapter: SnapTradeAdapter,
     trigger: str = "manual",
 ) -> BrokerSyncRun:
-    broker_account = get_user_broker_account(db, user_id, broker_account_id)
+    broker_account = get_user_broker_account(db, user_id, broker_account_id, for_update=True)
     if broker_account is None:
         raise BrokerSyncAccountNotFoundError("Broker account not found")
     if broker_account.account_id is None:

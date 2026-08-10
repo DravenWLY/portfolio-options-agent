@@ -848,6 +848,18 @@ class AccountDetailsSyncRead(BaseModel):
         return self
 
 
+class AccountDetailsRemovalRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    status: Literal["removed"]
+    message: Literal["Account removed from Portfolio Copilot."]
+
+    @model_validator(mode="after")
+    def account_removal_payload_must_be_safe(self) -> "AccountDetailsRemovalRead":
+        validate_trade_review_workspace_payload(self.model_dump(mode="python"))
+        return self
+
+
 class SelectedAccountSummaryLabelsRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 

@@ -11,7 +11,11 @@ from app.schemas.pre_trade_checks import (
     PreTradeCheckVersionBundle,
     validate_idempotency_key,
 )
-from app.services.pre_trade_checks.admission import CURRENT_REVIEW_BASIS_VERSION_BUNDLE, command_digests
+from app.services.pre_trade_checks.admission import (
+    CURRENT_REVIEW_BASIS_VERSION_BUNDLE,
+    command_digests,
+    review_account_digest,
+)
 
 
 def _command(*, quantity: str = "2") -> PreTradeCheckCommand:
@@ -112,6 +116,23 @@ def test_command_and_user_digest_domains_are_distinct() -> None:
     assert first_digests[0] == command_digests(
         first, command, "client-key-123456", digest_key=b"test-only-key"
     )[0]
+
+
+def test_selected_account_digest_is_keyed_domain_separated_and_non_reversible() -> None:
+    user_id = uuid4()
+    account_reference = "acctref_0123456789abcdef0123"
+
+    digest = review_account_digest(user_id, account_reference, digest_key=b"test-only-key")
+
+    assert len(digest) == 64
+    assert account_reference not in digest
+    assert digest != command_digests(
+        user_id,
+        _command(),
+        "client-key-123456",
+        digest_key=b"test-only-key",
+    )[1]
+    assert digest == review_account_digest(user_id, account_reference, digest_key=b"test-only-key")
 
 
 def test_accepted_projection_is_strict_and_contains_only_opaque_references() -> None:

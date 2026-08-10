@@ -178,9 +178,12 @@ def refresh_snaptrade_connections(
                 select(BrokerAccount).where(
                     BrokerAccount.broker_connection_id == connection.id,
                     BrokerAccount.provider_account_id == account_snapshot.provider_account_id,
-                    BrokerAccount.deleted_at.is_(None),
-                )
+                ).with_for_update()
             )
+            if broker_account is not None and broker_account.deleted_at is not None:
+                # Keep the deleted row as the unique-key suppression tombstone.
+                # Do not relink, reactivate, recreate, or count this account.
+                continue
             if broker_account is None:
                 broker_account = BrokerAccount(
                     broker_connection_id=connection.id,

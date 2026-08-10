@@ -6,6 +6,7 @@ from app.models.stock_position import StockPosition
 from app.services.broker_import import reconciliation
 from app.services.broker_import.normalization.sanitization import sanitize_provider_payload
 from app.services.broker_import.providers.models import ProviderPositionSnapshot
+from app.services.portfolio.position_classification import classify_position
 
 
 def normalize_stock_position(
@@ -15,6 +16,13 @@ def normalize_stock_position(
     sync_run_id: UUID | None = None,
 ) -> StockPosition:
     symbol = position.symbol.strip().upper()
+    classification = classify_position(
+        symbol=symbol,
+        asset_type=position.asset_type,
+        instrument_category=position.instrument_category,
+        account_cash_role=position.account_cash_role,
+        account_cash_role_basis=position.account_cash_role_basis,
+    )
     ref = reconciliation.source_ref(position.provider_account_id, symbol)
     existing = reconciliation.find_stock_snapshot(
         db,
@@ -37,6 +45,10 @@ def normalize_stock_position(
 
     existing.instrument_name = _safe_instrument_name(position.instrument_name)
     existing.asset_type = position.asset_type
+    existing.instrument_category = classification.instrument_category
+    existing.account_cash_role = classification.account_cash_role
+    existing.account_cash_role_basis = classification.account_cash_role_basis
+    existing.included_in_cash_balance = position.included_in_cash_balance
     existing.sync_run_id = sync_run_id
     existing.quantity = position.quantity
     existing.average_price = position.average_purchase_price

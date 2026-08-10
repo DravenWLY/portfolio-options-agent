@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.models.cash_balance import CashBalance
 from app.services.broker_import import reconciliation
 from app.services.broker_import.providers.models import ProviderBalanceSnapshot
+from app.services.portfolio.position_classification import normalize_cash_balance_relationship
 
 
 def normalize_cash_balance(
@@ -37,5 +38,6 @@ def normalize_cash_balance(
     existing.premium_income_cash = Decimal("0.00")
     existing.dca_cash = Decimal("0.00")
     existing.data_freshness_status = balance.data_freshness_status
+    existing.cash_balance_relationship = normalize_cash_balance_relationship(balance.cash_balance_relationship)
     db.flush()
     return existing

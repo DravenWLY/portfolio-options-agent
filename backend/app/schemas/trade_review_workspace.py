@@ -943,6 +943,27 @@ class AccountEquityPositionDisplayRowRead(BaseModel):
         return self
 
 
+class AccountOtherHoldingDisplayRowRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    row_reference: str = Field(pattern=r"^row_[a-z0-9][a-z0-9_-]{5,79}$")
+    symbol_label: str | None = None
+    instrument_name_label: str | None = None
+    holding_kind_label: str
+    quantity_label: str | None = None
+    market_value_label: str | None = None
+    valuation_source_label: str | None = None
+    freshness_label: str
+    as_of_label: str | None = None
+    disclosure_label: str
+    caveat_codes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def other_holding_payload_must_be_safe(self) -> "AccountOtherHoldingDisplayRowRead":
+        validate_trade_review_workspace_payload(self.model_dump(mode="python"))
+        return self
+
+
 class AccountOptionPositionDisplayRowRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -992,6 +1013,7 @@ class SelectedAccountDetailsRead(BaseModel):
     summary_labels: SelectedAccountSummaryLabelsRead
     cash_rows: tuple[AccountCashDisplayRowRead, ...]
     equity_position_rows: tuple[AccountEquityPositionDisplayRowRead, ...]
+    other_holding_rows: tuple[AccountOtherHoldingDisplayRowRead, ...] = ()
     option_position_rows: tuple[AccountOptionPositionDisplayRowRead, ...]
     caveat_codes: tuple[str, ...]
     limitations: tuple[str, ...]

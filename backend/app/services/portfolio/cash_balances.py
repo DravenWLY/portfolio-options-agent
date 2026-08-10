@@ -26,6 +26,7 @@ def create_cash_balance(db: Session, account_id: UUID, payload: CashBalanceCreat
         source=payload.source,
         source_ref=payload.source_ref,
         data_freshness_status=payload.data_freshness_status,
+        cash_balance_relationship="unknown",
         as_of=payload.as_of,
     )
     db.add(cash_balance)

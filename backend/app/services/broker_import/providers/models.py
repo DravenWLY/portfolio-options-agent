@@ -62,6 +62,7 @@ class ProviderBalanceSnapshot:
     sync_status: str
     data_freshness_status: str
     raw_payload: dict | None = None
+    cash_balance_relationship: str = "unknown"
 
     def __post_init__(self) -> None:
         _validate_choice(self.sync_status, statuses.SYNC_STATUSES, "sync_status")
@@ -97,6 +98,10 @@ class ProviderPositionSnapshot:
     open_pnl: Decimal | None = None
     tax_lots: tuple[ProviderTaxLotSnapshot, ...] = ()
     raw_payload: dict | None = None
+    instrument_category: str | None = None
+    account_cash_role: str = "unconfirmed"
+    account_cash_role_basis: str | None = None
+    included_in_cash_balance: bool | None = None
 
     def __post_init__(self) -> None:
         _validate_choice(self.sync_status, statuses.SYNC_STATUSES, "sync_status")

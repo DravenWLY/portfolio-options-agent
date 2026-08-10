@@ -19,6 +19,12 @@ from urllib.request import Request, urlopen
 
 from app.config import get_settings
 from app.schemas.reports import SavedEvidenceSectionRead
+from app.services.portfolio.position_classification import (
+    PositionClassification,
+    UNCONFIRMED_MONEY_MARKET_DISCLOSURE,
+    classify_position,
+    is_unconfirmed_cash_like_accounting_ambiguous,
+)
 
 
 MONEY = Decimal("0.01")
@@ -41,8 +47,8 @@ CLASSIFIED_COVERAGE_LIMITED_CAVEAT_CODE = "classified_coverage_limited"
 OUTSIDE_FUNDS_ASSUMED_CAVEAT_CODE = "outside_funds_assumed"
 FUNDING_SHORTFALL_CAVEAT_CODE = "funding_shortfall_detected"
 MONEY_MARKET_CORE_CAVEAT_CODE = "money_market_core_treated_as_cash"
-CORE_MONEY_MARKET_SYMBOLS = frozenset({"SPAXX", "FDRXX", "FZFXX", "FCASH"})
-CORE_MONEY_MARKET_MIRROR_TOLERANCE = Decimal("1.00")
+MONEY_MARKET_UNCONFIRMED_CAVEAT_CODE = "money_market_core_role_unconfirmed"
+OTHER_HOLDING_ACCOUNTING_UNAVAILABLE_CAVEAT_CODE = "cash_like_holding_accounting_unavailable"
 DEFAULT_CLASSIFICATION_MODE = "off"
 
 
@@ -59,6 +65,10 @@ class ExposureClassification:
         return bool((self.sector or self.industry) and not self.is_broad_market_fund)
 
 
+class ExposureAccountingUnavailable(ValueError):
+    """Raised when the reviewed snapshot cannot support an exact denominator."""
+
+
 @dataclass(frozen=True)
 class ExposurePosition:
     symbol: str
@@ -66,6 +76,10 @@ class ExposurePosition:
     display_name: str | None = None
     instrument_kind: str = "stock"
     classification: ExposureClassification | None = None
+    instrument_category: str | None = None
+    account_cash_role: str = "unconfirmed"
+    account_cash_role_basis: str | None = None
+    included_in_cash_balance: bool | None = None
 
     @property
     def label(self) -> str:
@@ -99,6 +113,10 @@ class ReviewedExposureSnapshot:
     snapshot_label: str
     as_of_date: date | None = None
     cash_equivalent_symbols: tuple[str, ...] = ()
+    cash_balance_relationship: str = "unknown"
+    unconfirmed_money_market_symbols: tuple[str, ...] = ()
+    other_holding_value: Decimal | None = Decimal("0")
+    other_holding_position_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -204,6 +222,7 @@ class ExposureImpactResult:
                 f"and an after-purchase portfolio total of {format_money(self.funding.portfolio_after)} "
                 f"using the {self.snapshot.snapshot_label}."
                 f"{_core_cash_note(self.snapshot)}"
+                f"{_unconfirmed_money_market_note(self.snapshot)}"
             ),
             detail_labels=detail_labels,
             caveat_codes=self.caveat_codes,
@@ -536,36 +555,89 @@ def _classify_trade(trade: ProposedEquityTrade, context: ClassificationExecution
 
 
 def _normalize_core_money_market_positions(snapshot: ReviewedExposureSnapshot) -> ReviewedExposureSnapshot:
-    """Move approved core money-market positions into the reviewed cash bucket.
+    """Normalize positions using explicit role and balance relationship fields.
 
-    A broker cash balance can mirror the core position.  Preserve the reported
-    cash balance when the values match within one dollar; otherwise both
-    cash-class values remain in the cash bucket.  The source positions never
-    reach security, classification, or fund-overlap calculations.
+    This deliberately does not infer account role from a ticker or from
+    arithmetic matching.  Current SnapTrade rows therefore remain unconfirmed
+    money-market holdings and never become cash merely because their symbols
+    are known Fidelity instruments.
     """
 
-    core_positions = tuple(
-        position for position in snapshot.positions if position.symbol.strip().upper() in CORE_MONEY_MARKET_SYMBOLS
-    )
-    if not core_positions:
-        return snapshot
-    core_value = sum((position.market_value for position in core_positions), Decimal("0"))
-    if snapshot.cash_value == 0:
-        cash_value = core_value
-    elif abs(snapshot.cash_value - core_value) <= CORE_MONEY_MARKET_MIRROR_TOLERANCE:
-        cash_value = snapshot.cash_value
-    else:
-        cash_value = snapshot.cash_value + core_value
-    cash_symbols = tuple(dict.fromkeys(position.symbol.strip().upper() for position in core_positions))
+    if snapshot.other_holding_value is None:
+        raise ExposureAccountingUnavailable("reviewed other-holding accounting unavailable")
+
+    retained_positions: list[ExposurePosition] = []
+    core_symbols: list[str] = list(snapshot.cash_equivalent_symbols)
+    unconfirmed_symbols: list[str] = list(snapshot.unconfirmed_money_market_symbols)
+    core_positions: list[tuple[ExposurePosition, PositionClassification]] = []
+    other_holding_value = snapshot.other_holding_value
+    other_holding_count = snapshot.other_holding_position_count
+    for position in snapshot.positions:
+        if position.included_in_cash_balance is True:
+            continue
+        classification = classify_position(
+            symbol=position.symbol,
+            asset_type=position.instrument_category or position.instrument_kind,
+            instrument_category=position.instrument_category,
+            account_cash_role=position.account_cash_role,
+            account_cash_role_basis=position.account_cash_role_basis,
+        )
+        if classification.is_stock_etf:
+            retained_positions.append(
+                replace(
+                    position,
+                    instrument_category=classification.instrument_category,
+                    account_cash_role=classification.account_cash_role,
+                    account_cash_role_basis=classification.account_cash_role_basis,
+                )
+            )
+        elif classification.is_core_cash:
+            core_positions.append((position, classification))
+        else:
+            if classification.is_unconfirmed_money_market:
+                if is_unconfirmed_cash_like_accounting_ambiguous(
+                    classification,
+                    snapshot.cash_balance_relationship,
+                    included_in_cash_balance=position.included_in_cash_balance,
+                ):
+                    raise ExposureAccountingUnavailable("cash-like holding relationship unavailable")
+                unconfirmed_symbols.append(position.symbol.strip().upper())
+            if position.symbol.strip().upper() != "OTHER_HOLDINGS":
+                other_holding_value += position.market_value
+                other_holding_count += 1
+
+    cash_value = snapshot.cash_value
+    if len(core_positions) == 1 and snapshot.cash_balance_relationship in {"includes_core_cash", "excludes_core_cash"}:
+        core_position, _classification = core_positions[0]
+        core_symbols.append(core_position.symbol.strip().upper())
+        if snapshot.cash_balance_relationship == "excludes_core_cash":
+            cash_value += core_position.market_value
+    elif core_positions:
+        raise ExposureAccountingUnavailable("core cash holding relationship unavailable")
+    if other_holding_value > 0:
+        retained_positions.append(
+            ExposurePosition(
+                symbol="OTHER_HOLDINGS",
+                display_name="Other holdings",
+                instrument_kind="other",
+                instrument_category="other",
+                account_cash_role="ordinary_holding",
+                market_value=other_holding_value,
+            )
+        )
+    if core_positions and not (
+        len(core_positions) == 1
+        and snapshot.cash_balance_relationship in {"includes_core_cash", "excludes_core_cash"}
+    ):
+        unconfirmed_symbols.extend(position.symbol.strip().upper() for position, _ in core_positions)
     return replace(
         snapshot,
         cash_value=cash_value,
-        positions=tuple(
-            position
-            for position in snapshot.positions
-            if position.symbol.strip().upper() not in CORE_MONEY_MARKET_SYMBOLS
-        ),
-        cash_equivalent_symbols=cash_symbols,
+        positions=tuple(retained_positions),
+        cash_equivalent_symbols=tuple(dict.fromkeys(core_symbols)),
+        unconfirmed_money_market_symbols=tuple(dict.fromkeys(unconfirmed_symbols)),
+        other_holding_value=other_holding_value,
+        other_holding_position_count=other_holding_count,
     )
 
 
@@ -575,6 +647,12 @@ def _core_cash_note(snapshot: ReviewedExposureSnapshot) -> str:
     symbols = render_display_list(snapshot.cash_equivalent_symbols)
     noun = "position" if len(snapshot.cash_equivalent_symbols) == 1 else "positions"
     return f" Cash includes the money market core {noun} ({symbols})."
+
+
+def _unconfirmed_money_market_note(snapshot: ReviewedExposureSnapshot) -> str:
+    if not snapshot.unconfirmed_money_market_symbols:
+        return ""
+    return f" {UNCONFIRMED_MONEY_MARKET_DISCLOSURE}"
 
 
 def classify_symbol(
@@ -766,6 +844,8 @@ def _caveat_codes(
     codes: list[str] = []
     if snapshot.cash_equivalent_symbols:
         codes.append(MONEY_MARKET_CORE_CAVEAT_CODE)
+    if snapshot.unconfirmed_money_market_symbols:
+        codes.append(MONEY_MARKET_UNCONFIRMED_CAVEAT_CODE)
     if not funding.is_cash_covered:
         codes.append(OUTSIDE_FUNDS_ASSUMED_CAVEAT_CODE)
         codes.append(FUNDING_SHORTFALL_CAVEAT_CODE)

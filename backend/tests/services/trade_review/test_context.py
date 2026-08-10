@@ -5,10 +5,10 @@ from uuid import uuid4
 
 import pytest
 
-from app.schemas.cash_balance import CashBalanceRead
+from app.schemas.cash_balance import CashBalanceInternalRead
 from app.schemas.option_position import OptionPositionRead
 from app.schemas.portfolio import PortfolioSummaryRead
-from app.schemas.stock_position import StockPositionRead
+from app.schemas.stock_position import StockPositionInternalRead
 from app.services.privacy import FORBIDDEN_REPORT_FACT_KEYS
 from app.services.trade_review import CashContext, OptionPositionContext, PortfolioContextBuilder, PortfolioReviewContext, StockPositionContext
 
@@ -39,7 +39,7 @@ def test_portfolio_context_builder_omits_provider_raw_payloads_and_account_numbe
         data_freshness_statuses=["cached"],
         broker_data_warnings=[],
     )
-    cash = CashBalanceRead(
+    cash = CashBalanceInternalRead(
         id=uuid4(),
         account_id=account_id,
         total_cash=Decimal("10000"),
@@ -53,7 +53,7 @@ def test_portfolio_context_builder_omits_provider_raw_payloads_and_account_numbe
         as_of=now,
         created_at=now,
     )
-    stock = StockPositionRead(
+    stock = StockPositionInternalRead(
         id=uuid4(),
         account_id=account_id,
         symbol="VOO",

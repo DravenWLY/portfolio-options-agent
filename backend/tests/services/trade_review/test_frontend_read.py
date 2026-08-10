@@ -45,15 +45,25 @@ from app.services.trade_review.frontend_read import (
     _NormalizedAccountMetrics,
     _latest_option_positions_by_contract,
     _latest_stock_positions_by_symbol,
+    _normalized_account_metrics,
     _opaque_account_reference,
     _option_average_cost_display_value,
     _option_cost_basis,
     _option_position_market_value,
     _option_tax_lot_rows,
+    _private_value_labels,
     _review_account_for_broker_rows,
     _resolve_portfolio_context,
     _snapshot_freshness_status,
     _selected_account_details_from_broker_row,
+    _selected_account_equity_rows,
+    _selected_account_other_holding_rows,
+    _account_overview_value_labels,
+)
+from app.services.portfolio.position_classification import (
+    CONFIRMED_CORE_CASH_DISCLOSURE,
+    ORDINARY_OTHER_HOLDING_DISCLOSURE,
+    UNCONFIRMED_MONEY_MARKET_DISCLOSURE,
 )
 from app.services.trade_review.payoff import PayoffReview, PayoffScenarioPoint
 from app.services.trade_review.report import TradeReviewAgentProjection
@@ -1927,6 +1937,28 @@ def test_account_details_projection_keeps_private_real_source_amounts_hidden_wit
     assert not find_forbidden_keys(payload, forbidden_keys=FORBIDDEN_TRADE_REVIEW_WORKSPACE_KEYS)
 
 
+def test_account_detail_value_labels_distinguish_privacy_and_accounting_unavailability() -> None:
+    hidden_labels = _private_value_labels(_NormalizedAccountMetrics())
+    assert hidden_labels["privacy_display_mode"] == "amounts_hidden"
+    assert hidden_labels["total_value_label"] == "Total value hidden"
+
+    unavailable_metrics = _NormalizedAccountMetrics(
+        cash_total=Decimal("5000.00"),
+        stock_etf_market_value=Decimal("10000.00"),
+        options_market_value=Decimal("3250.00"),
+        total_internal_value=None,
+        total_value_status="unavailable_ambiguous_cash_holding",
+    )
+    detail_labels = _private_value_labels(unavailable_metrics)
+    assert detail_labels["privacy_display_mode"] == "amounts_visible"
+    assert detail_labels["total_value_label"] == "Total value unavailable"
+    assert detail_labels["cash_label"] == "Cash $5,000.00"
+    assert detail_labels["accounting_caveat_code"] == "portfolio_total_value_unavailable"
+
+    overview_labels = _account_overview_value_labels(unavailable_metrics)
+    assert overview_labels["total_value_label"] == "Total value hidden in overview"
+
+
 def test_selected_account_detail_without_normalized_session_returns_empty_display_rows() -> None:
     connection = BrokerConnection(
         id=uuid4(),
@@ -2003,6 +2035,216 @@ def test_latest_stock_positions_by_symbol_keeps_only_first_latest_snapshot() -> 
     assert latest == [newer]
     assert latest[0].quantity == Decimal("10")
     assert latest[0].market_value == Decimal("500.00")
+
+
+def test_account_detail_classification_separates_money_market_from_stock_etf_rows() -> None:
+    generated = datetime(2026, 5, 28, 14, 45, tzinfo=UTC)
+    account_id = uuid4()
+    sync_run_id = uuid4()
+    positions = [
+        StockPosition(
+            id=uuid4(),
+            account_id=account_id,
+            sync_run_id=sync_run_id,
+            symbol="SPAXX",
+            asset_type="open_ended_fund",
+            quantity=Decimal("100"),
+            market_value=Decimal("100.00"),
+            data_freshness_status="fresh",
+            as_of=generated,
+        ),
+        StockPosition(
+            id=uuid4(),
+            account_id=account_id,
+            sync_run_id=sync_run_id,
+            symbol="VMFXX",
+            asset_type="mutual_fund",
+            quantity=Decimal("50"),
+            market_value=Decimal("50.00"),
+            account_cash_role="ordinary_holding",
+            data_freshness_status="fresh",
+            as_of=generated,
+        ),
+        StockPosition(
+            id=uuid4(),
+            account_id=account_id,
+            sync_run_id=sync_run_id,
+            symbol="VOO",
+            asset_type="etf",
+            quantity=Decimal("2"),
+            market_value=Decimal("900.00"),
+            data_freshness_status="fresh",
+            as_of=generated,
+        ),
+    ]
+    cash = CashBalance(cash_balance_relationship="unknown")
+
+    class _SyntheticSession:
+        def scalars(self, _statement):
+            return positions
+
+        def scalar(self, _statement):
+            return cash
+
+    other_rows = _selected_account_other_holding_rows(
+        _SyntheticSession(),
+        account_id,
+        sync_run_id=sync_run_id,
+    )
+    equity_rows = _selected_account_equity_rows(
+        _SyntheticSession(),
+        account_id,
+        sync_run_id=sync_run_id,
+    )
+
+    assert [row.symbol_label for row in other_rows] == ["SPAXX", "VMFXX"]
+    assert other_rows[0].disclosure_label == UNCONFIRMED_MONEY_MARKET_DISCLOSURE
+    assert other_rows[1].disclosure_label == ORDINARY_OTHER_HOLDING_DISCLOSURE
+    assert "money_market_core_role_unconfirmed" not in other_rows[1].caveat_codes
+    assert [row.symbol_label for row in equity_rows] == ["VOO"]
+
+
+def test_account_detail_keeps_confirmed_core_cash_visible() -> None:
+    generated = datetime(2026, 5, 28, 14, 45, tzinfo=UTC)
+    account_id = uuid4()
+    sync_run_id = uuid4()
+    core = StockPosition(
+        id=uuid4(),
+        account_id=account_id,
+        sync_run_id=sync_run_id,
+        symbol="SPAXX",
+        asset_type="open_ended_fund",
+        quantity=Decimal("100"),
+        market_value=Decimal("100.00"),
+        instrument_category="money_market_fund",
+        account_cash_role="core_cash",
+        account_cash_role_basis="provider_core_marker",
+        data_freshness_status="fresh",
+        as_of=generated,
+    )
+
+    class _SyntheticSession:
+        def scalars(self, _statement):
+            return [core]
+
+        def scalar(self, _statement):
+            return CashBalance(cash_balance_relationship="includes_core_cash")
+
+    rows = _selected_account_other_holding_rows(_SyntheticSession(), account_id, sync_run_id=sync_run_id)
+
+    assert len(rows) == 1
+    assert rows[0].holding_kind_label == "Core cash — money market fund"
+    assert rows[0].disclosure_label == CONFIRMED_CORE_CASH_DISCLOSURE
+
+
+@pytest.mark.parametrize(
+    ("relationship", "expected_status"),
+    (
+        ("includes_core_cash", "unavailable_ambiguous_cash_holding"),
+        ("excludes_core_cash", "unavailable_ambiguous_cash_holding"),
+    ),
+)
+def test_account_detail_total_uses_same_unconfirmed_cash_like_predicate(
+    relationship: str,
+    expected_status: str,
+) -> None:
+    generated = datetime(2026, 5, 28, 14, 45, tzinfo=UTC)
+    account_id = uuid4()
+    sync_run_id = uuid4()
+    positions = [
+        StockPosition(
+            id=uuid4(),
+            account_id=account_id,
+            sync_run_id=sync_run_id,
+            symbol="SPAXX",
+            asset_type="open_ended_fund",
+            quantity=Decimal("100"),
+            market_value=Decimal("100.00"),
+            data_freshness_status="fresh",
+            as_of=generated,
+        )
+    ]
+    cash = CashBalance(
+        total_cash=Decimal("100.00"),
+        reserved_collateral_cash=Decimal("0.00"),
+        free_cash=Decimal("100.00"),
+        premium_income_cash=Decimal("0.00"),
+        dca_cash=Decimal("0.00"),
+        cash_balance_relationship=relationship,
+    )
+
+    class _SyntheticSession:
+        def scalar(self, _statement):
+            return cash
+
+        def scalars(self, _statement):
+            return positions
+
+        def execute(self, _statement):
+            return []
+
+    metrics = _normalized_account_metrics(_SyntheticSession(), account_id, sync_run_id=sync_run_id)
+
+    assert metrics.total_value_status == expected_status
+    if expected_status != "available":
+        assert metrics.total_internal_value is None
+    else:
+        assert metrics.total_internal_value == Decimal("200.00")
+
+
+@pytest.mark.parametrize(
+    ("included_in_cash_balance", "expected_status", "expected_total"),
+    (
+        (True, "available", Decimal("100.00")),
+        (False, "available", Decimal("200.00")),
+        (None, "unavailable_ambiguous_cash_holding", None),
+    ),
+)
+def test_account_detail_total_uses_explicit_cash_equivalent_carrier(
+    included_in_cash_balance: bool | None,
+    expected_status: str,
+    expected_total: Decimal | None,
+) -> None:
+    generated = datetime(2026, 5, 28, 14, 45, tzinfo=UTC)
+    account_id = uuid4()
+    sync_run_id = uuid4()
+    positions = [
+        StockPosition(
+            id=uuid4(),
+            account_id=account_id,
+            sync_run_id=sync_run_id,
+            symbol="SPAXX",
+            asset_type="open_ended_fund",
+            quantity=Decimal("100"),
+            market_value=Decimal("100.00"),
+            included_in_cash_balance=included_in_cash_balance,
+            data_freshness_status="fresh",
+            as_of=generated,
+        )
+    ]
+    cash = CashBalance(
+        total_cash=Decimal("100.00"),
+        reserved_collateral_cash=Decimal("0.00"),
+        free_cash=Decimal("100.00"),
+        premium_income_cash=Decimal("0.00"),
+        dca_cash=Decimal("0.00"),
+        cash_balance_relationship="unknown",
+    )
+
+    class _SyntheticSession:
+        def scalar(self, _statement):
+            return cash
+
+        def scalars(self, _statement):
+            return positions
+
+        def execute(self, _statement):
+            return []
+
+    metrics = _normalized_account_metrics(_SyntheticSession(), account_id, sync_run_id=sync_run_id)
+
+    assert metrics.total_value_status == expected_status
+    assert metrics.total_internal_value == expected_total
 
 
 def test_latest_option_positions_by_contract_keeps_only_first_latest_snapshot() -> None:

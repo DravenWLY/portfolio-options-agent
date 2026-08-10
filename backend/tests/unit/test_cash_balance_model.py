@@ -29,6 +29,7 @@ def test_cash_balance_model_columns() -> None:
         "source",
         "source_ref",
         "data_freshness_status",
+        "cash_balance_relationship",
         "as_of",
         "created_at",
     }

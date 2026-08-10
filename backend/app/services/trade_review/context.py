@@ -3,10 +3,10 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from app.schemas.cash_balance import CashBalanceRead
+from app.schemas.cash_balance import CashBalanceInternalRead
 from app.schemas.option_position import OptionPositionRead
 from app.schemas.portfolio import PortfolioSummaryRead
-from app.schemas.stock_position import StockPositionRead
+from app.schemas.stock_position import StockPositionInternalRead
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class CashContext:
     data_freshness_status: str
     as_of: datetime
     source: str
+    cash_balance_relationship: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,10 @@ class StockPositionContext:
     data_freshness_status: str
     as_of: datetime
     source: str
+    instrument_category: str = "unknown"
+    account_cash_role: str = "unconfirmed"
+    account_cash_role_basis: str | None = None
+    included_in_cash_balance: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -48,7 +53,7 @@ class PortfolioReviewContext:
     account_id: UUID
     summary_as_of: datetime
     latest_snapshot_as_of: datetime | None
-    total_internal_value: Decimal
+    total_internal_value: Decimal | None
     data_sources: tuple[str, ...]
     data_freshness_statuses: tuple[str, ...]
     cash: CashContext | None
@@ -64,8 +69,8 @@ class PortfolioContextBuilder:
         *,
         user_id: UUID,
         summary: PortfolioSummaryRead,
-        cash_balance: CashBalanceRead | None = None,
-        stock_positions: tuple[StockPositionRead, ...] = (),
+        cash_balance: CashBalanceInternalRead | None = None,
+        stock_positions: tuple[StockPositionInternalRead, ...] = (),
         option_positions: tuple[OptionPositionRead, ...] = (),
     ) -> PortfolioReviewContext:
         cash_context = None
@@ -77,6 +82,7 @@ class PortfolioContextBuilder:
                 data_freshness_status=cash_balance.data_freshness_status,
                 as_of=cash_balance.as_of,
                 source=str(cash_balance.source),
+                cash_balance_relationship=cash_balance.cash_balance_relationship,
             )
 
         return PortfolioReviewContext(
@@ -97,6 +103,10 @@ class PortfolioContextBuilder:
                     data_freshness_status=position.data_freshness_status,
                     as_of=position.as_of,
                     source=position.source,
+                    instrument_category=position.instrument_category,
+                    account_cash_role=position.account_cash_role,
+                    account_cash_role_basis=position.account_cash_role_basis,
+                    included_in_cash_balance=position.included_in_cash_balance,
                 )
                 for position in stock_positions
             ),

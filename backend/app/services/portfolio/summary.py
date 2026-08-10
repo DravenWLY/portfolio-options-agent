@@ -11,18 +11,15 @@ from app.models.cash_balance import CashBalance
 from app.models.option_position import OptionPosition
 from app.models.stock_position import StockPosition
 from app.schemas.portfolio import PortfolioSummaryRead
+from app.services.portfolio.position_classification import (
+    classify_position_record,
+    is_unconfirmed_cash_like_accounting_ambiguous,
+    is_position_included_in_cash_balance,
+)
 from app.services.portfolio.warnings import generate_broker_data_warnings, generate_missing_market_value_warning
 
 
 ZERO = Decimal("0")
-CASH_EQUIVALENT_STOCK_SYMBOLS = {
-    # Fidelity sweep / money-market core positions. These also appear in cash
-    # balances, so including them in stock book value double-counts cash.
-    "SPAXX",
-    "FDRXX",
-    "FZFXX",
-    "FCASH",
-}
 
 
 class _PositionSnapshot(Protocol):
@@ -67,10 +64,6 @@ def _is_stock_summary_position(position: StockPosition) -> bool:
     return "option" not in descriptor and " call" not in descriptor and " put" not in descriptor
 
 
-def _is_cash_equivalent_stock_position(position: StockPosition) -> bool:
-    return (position.symbol or "").upper() in CASH_EQUIVALENT_STOCK_SYMBOLS
-
-
 def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead | None:
     account_exists = db.scalar(select(Account.id).where(Account.id == account_id, Account.deleted_at.is_(None)))
     if account_exists is None:
@@ -92,13 +85,11 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
             StockPosition.id.desc(),
         )
     )
-    latest_stock_positions = {}
+    latest_positions = {}
     for position in stock_rows:
         if not _is_stock_summary_position(position):
             continue
-        if _is_cash_equivalent_stock_position(position):
-            continue
-        latest_stock_positions.setdefault(position.symbol, position)
+        latest_positions.setdefault(position.symbol, position)
 
     option_rows = db.scalars(
         select(OptionPosition)
@@ -114,12 +105,63 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
     for position in option_rows:
         latest_option_positions.setdefault(position.option_contract_id, position)
 
-    stock_positions = list(latest_stock_positions.values())
+    all_positions = list(latest_positions.values())
+    classifications = {position: classify_position_record(position) for position in all_positions}
+    stock_positions = [
+        position
+        for position in all_positions
+        if classifications[position].is_stock_etf and not is_position_included_in_cash_balance(position)
+    ]
+    confirmed_core_positions = [
+        position for position in all_positions if classifications[position].is_core_cash
+    ]
+    other_positions = [
+        position
+        for position in all_positions
+        if (
+            not classifications[position].is_stock_etf
+            and not classifications[position].is_core_cash
+            and not is_position_included_in_cash_balance(position)
+        )
+    ]
     option_positions = list(latest_option_positions.values())
 
     total_cash = _money_or_zero(latest_cash.total_cash if latest_cash else None)
+    relationship = latest_cash.cash_balance_relationship if latest_cash is not None else "unknown"
+    accounting_status = "available" if latest_cash is not None else "unavailable_missing_holding_value"
+    if confirmed_core_positions and (
+        len(confirmed_core_positions) != 1
+        or relationship not in {"includes_core_cash", "excludes_core_cash"}
+    ):
+        accounting_status = "unavailable_ambiguous_cash_holding"
+    elif any(
+        is_unconfirmed_cash_like_accounting_ambiguous(
+            classifications[position],
+            relationship,
+            included_in_cash_balance=position.included_in_cash_balance,
+        )
+        for position in all_positions
+        if not is_position_included_in_cash_balance(position)
+    ):
+        accounting_status = "unavailable_ambiguous_cash_holding"
+    elif relationship == "excludes_core_cash" and len(confirmed_core_positions) == 1:
+        core_value = confirmed_core_positions[0].market_value
+        if core_value is None:
+            accounting_status = "unavailable_missing_holding_value"
+        else:
+            total_cash += core_value
+    required_value_positions = [*stock_positions, *other_positions, *option_positions]
+    if relationship == "excludes_core_cash" and len(confirmed_core_positions) == 1:
+        required_value_positions.append(confirmed_core_positions[0])
+    if any(position.market_value is None for position in required_value_positions):
+        accounting_status = "unavailable_missing_holding_value"
     stock_market_value = sum((_money_or_zero(position.market_value) for position in stock_positions), ZERO)
     option_market_value = sum((_signed_option_market_value(position) for position in option_positions), ZERO)
+    other_holding_market_value = (
+        sum((_money_or_zero(position.market_value) for position in other_positions), ZERO)
+        if accounting_status == "available"
+        else None
+    )
     long_option_count = sum(1 for position in option_positions if position.position_side == "long")
     short_option_count = sum(1 for position in option_positions if position.position_side == "short")
     stock_positions_as_of = _latest_as_of(stock_positions)
@@ -130,14 +172,14 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
     if latest_cash is not None:
         data_sources.append(latest_cash.source)
         freshness_statuses.append(latest_cash.data_freshness_status)
-    data_sources.extend(position.source for position in stock_positions)
+    data_sources.extend(position.source for position in all_positions)
     data_sources.extend(position.source for position in option_positions)
-    freshness_statuses.extend(position.data_freshness_status for position in stock_positions)
+    freshness_statuses.extend(position.data_freshness_status for position in all_positions)
     freshness_statuses.extend(position.data_freshness_status for position in option_positions)
 
     data_freshness_statuses = _unique_sorted(freshness_statuses)
     broker_data_warnings = generate_broker_data_warnings(data_freshness_statuses)
-    if _has_missing_market_value(stock_positions) or _has_missing_market_value(option_positions):
+    if _has_missing_market_value(all_positions) or _has_missing_market_value(option_positions):
         broker_data_warnings.append(generate_missing_market_value_warning())
 
     return PortfolioSummaryRead(
@@ -148,7 +190,7 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
         option_positions_as_of=option_positions_as_of,
         latest_snapshot_as_of=_latest_available_as_of(
             latest_cash.as_of if latest_cash else None,
-            stock_positions_as_of,
+            _latest_as_of(all_positions),
             option_positions_as_of,
         ),
         total_cash=total_cash,
@@ -158,7 +200,14 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
         long_option_position_count=long_option_count,
         short_option_position_count=short_option_count,
         option_market_value=option_market_value,
-        total_internal_value=total_cash + stock_market_value + option_market_value,
+        total_internal_value=(
+            total_cash + stock_market_value + option_market_value + (other_holding_market_value or ZERO)
+            if accounting_status == "available"
+            else None
+        ),
+        other_holding_position_count=len(other_positions),
+        other_holding_market_value=other_holding_market_value,
+        total_value_status=accounting_status,
         data_sources=_unique_sorted(data_sources),
         data_freshness_statuses=data_freshness_statuses,
         broker_data_warnings=broker_data_warnings,

@@ -44,5 +44,11 @@ class CashBalance(Base):
         default="unknown",
         server_default="unknown",
     )
+    cash_balance_relationship: Mapped[str] = mapped_column(
+        String(40),
+        nullable=False,
+        default="unknown",
+        server_default="unknown",
+    )
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

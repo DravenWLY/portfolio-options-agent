@@ -14,11 +14,18 @@ from app.schemas.reports import SavedEvidenceSectionRead
 from app.services.trade_review.context import PortfolioReviewContext
 from app.services.trade_review.exposure_engine import (
     ClassificationExecutionContext,
+    ExposureAccountingUnavailable,
     ExposurePosition,
     FUNDING_SHORTFALL_CAVEAT_CODE,
+    MONEY_MARKET_UNCONFIRMED_CAVEAT_CODE,
+    OTHER_HOLDING_ACCOUNTING_UNAVAILABLE_CAVEAT_CODE,
     ProposedEquityTrade,
     ReviewedExposureSnapshot,
     build_trade_exposure_impact,
+)
+from app.services.portfolio.position_classification import (
+    classify_position,
+    is_unconfirmed_cash_like_accounting_ambiguous,
 )
 from app.services.trade_review.models import ETFTradeIntent, StockTradeIntent, TradeIntent
 
@@ -28,6 +35,7 @@ _OPTIONS_BUCKETED = "options_exposure_bucketed"
 _UNSUPPORTED_TRADE_IMPACT = "trade_impact_not_available"
 _BUY_IMPACT_ONLY = "trade_impact_buy_only"
 _PRICE_BASIS_UNAVAILABLE = "trade_price_basis_unavailable"
+_OTHER_HOLDING_VALUE_UNAVAILABLE = OTHER_HOLDING_ACCOUNTING_UNAVAILABLE_CAVEAT_CODE
 
 
 def build_exposure_evidence_sections(
@@ -51,6 +59,8 @@ def build_exposure_evidence_sections(
             proposed_trade=proposed_trade,
             classification_context=classification_context,
         )
+    except ExposureAccountingUnavailable:
+        return unavailable_exposure_evidence_sections((_OTHER_HOLDING_VALUE_UNAVAILABLE,))
     except Exception:
         return unavailable_exposure_evidence_sections((_UNSUPPORTED_TRADE_IMPACT,))
 
@@ -88,17 +98,74 @@ def reviewed_exposure_snapshot_from_context(
         cash_value = portfolio_context.cash.free_cash
 
     positions: list[ExposurePosition] = []
+    unconfirmed_money_market_symbols: list[str] = []
+    other_holding_value = Decimal("0")
+    other_holding_position_count = 0
+    accounting_unavailable = False
+    core_claim_count = 0
     for position in portfolio_context.stock_positions:
+        if position.included_in_cash_balance is True:
+            continue
+        classification = classify_position(
+            symbol=position.symbol,
+            asset_type=position.asset_type,
+            instrument_category=position.instrument_category,
+            account_cash_role=position.account_cash_role,
+            account_cash_role_basis=position.account_cash_role_basis,
+        )
+        if classification.is_unconfirmed_money_market:
+            unconfirmed_money_market_symbols.append(position.symbol.strip().upper())
+        if classification.is_core_cash:
+            core_claim_count += 1
+            if position.market_value is None:
+                accounting_unavailable = True
+                caveats.append(_POSITION_MARKET_VALUE_UNAVAILABLE)
+                continue
+            positions.append(
+                ExposurePosition(
+                    symbol=position.symbol,
+                    instrument_kind=classification.instrument_category,
+                    market_value=position.market_value,
+                    instrument_category=classification.instrument_category,
+                    account_cash_role=classification.account_cash_role,
+                    account_cash_role_basis=classification.account_cash_role_basis,
+                    included_in_cash_balance=position.included_in_cash_balance,
+                )
+            )
+            continue
+        if not classification.is_stock_etf:
+            if is_unconfirmed_cash_like_accounting_ambiguous(
+                classification,
+                portfolio_context.cash.cash_balance_relationship if portfolio_context.cash else None,
+                included_in_cash_balance=position.included_in_cash_balance,
+            ):
+                accounting_unavailable = True
+            if position.market_value is None:
+                accounting_unavailable = True
+                caveats.append(_POSITION_MARKET_VALUE_UNAVAILABLE)
+            else:
+                other_holding_value += position.market_value
+                other_holding_position_count += 1
+            continue
         if position.market_value is None:
             caveats.append(_POSITION_MARKET_VALUE_UNAVAILABLE)
             continue
         positions.append(
             ExposurePosition(
                 symbol=position.symbol,
-                instrument_kind=_instrument_kind_from_asset_type(position.asset_type),
+                instrument_kind=classification.instrument_category,
                 market_value=position.market_value,
+                instrument_category=classification.instrument_category,
+                account_cash_role=classification.account_cash_role,
+                account_cash_role_basis=classification.account_cash_role_basis,
+                included_in_cash_balance=position.included_in_cash_balance,
             )
         )
+    if unconfirmed_money_market_symbols:
+        caveats.append(MONEY_MARKET_UNCONFIRMED_CAVEAT_CODE)
+    relationship = portfolio_context.cash.cash_balance_relationship if portfolio_context.cash else "unknown"
+    if core_claim_count and (core_claim_count != 1 or relationship not in {"includes_core_cash", "excludes_core_cash"}):
+        accounting_unavailable = True
 
     option_market_value = Decimal("0")
     option_count = 0
@@ -124,7 +191,13 @@ def reviewed_exposure_snapshot_from_context(
         positions=tuple(positions),
         snapshot_label="reviewed account snapshot",
         as_of_date=portfolio_context.summary_as_of.date(),
+        cash_balance_relationship=(portfolio_context.cash.cash_balance_relationship if portfolio_context.cash else "unknown"),
+        unconfirmed_money_market_symbols=tuple(dict.fromkeys(unconfirmed_money_market_symbols)),
+        other_holding_value=None if accounting_unavailable else other_holding_value,
+        other_holding_position_count=other_holding_position_count,
     )
+    if accounting_unavailable:
+        caveats.append(_OTHER_HOLDING_VALUE_UNAVAILABLE)
     return snapshot, tuple(dict.fromkeys(caveats))
 
 
@@ -191,11 +264,6 @@ def _detail_labels_for_adapter_caveats(caveat_codes: tuple[str, ...]) -> tuple[s
         labels.append("Cash context was unavailable, so cash was treated as unavailable for exposure math.")
     if _OPTIONS_BUCKETED in caveat_codes:
         labels.append("Options positions were treated as one options asset-class bucket and not decomposed into underlying symbols.")
+    if _OTHER_HOLDING_VALUE_UNAVAILABLE in caveat_codes:
+        labels.append("A cash-like holding could not be reconciled exactly with the reviewed cash snapshot, so the exposure denominator was withheld.")
     return tuple(labels)
-
-
-def _instrument_kind_from_asset_type(asset_type: str) -> str:
-    normalized = asset_type.strip().lower()
-    if "etf" in normalized or "fund" in normalized:
-        return "etf"
-    return "stock"

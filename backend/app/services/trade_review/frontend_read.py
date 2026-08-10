@@ -33,6 +33,7 @@ from app.schemas.trade_review_workspace import (
     AccountDetailsRead,
     AccountDetailsReadinessCaveatRead,
     AccountEquityPositionDisplayRowRead,
+    AccountOtherHoldingDisplayRowRead,
     AccountOptionPositionDisplayRowRead,
     AccountTaxLotDisplayRowRead,
     AccountTaxLotPaginationRead,
@@ -88,6 +89,15 @@ from app.schemas.trade_review_workspace import (
 )
 from app.services.agents.orchestrator import AgentTeamOrchestrationResult, DEFAULT_AGENT_WORKFLOW_STAGES
 from app.services.agents.report_composer import ReportComposerAgentOutput
+from app.services.portfolio.position_classification import (
+    CONFIRMED_CORE_CASH_DISCLOSURE,
+    ORDINARY_OTHER_HOLDING_DISCLOSURE,
+    UNCONFIRMED_MONEY_MARKET_DISCLOSURE,
+    UNRESOLVED_CORE_CASH_DISCLOSURE,
+    classify_position_record,
+    is_unconfirmed_cash_like_accounting_ambiguous,
+    is_position_included_in_cash_balance,
+)
 from app.services.privacy import FORBIDDEN_TRADE_REVIEW_WORKSPACE_KEYS, find_forbidden_keys
 from app.services.trade_review.actionability import evaluate_portfolio_snapshot_actionability
 from app.services.trade_review.context import (
@@ -190,6 +200,10 @@ class _NormalizedAccountMetrics:
     options_market_value: Decimal | None = None
     stock_position_count: int | None = None
     option_position_count: int | None = None
+    other_holding_market_value: Decimal | None = None
+    other_holding_position_count: int | None = None
+    total_internal_value: Decimal | None = None
+    total_value_status: str = "available"
 
 
 @dataclass(frozen=True)
@@ -198,6 +212,7 @@ class _SelectedAccountCashSnapshot:
 
     available_funding_value: Decimal
     snapshot_as_of: datetime
+    cash_balance_relationship: str = "unknown"
 
     @property
     def free_cash(self) -> Decimal:
@@ -214,6 +229,10 @@ class _SelectedAccountEquityExposure:
     asset_type: str
     market_value: Decimal | None
     snapshot_as_of: datetime
+    instrument_category: str = "unknown"
+    account_cash_role: str = "unconfirmed"
+    account_cash_role_basis: str | None = None
+    included_in_cash_balance: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -970,7 +989,7 @@ def _selected_account_details_from_broker_row(
         has_successful_sync=sync_label is not None,
     )
     value_labels = _private_value_labels(row.metrics)
-    cash_rows, equity_rows, option_rows, row_caveats = _selected_account_display_rows(row)
+    cash_rows, equity_rows, other_holding_rows, option_rows, row_caveats = _selected_account_display_rows(row)
     purchase_history_available = any(
         display_row.tax_lot_rows for display_row in (*equity_rows, *option_rows)
     )
@@ -1011,10 +1030,12 @@ def _selected_account_details_from_broker_row(
         ),
         cash_rows=cash_rows,
         equity_position_rows=equity_rows,
+        other_holding_rows=other_holding_rows,
         option_position_rows=option_rows,
         caveat_codes=(
             value_labels["caveat_code"],
             "market_quote_unavailable",
+            *(() if not value_labels["accounting_caveat_code"] else (value_labels["accounting_caveat_code"],)),
             *row_caveats,
             *(() if purchase_history_available else ("purchase_history_unavailable",)),
         ),
@@ -1033,18 +1054,20 @@ def _selected_account_display_rows(
 ) -> tuple[
     tuple[AccountCashDisplayRowRead, ...],
     tuple[AccountEquityPositionDisplayRowRead, ...],
+    tuple[AccountOtherHoldingDisplayRowRead, ...],
     tuple[AccountOptionPositionDisplayRowRead, ...],
     tuple[str, ...],
 ]:
     account_id = row.broker_account.account_id
     if account_id is None:
-        return (), (), (), ("normalized_account_link_unavailable",)
+        return (), (), (), (), ("normalized_account_link_unavailable",)
     db = object_session(row.broker_account)
     if db is None:
-        return (), (), (), ("normalized_account_session_unavailable",)
+        return (), (), (), (), ("normalized_account_session_unavailable",)
     latest_sync_run_id = row.latest_sync_run.id if row.latest_sync_run is not None else None
     cash_rows = _selected_account_cash_rows(db, account_id, sync_run_id=latest_sync_run_id)
     equity_rows = _selected_account_equity_rows(db, account_id, sync_run_id=latest_sync_run_id)
+    other_holding_rows = _selected_account_other_holding_rows(db, account_id, sync_run_id=latest_sync_run_id)
     option_rows = _selected_account_option_rows(db, account_id, sync_run_id=latest_sync_run_id)
     caveats = []
     if not cash_rows:
@@ -1053,7 +1076,7 @@ def _selected_account_display_rows(
         caveats.append("equity_position_rows_empty")
     if not option_rows:
         caveats.append("option_position_rows_empty")
-    return cash_rows, equity_rows, option_rows, tuple(caveats)
+    return cash_rows, equity_rows, other_holding_rows, option_rows, tuple(caveats)
 
 
 def _selected_account_cash_rows(
@@ -1117,6 +1140,11 @@ def _selected_account_equity_rows(
     positions = _latest_stock_positions_by_symbol(positions)
     reads = []
     for position in positions:
+        if (
+            not classify_position_record(position).is_stock_etf
+            or is_position_included_in_cash_balance(position)
+        ):
+            continue
         read = AccountEquityPositionDisplayRowRead(
             row_reference=_opaque_row_reference(("equity", position.id)),
             symbol_label=position.symbol.strip().upper(),
@@ -1138,6 +1166,92 @@ def _selected_account_equity_rows(
         )
         validate_trade_review_workspace_payload(read.model_dump(mode="python"))
         reads.append(read)
+    return tuple(reads)
+
+
+def _selected_account_other_holding_rows(
+    db: Session,
+    account_id: object,
+    *,
+    sync_run_id: object | None,
+) -> tuple[AccountOtherHoldingDisplayRowRead, ...]:
+    if sync_run_id is None:
+        return ()
+    try:
+        positions = list(
+            db.scalars(
+                select(StockPosition)
+                .where(StockPosition.account_id == account_id, StockPosition.sync_run_id == sync_run_id)
+                .order_by(
+                    StockPosition.symbol.asc(),
+                    StockPosition.as_of.desc(),
+                    StockPosition.created_at.desc(),
+                    StockPosition.id.desc(),
+                )
+            )
+        )
+        cash = db.scalar(
+            select(CashBalance)
+            .where(CashBalance.account_id == account_id, CashBalance.sync_run_id == sync_run_id)
+            .order_by(CashBalance.as_of.desc(), CashBalance.created_at.desc(), CashBalance.id.desc())
+            .limit(1)
+        )
+    except SQLAlchemyError:
+        return ()
+
+    relationship = cash.cash_balance_relationship if cash is not None else "unknown"
+    latest_positions = _latest_stock_positions_by_symbol(positions)
+    core_claims = [
+        candidate
+        for candidate in latest_positions
+        if classify_position_record(candidate).is_core_cash
+    ]
+    core_reconciled = len(core_claims) == 1 and relationship in {"includes_core_cash", "excludes_core_cash"}
+    reads = []
+    for position in latest_positions:
+        classification = classify_position_record(position)
+        if classification.is_stock_etf and not is_position_included_in_cash_balance(position):
+            continue
+        if classification.is_core_cash and core_reconciled:
+            holding_kind_label = {
+                "money_market_fund": "Core cash — money market fund",
+                "cash_program": "Core cash — cash program",
+            }.get(classification.instrument_category, "Core cash")
+            disclosure_label = CONFIRMED_CORE_CASH_DISCLOSURE
+            caveat_codes: tuple[str, ...] = ()
+        elif classification.is_core_cash:
+            holding_kind_label = "Core cash — status unresolved"
+            disclosure_label = UNRESOLVED_CORE_CASH_DISCLOSURE
+            caveat_codes = ("cash_balance_relationship_unavailable",)
+        else:
+            holding_kind_label = {
+                "money_market_fund": "Money-market fund",
+                "cash_program": "Cash program",
+                "mutual_fund": "Mutual fund",
+                "other": "Other holding",
+                "unknown": "Unclassified holding",
+            }[classification.instrument_category]
+            if classification.is_unconfirmed_money_market:
+                disclosure_label = UNCONFIRMED_MONEY_MARKET_DISCLOSURE
+                caveat_codes = ("money_market_core_role_unconfirmed",)
+            else:
+                disclosure_label = ORDINARY_OTHER_HOLDING_DISCLOSURE
+                caveat_codes = ()
+        reads.append(
+            AccountOtherHoldingDisplayRowRead(
+                row_reference=_opaque_row_reference(("other", position.id)),
+                symbol_label=position.symbol.strip().upper() or None,
+                instrument_name_label=position.instrument_name,
+                holding_kind_label=holding_kind_label,
+                quantity_label=_quantity_label(position.quantity, singular="share", plural="shares"),
+                market_value_label=_amount_value_or_none(position.market_value),
+                valuation_source_label=_valuation_source_label(position),
+                freshness_label=_freshness_status_label(position.data_freshness_status),
+                as_of_label=_as_of_label(position.as_of),
+                disclosure_label=disclosure_label,
+                caveat_codes=caveat_codes,
+            )
+        )
     return tuple(reads)
 
 
@@ -1291,6 +1405,7 @@ def _account_details_from_broker_rows(
                     value_labels["caveat_code"],
                     f"broker_snapshot_{broker_status}",
                     "market_quote_unavailable",
+                    *(() if not value_labels["accounting_caveat_code"] else (value_labels["accounting_caveat_code"],)),
                     "cash_broker_reported",
                     "cash_collateral_not_fully_modeled",
                     "position_details_limited",
@@ -1815,6 +1930,11 @@ def _account_readiness_caveats(caveat_codes: tuple[str, ...]) -> tuple[AccountDe
             "Position counts unavailable",
             "Broker-reported position type counts are unavailable for this account overview.",
         ),
+        "portfolio_total_value_unavailable": (
+            "warning",
+            "Total value unavailable",
+            "Total account value is unavailable because a cash-like holding could not be reconciled exactly with the broker cash snapshot.",
+        ),
     }
     severity_fallback: dict[str, str] = {
         "fresh": "info",
@@ -1899,15 +2019,79 @@ def _normalized_account_metrics(
     except SQLAlchemyError:
         return _NormalizedAccountMetrics()
 
-    latest_stock_positions = _latest_stock_positions_by_symbol(stock_positions)
+    latest_positions = _latest_stock_positions_by_symbol(stock_positions)
+    classifications = {position: classify_position_record(position) for position in latest_positions}
+    latest_stock_positions = [
+        position
+        for position in latest_positions
+        if classifications[position].is_stock_etf
+        and not is_position_included_in_cash_balance(position)
+    ]
+    confirmed_core_positions = [position for position in latest_positions if classifications[position].is_core_cash]
+    other_positions = [
+        position
+        for position in latest_positions
+        if (
+            not classifications[position].is_stock_etf
+            and not classifications[position].is_core_cash
+            and not is_position_included_in_cash_balance(position)
+        )
+    ]
     latest_option_rows = _latest_option_position_rows_by_contract(option_position_rows)
+    cash_total = cash.total_cash if cash is not None else None
+    relationship = cash.cash_balance_relationship if cash is not None else "unknown"
+    total_value_status = "available"
+    if cash_total is None:
+        total_value_status = "unavailable_missing_holding_value"
+    if confirmed_core_positions and (
+        len(confirmed_core_positions) != 1
+        or relationship not in {"includes_core_cash", "excludes_core_cash"}
+    ):
+        total_value_status = "unavailable_ambiguous_cash_holding"
+    elif any(
+        is_unconfirmed_cash_like_accounting_ambiguous(
+            classifications[position],
+            relationship,
+            included_in_cash_balance=position.included_in_cash_balance,
+        )
+        for position in latest_positions
+    ):
+        total_value_status = "unavailable_ambiguous_cash_holding"
+    elif relationship == "excludes_core_cash" and len(confirmed_core_positions) == 1:
+        core_value = _optional_decimal(confirmed_core_positions[0].market_value)
+        if core_value is None:
+            total_value_status = "unavailable_missing_holding_value"
+        else:
+            cash_total = (cash_total or Decimal("0")) + core_value
+    required_value_positions = [*latest_stock_positions, *other_positions]
+    required_value_positions.extend(position for position, _ in latest_option_rows)
+    if relationship == "excludes_core_cash" and len(confirmed_core_positions) == 1:
+        required_value_positions.append(confirmed_core_positions[0])
+    if any(position.market_value is None for position in required_value_positions):
+        total_value_status = "unavailable_missing_holding_value"
+    other_holding_market_value = _sum_position_market_values(other_positions)
+    if total_value_status == "available" and other_holding_market_value is None:
+        total_value_status = "unavailable_missing_holding_value"
+    stock_etf_market_value = _sum_position_market_values(latest_stock_positions)
+    options_market_value = _sum_option_position_market_values(latest_option_rows)
+    if total_value_status == "available" and (stock_etf_market_value is None or options_market_value is None):
+        total_value_status = "unavailable_missing_holding_value"
+    total_internal_value = (
+        cash_total + (stock_etf_market_value or Decimal("0")) + (options_market_value or Decimal("0")) + (other_holding_market_value or Decimal("0"))
+        if total_value_status == "available" and cash_total is not None
+        else None
+    )
     return _NormalizedAccountMetrics(
-        cash_total=cash.total_cash if cash is not None else None,
+        cash_total=cash_total,
         reserved_collateral_cash=cash.reserved_collateral_cash if cash is not None else None,
-        stock_etf_market_value=_sum_position_market_values(latest_stock_positions),
-        options_market_value=_sum_option_position_market_values(latest_option_rows),
+        stock_etf_market_value=stock_etf_market_value,
+        options_market_value=options_market_value,
         stock_position_count=len(latest_stock_positions),
         option_position_count=len(latest_option_rows),
+        other_holding_market_value=other_holding_market_value,
+        other_holding_position_count=len(other_positions),
+        total_internal_value=total_internal_value,
+        total_value_status=total_value_status,
     )
 
 
@@ -2032,11 +2216,20 @@ def _private_value_labels(metrics: _NormalizedAccountMetrics) -> dict[str, str]:
     option_value = metrics.options_market_value
     cash_total = metrics.cash_total
     collateral = metrics.reserved_collateral_cash
-    total_value = None
-    if cash_total is not None and stock_value is not None and option_value is not None:
-        total_value = cash_total + stock_value + option_value
+    total_value = metrics.total_internal_value
+    accounting_caveat_code = (
+        "portfolio_total_value_unavailable"
+        if metrics.total_value_status != "available"
+        else ""
+    )
 
-    if total_value is None and cash_total is None and stock_value is None and option_value is None and collateral is None:
+    if (
+        total_value is None
+        and cash_total is None
+        and stock_value is None
+        and option_value is None
+        and collateral is None
+    ):
         return {
             "privacy_display_mode": "amounts_hidden",
             "caveat_code": "amounts_hidden",
@@ -2045,16 +2238,22 @@ def _private_value_labels(metrics: _NormalizedAccountMetrics) -> dict[str, str]:
             "stock_etf_exposure_label": "Stock/ETF exposure hidden",
             "options_exposure_label": "Options exposure hidden",
             "collateral_usage_label": "Collateral usage hidden",
+            "accounting_caveat_code": accounting_caveat_code,
         }
 
     return {
         "privacy_display_mode": "amounts_visible",
         "caveat_code": "amounts_visible",
-        "total_value_label": _amount_or_hidden("Total value", total_value),
+        "total_value_label": (
+            "Total value unavailable"
+            if metrics.total_value_status != "available"
+            else _amount_or_hidden("Total value", total_value)
+        ),
         "cash_label": _amount_or_hidden("Cash", cash_total),
         "stock_etf_exposure_label": _amount_or_hidden("Stock/ETF exposure", stock_value),
         "options_exposure_label": _amount_or_hidden("Options exposure", option_value),
         "collateral_usage_label": _amount_or_hidden("Collateral usage", collateral),
+        "accounting_caveat_code": accounting_caveat_code,
     }
 
 
@@ -2072,6 +2271,7 @@ def _account_overview_value_labels(metrics: _NormalizedAccountMetrics) -> dict[s
         "stock_etf_exposure_label": "Stock/ETF exposure shown as count only",
         "options_exposure_label": "Options exposure shown as count only",
         "collateral_usage_label": "Collateral usage not fully modeled",
+        "accounting_caveat_code": labels["accounting_caveat_code"],
     }
 
 
@@ -4025,6 +4225,7 @@ def _resolve_selected_account_snapshot_context(
         _SelectedAccountCashSnapshot(
             available_funding_value=Decimal(cash_row.free_cash),
             snapshot_as_of=cash_row.as_of,
+            cash_balance_relationship=cash_row.cash_balance_relationship,
         )
         if cash_row is not None
         else None
@@ -4035,9 +4236,14 @@ def _resolve_selected_account_snapshot_context(
             asset_type=position.asset_type,
             market_value=Decimal(position.market_value) if position.market_value is not None else None,
             snapshot_as_of=position.as_of,
+            instrument_category=classification.instrument_category,
+            account_cash_role=classification.account_cash_role,
+            account_cash_role_basis=classification.account_cash_role_basis,
+            included_in_cash_balance=position.included_in_cash_balance,
         )
         for position in latest_stock_rows
         if position.symbol.strip()
+        for classification in (classify_position_record(position),)
     )
     option_exposures = tuple(
         _SelectedAccountOptionExposure(
@@ -4086,7 +4292,11 @@ def _resolve_selected_account_snapshot_context(
                 summary_as_of=snapshot_as_of,
                 latest_snapshot_as_of=snapshot_as_of,
                 broker_snapshot=broker_snapshot,
-                stock_position_count=len(equity_exposures),
+                stock_position_count=sum(
+                    1
+                    for exposure in equity_exposures
+                    if exposure.instrument_category in {"stock", "etf"}
+                ),
                 option_position_count=len(option_exposures),
                 cash_state="available" if funding_snapshot is not None else "unavailable",
                 label=account_label,

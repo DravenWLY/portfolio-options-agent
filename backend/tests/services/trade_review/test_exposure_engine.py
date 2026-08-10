@@ -10,6 +10,8 @@ from app.services.trade_review.exposure_engine import (
     ClassificationRequestBudget,
     CompanyClassificationUnavailable,
     MONEY_MARKET_CORE_CAVEAT_CODE,
+    MONEY_MARKET_UNCONFIRMED_CAVEAT_CODE,
+    ExposureAccountingUnavailable,
     ExposurePosition,
     FMP_COMPANY_PROFILE_CLASSIFICATION_URL,
     FmpCompanyProfileClassificationHttpClient,
@@ -475,16 +477,17 @@ def test_coverage_statement_and_top_fund_note_are_human_readable() -> None:
 
 
 @pytest.mark.parametrize(
-    ("cash_value", "core_value", "expected_cash"),
+    ("cash_value", "core_value", "relationship", "expected_cash"),
     (
-        (Decimal("100"), Decimal("100.75"), Decimal("100")),
-        (Decimal("0"), Decimal("100"), Decimal("100")),
-        (Decimal("100"), Decimal("125"), Decimal("225")),
+        (Decimal("100"), Decimal("100"), "includes_core_cash", Decimal("100")),
+        (Decimal("0"), Decimal("100"), "includes_core_cash", Decimal("0")),
+        (Decimal("100"), Decimal("125"), "excludes_core_cash", Decimal("225")),
     ),
 )
 def test_core_money_market_positions_are_cash_equivalents_without_double_counting(
     cash_value: Decimal,
     core_value: Decimal,
+    relationship: str,
     expected_cash: Decimal,
 ) -> None:
     result = build_trade_exposure_impact(
@@ -492,9 +495,17 @@ def test_core_money_market_positions_are_cash_equivalents_without_double_countin
             cash_value=cash_value,
             snapshot_label="synthetic reviewed snapshot",
             positions=(
-                ExposurePosition(symbol="SPAXX", market_value=core_value, instrument_kind="etf"),
+                ExposurePosition(
+                    symbol="SPAXX",
+                    market_value=core_value,
+                    instrument_kind="etf",
+                    instrument_category="money_market_fund",
+                    account_cash_role="core_cash",
+                    account_cash_role_basis="provider_core_marker",
+                ),
                 ExposurePosition(symbol="SOXX", market_value=Decimal("900"), instrument_kind="etf"),
             ),
+            cash_balance_relationship=relationship,
         ),
         proposed_trade=ProposedEquityTrade(
             symbol="NVDA",
@@ -507,6 +518,7 @@ def test_core_money_market_positions_are_cash_equivalents_without_double_countin
 
     labels = tuple(row.label for row in result.single_name_table.rows)
     narrative = "\n".join(result.narrative_statements)
+    summary_label = result.before_after_evidence_section().summary_label
     not_reviewed = result.narrative_statement_groups.not_reviewed_statement
     assert result.funding.cash_before == expected_cash
     assert result.classified_coverage.securities_value == Decimal("900")
@@ -514,28 +526,122 @@ def test_core_money_market_positions_are_cash_equivalents_without_double_countin
     assert "SPAXX" not in not_reviewed
     assert "SPAXX" not in {row.label for row in result.industry_table.rows}
     assert "SPAXX (" not in narrative
-    assert "Cash includes the money market core position (SPAXX)." in narrative
-    assert MONEY_MARKET_CORE_CAVEAT_CODE in result.caveat_codes
+    if relationship == "unknown":
+        assert "Cash includes the money market core position (SPAXX)." not in summary_label
+        assert "The broker data does not confirm whether this is the account's automatic core position." in summary_label
+        assert MONEY_MARKET_UNCONFIRMED_CAVEAT_CODE in result.caveat_codes
+    else:
+        assert "Cash includes the money market core position (SPAXX)." in summary_label
+        assert MONEY_MARKET_CORE_CAVEAT_CODE in result.caveat_codes
     assert sum(row.after_value for row in result.single_name_table.rows) == result.funding.portfolio_after
     assert sum(row.after_percent for row in result.single_name_table.rows) == Decimal("100.0")
 
 
-def test_non_core_money_market_symbol_remains_a_security_position() -> None:
-    result = build_trade_exposure_impact(
-        snapshot=ReviewedExposureSnapshot(
-            cash_value=Decimal("100"),
-            snapshot_label="synthetic reviewed snapshot",
-            positions=(ExposurePosition(symbol="VMFXX", market_value=Decimal("125"), instrument_kind="etf"),),
-        ),
-        proposed_trade=ProposedEquityTrade(
-            symbol="NVDA",
-            quantity=Decimal("1"),
-            price=Decimal("10"),
-            price_basis_label="synthetic reviewed price basis",
-        ),
-        classification_context=_golden_context(),
-    )
+def test_multiple_core_money_market_claims_fail_closed() -> None:
+    with pytest.raises(ExposureAccountingUnavailable):
+        build_trade_exposure_impact(
+            snapshot=ReviewedExposureSnapshot(
+                cash_value=Decimal("100"),
+                snapshot_label="synthetic reviewed snapshot",
+                positions=(
+                    ExposurePosition(
+                        symbol="SPAXX",
+                        market_value=Decimal("100"),
+                        instrument_category="money_market_fund",
+                        account_cash_role="core_cash",
+                        account_cash_role_basis="provider_core_marker",
+                    ),
+                    ExposurePosition(
+                        symbol="FZFXX",
+                        market_value=Decimal("125"),
+                        instrument_category="money_market_fund",
+                        account_cash_role="core_cash",
+                        account_cash_role_basis="provider_core_marker",
+                    ),
+                ),
+                cash_balance_relationship="excludes_core_cash",
+            ),
+            proposed_trade=ProposedEquityTrade(
+                symbol="NVDA",
+                quantity=Decimal("1"),
+                price=Decimal("10"),
+                price_basis_label="synthetic reviewed price basis",
+            ),
+            classification_context=_golden_context(),
+        )
 
-    assert result.funding.cash_before == Decimal("100")
-    assert "VMFXX" in {row.label for row in result.single_name_table.rows}
-    assert MONEY_MARKET_CORE_CAVEAT_CODE not in result.caveat_codes
+def test_core_money_market_without_cash_relationship_fails_closed() -> None:
+    with pytest.raises(ExposureAccountingUnavailable):
+        build_trade_exposure_impact(
+            snapshot=ReviewedExposureSnapshot(
+                cash_value=Decimal("100"),
+                snapshot_label="synthetic reviewed snapshot",
+                positions=(
+                    ExposurePosition(
+                        symbol="SPAXX",
+                        market_value=Decimal("125"),
+                        instrument_category="money_market_fund",
+                        account_cash_role="core_cash",
+                        account_cash_role_basis="provider_core_marker",
+                    ),
+                ),
+            ),
+            proposed_trade=ProposedEquityTrade(
+                symbol="NVDA",
+                quantity=Decimal("1"),
+                price=Decimal("10"),
+                price_basis_label="synthetic reviewed price basis",
+            ),
+            classification_context=_golden_context(),
+        )
+
+
+def test_unconfirmed_money_market_with_included_cash_fails_closed() -> None:
+    with pytest.raises(ExposureAccountingUnavailable):
+        build_trade_exposure_impact(
+            snapshot=ReviewedExposureSnapshot(
+                cash_value=Decimal("100"),
+                snapshot_label="synthetic reviewed snapshot",
+                positions=(
+                    ExposurePosition(
+                        symbol="SPAXX",
+                        market_value=Decimal("125"),
+                        instrument_kind="mutual_fund",
+                        instrument_category="money_market_fund",
+                    ),
+                ),
+                cash_balance_relationship="includes_core_cash",
+            ),
+            proposed_trade=ProposedEquityTrade(
+                symbol="NVDA",
+                quantity=Decimal("1"),
+                price=Decimal("10"),
+                price_basis_label="synthetic reviewed price basis",
+            ),
+            classification_context=_golden_context(),
+        )
+
+
+def test_unconfirmed_money_market_is_not_security_or_cash() -> None:
+    with pytest.raises(ExposureAccountingUnavailable):
+        build_trade_exposure_impact(
+            snapshot=ReviewedExposureSnapshot(
+                cash_value=Decimal("100"),
+                snapshot_label="synthetic reviewed snapshot",
+                positions=(
+                    ExposurePosition(
+                        symbol="VMFXX",
+                        market_value=Decimal("125"),
+                        instrument_kind="mutual_fund",
+                        instrument_category="money_market_fund",
+                    ),
+                ),
+            ),
+            proposed_trade=ProposedEquityTrade(
+                symbol="NVDA",
+                quantity=Decimal("1"),
+                price=Decimal("10"),
+                price_basis_label="synthetic reviewed price basis",
+            ),
+            classification_context=_golden_context(),
+        )

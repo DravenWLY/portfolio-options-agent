@@ -53,6 +53,9 @@ def test_snaptrade_stock_position_normalizes_to_internal_snapshot(db_session: Se
     assert position.account_id == account.id
     assert position.symbol == "VOO"
     assert position.asset_type == "etf"
+    assert position.instrument_category == "etf"
+    assert position.account_cash_role == "unconfirmed"
+    assert position.account_cash_role_basis is None
     assert position.quantity == Decimal("10")
     assert position.market_price is None
     assert position.market_value == Decimal("4500.00")
@@ -64,6 +67,32 @@ def test_snaptrade_stock_position_normalizes_to_internal_snapshot(db_session: Se
         "providerPositionId": "demo-position",
         "accessToken": "[REDACTED]",
     }
+
+
+def test_snaptrade_known_money_market_is_unconfirmed_and_not_core(db_session: Session) -> None:
+    account = _create_account(db_session)
+    timestamp = datetime(2026, 5, 14, 15, 30, tzinfo=UTC)
+    position = normalize_stock_position(
+        db_session,
+        account.id,
+        ProviderPositionSnapshot(
+            provider="snaptrade",
+            provider_account_id="demo-provider-account",
+            symbol="SPAXX",
+            asset_type="open_ended_fund",
+            quantity=Decimal("100"),
+            market_value=Decimal("100.00"),
+            currency="USD",
+            sync_timestamp=timestamp,
+            received_at=timestamp,
+            sync_status="succeeded",
+            data_freshness_status="fresh",
+        ),
+    )
+
+    assert position.instrument_category == "money_market_fund"
+    assert position.account_cash_role == "unconfirmed"
+    assert position.account_cash_role_basis is None
 
 
 def test_snaptrade_stock_position_does_not_treat_provider_market_value_as_quote(db_session: Session) -> None:

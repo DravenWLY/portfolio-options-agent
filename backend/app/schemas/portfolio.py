@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,13 @@ class PortfolioWarningRead(BaseModel):
     message: str
     freshness_status: str
     source: str
+
+
+PortfolioTotalValueStatus = Literal[
+    "available",
+    "unavailable_ambiguous_cash_holding",
+    "unavailable_missing_holding_value",
+]
 
 
 class PortfolioSummaryRead(BaseModel):
@@ -37,7 +45,10 @@ class PortfolioSummaryRead(BaseModel):
         description="Signed sum of latest option snapshots that supplied market value. "
         "Positions missing market value still count toward option_position_count and emit broker_data_market_value_missing.",
     )
-    total_internal_value: Decimal
+    total_internal_value: Decimal | None
+    other_holding_position_count: int = 0
+    other_holding_market_value: Decimal | None = None
+    total_value_status: PortfolioTotalValueStatus = "available"
     data_sources: list[str]
     data_freshness_statuses: list[str]
     broker_data_warnings: list[PortfolioWarningRead]

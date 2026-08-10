@@ -58,6 +58,7 @@ def test_snaptrade_balance_normalizes_to_cash_snapshot(db_session: Session) -> N
     assert cash.source_ref == "demo-provider-account"
     assert cash.data_freshness_status == "fresh"
     assert cash.as_of == timestamp
+    assert cash.cash_balance_relationship == "unknown"
 
 
 def test_snaptrade_balance_uses_total_cash_when_available_cash_missing(db_session: Session) -> None:

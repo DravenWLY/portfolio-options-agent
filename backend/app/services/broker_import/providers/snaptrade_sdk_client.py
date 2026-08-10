@@ -474,6 +474,7 @@ class SnapTradeSDKClient:
             "sync_status": "succeeded",
             "data_freshness_status": "cached",
             "raw_payload": None,
+            "cash_equivalent": _g(item, "cash_equivalent") if isinstance(_g(item, "cash_equivalent"), bool) else None,
         }
 
     def _map_option_position(

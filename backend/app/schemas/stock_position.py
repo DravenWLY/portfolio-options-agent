@@ -6,6 +6,11 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.broker_sync_status import DataFreshnessStatus
+from app.services.portfolio.position_classification import (
+    AccountCashRole,
+    AccountCashRoleBasis,
+    InstrumentCategory,
+)
 
 
 Quantity = Annotated[Decimal, Field(gt=Decimal("0"), max_digits=20, decimal_places=6)]
@@ -36,7 +41,7 @@ class StockPositionCreate(BaseModel):
 
 
 class StockPositionRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
 
     id: UUID
     account_id: UUID
@@ -53,3 +58,12 @@ class StockPositionRead(BaseModel):
     as_of: datetime
     created_at: datetime
     updated_at: datetime
+
+
+class StockPositionInternalRead(StockPositionRead):
+    """Backend-only read model carrying normalized classification provenance."""
+
+    instrument_category: InstrumentCategory = "unknown"
+    account_cash_role: AccountCashRole = "unconfirmed"
+    account_cash_role_basis: AccountCashRoleBasis | None = None
+    included_in_cash_balance: bool | None = None

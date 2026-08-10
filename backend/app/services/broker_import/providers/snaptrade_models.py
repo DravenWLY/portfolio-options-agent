@@ -216,6 +216,12 @@ class SnapTradePositionResponse(SnapTradeBaseModel):
     sync_status: str
     data_freshness_status: str
     raw_payload: dict | None = None
+    cash_equivalent: bool | None = None
+
+    @field_validator("cash_equivalent", mode="before")
+    @classmethod
+    def normalize_explicit_cash_equivalent(cls, value: object) -> bool | None:
+        return value if isinstance(value, bool) else None
 
     @field_validator("symbol", "currency")
     @classmethod
@@ -255,6 +261,7 @@ class SnapTradePositionResponse(SnapTradeBaseModel):
             sync_status=self.sync_status,
             data_freshness_status=self.data_freshness_status,
             raw_payload=self.raw_payload,
+            included_in_cash_balance=self.cash_equivalent,
         )
 
 

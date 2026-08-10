@@ -357,6 +357,26 @@ def test_portfolio_summary_excludes_fidelity_cash_sweep_from_stock_book_value(
             ),
             StockPosition(
                 account_id=account.id,
+                symbol="FZFXX",
+                asset_type="open_ended_fund",
+                quantity=Decimal("125.00"),
+                market_value=Decimal("125.00"),
+                source="snaptrade",
+                data_freshness_status="cached",
+                as_of=now,
+            ),
+            StockPosition(
+                account_id=account.id,
+                symbol="VMFXX",
+                asset_type="mutual_fund",
+                quantity=Decimal("200.00"),
+                market_value=Decimal("200.00"),
+                source="snaptrade",
+                data_freshness_status="cached",
+                as_of=now,
+            ),
+            StockPosition(
+                account_id=account.id,
                 symbol="VOO",
                 asset_type="etf",
                 quantity=Decimal("67"),
@@ -375,4 +395,231 @@ def test_portfolio_summary_excludes_fidelity_cash_sweep_from_stock_book_value(
     assert summary.total_cash == Decimal("43586.25")
     assert summary.stock_position_count == 1
     assert summary.stock_market_value == Decimal("45522.48")
-    assert summary.total_internal_value == Decimal("89108.73")
+    assert summary.total_internal_value is None
+    assert summary.total_value_status == "unavailable_ambiguous_cash_holding"
+
+
+def test_portfolio_summary_preserves_ordinary_fund_values_in_account_total(db_session: Session) -> None:
+    account = _create_account(db_session)
+    now = datetime(2026, 5, 17, 18, 41, tzinfo=UTC)
+    db_session.add_all(
+        [
+            StockPosition(
+                account_id=account.id,
+                symbol="FZFXX",
+                asset_type="open_ended_fund",
+                account_cash_role="ordinary_holding",
+                quantity=Decimal("125"),
+                market_value=Decimal("125.00"),
+                source="snaptrade",
+                data_freshness_status="cached",
+                as_of=now,
+            ),
+            StockPosition(
+                account_id=account.id,
+                symbol="VMFXX",
+                asset_type="mutual_fund",
+                account_cash_role="ordinary_holding",
+                quantity=Decimal("200"),
+                market_value=Decimal("200.00"),
+                source="snaptrade",
+                data_freshness_status="cached",
+                as_of=now,
+            ),
+            StockPosition(
+                account_id=account.id,
+                symbol="VOO",
+                asset_type="etf",
+                quantity=Decimal("67"),
+                market_value=Decimal("45522.48"),
+                source="snaptrade",
+                data_freshness_status="cached",
+                as_of=now,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.stock_market_value == Decimal("45522.48")
+    assert summary.other_holding_position_count == 2
+    assert summary.other_holding_market_value == Decimal("325.00")
+    assert summary.total_internal_value == Decimal("55847.48")
+
+
+def test_portfolio_summary_excludes_explicit_cash_equivalent_from_holdings_side(db_session: Session) -> None:
+    account = _create_account(db_session)
+    now = datetime(2026, 5, 17, 18, 41, tzinfo=UTC)
+    db_session.add_all(
+        [
+            StockPosition(
+                account_id=account.id,
+                symbol="SPAXX",
+                asset_type="open_ended_fund",
+                quantity=Decimal("100"),
+                market_value=Decimal("100.00"),
+                included_in_cash_balance=True,
+                source="snaptrade",
+                data_freshness_status="fresh",
+                as_of=now,
+            ),
+            StockPosition(
+                account_id=account.id,
+                symbol="VOO",
+                asset_type="etf",
+                quantity=Decimal("1"),
+                market_value=Decimal("50.00"),
+                source="snaptrade",
+                data_freshness_status="fresh",
+                as_of=now,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.stock_market_value == Decimal("50.00")
+    assert summary.other_holding_position_count == 0
+    assert summary.total_internal_value == Decimal("10050.00")
+
+
+def test_portfolio_summary_counts_explicitly_non_cash_equivalent_fund_once(db_session: Session) -> None:
+    account = _create_account(db_session)
+    now = datetime(2026, 5, 17, 18, 41, tzinfo=UTC)
+    db_session.add_all(
+        [
+            StockPosition(
+                account_id=account.id,
+                symbol="SPAXX",
+                asset_type="open_ended_fund",
+                account_cash_role="ordinary_holding",
+                quantity=Decimal("100"),
+                market_value=Decimal("100.00"),
+                included_in_cash_balance=False,
+                source="snaptrade",
+                data_freshness_status="fresh",
+                as_of=now,
+            ),
+            StockPosition(
+                account_id=account.id,
+                symbol="VOO",
+                asset_type="etf",
+                quantity=Decimal("1"),
+                market_value=Decimal("50.00"),
+                source="snaptrade",
+                data_freshness_status="fresh",
+                as_of=now,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.other_holding_position_count == 1
+    assert summary.other_holding_market_value == Decimal("100.00")
+    assert summary.total_internal_value == Decimal("10150.00")
+
+
+def test_portfolio_summary_withholds_unflagged_cash_like_position(db_session: Session) -> None:
+    account = _create_account(db_session)
+    db_session.add(
+        StockPosition(
+            account_id=account.id,
+            symbol="SPAXX",
+            asset_type="open_ended_fund",
+            quantity=Decimal("100"),
+            market_value=Decimal("100.00"),
+            source="snaptrade",
+            data_freshness_status="fresh",
+            as_of=datetime(2026, 5, 17, 18, 41, tzinfo=UTC),
+        )
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.total_internal_value is None
+    assert summary.total_value_status == "unavailable_ambiguous_cash_holding"
+
+
+def test_portfolio_summary_withholds_total_when_stock_value_is_missing(db_session: Session) -> None:
+    account = _create_account(db_session)
+    db_session.add(
+        StockPosition(
+            account_id=account.id,
+            symbol="VOO",
+            asset_type="etf",
+            quantity=Decimal("10"),
+            market_value=None,
+            source="snaptrade",
+            data_freshness_status="fresh",
+            as_of=datetime(2026, 5, 17, 18, 41, tzinfo=UTC),
+        )
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.stock_market_value == Decimal("0")
+    assert summary.total_internal_value is None
+    assert summary.total_value_status == "unavailable_missing_holding_value"
+
+
+def test_portfolio_summary_does_not_count_unresolved_core_as_other_holding(db_session: Session) -> None:
+    account = _create_account(db_session)
+    db_session.add(
+        StockPosition(
+            account_id=account.id,
+            symbol="SPAXX",
+            asset_type="open_ended_fund",
+            instrument_category="money_market_fund",
+            account_cash_role="core_cash",
+            account_cash_role_basis="provider_core_marker",
+            quantity=Decimal("100"),
+            market_value=Decimal("100.00"),
+            source="snaptrade",
+            data_freshness_status="fresh",
+            as_of=datetime(2026, 5, 17, 18, 41, tzinfo=UTC),
+        )
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.total_internal_value is None
+    assert summary.total_value_status == "unavailable_ambiguous_cash_holding"
+    assert summary.other_holding_position_count == 0
+
+
+def test_portfolio_summary_withholds_total_when_option_value_is_missing(db_session: Session) -> None:
+    account = _create_account(db_session)
+    contract = _create_contract(db_session, "VOO260116P00400000")
+    db_session.add(
+        OptionPosition(
+            account_id=account.id,
+            option_contract_id=contract.id,
+            position_side="short",
+            quantity=Decimal("1"),
+            market_value=None,
+            source="snaptrade",
+            data_freshness_status="fresh",
+            as_of=datetime(2026, 5, 17, 18, 41, tzinfo=UTC),
+        )
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.option_market_value == Decimal("0")
+    assert summary.total_internal_value is None
+    assert summary.total_value_status == "unavailable_missing_holding_value"

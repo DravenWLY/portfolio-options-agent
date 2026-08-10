@@ -139,8 +139,16 @@ def test_adapter_reclassifies_core_money_market_position_before_freezing_display
     before_after, concentration = build_exposure_evidence_sections(
         portfolio_context=_portfolio_context(
             cash=Decimal("100"),
+            cash_balance_relationship="includes_core_cash",
             stock_positions=(
-                _stock("SPAXX", "etf", Decimal("100")),
+                _stock(
+                    "SPAXX",
+                    "etf",
+                    Decimal("100"),
+                    instrument_category="money_market_fund",
+                    account_cash_role="core_cash",
+                    account_cash_role_basis="provider_core_marker",
+                ),
                 _stock("SOXX", "etf", Decimal("900")),
             ),
         ),
@@ -158,6 +166,156 @@ def test_adapter_reclassifies_core_money_market_position_before_freezing_display
     assert "SPAXX |" not in rendered
     assert _safe_section_payload(before_after)
     assert _safe_section_payload(concentration)
+
+
+def test_adapter_keeps_unconfirmed_money_market_out_of_frozen_exposure() -> None:
+    before_after, concentration = build_exposure_evidence_sections(
+        portfolio_context=_portfolio_context(
+            cash=Decimal("100"),
+            stock_positions=(
+                _stock("SPAXX", "open_ended_fund", Decimal("100"), instrument_category="money_market_fund"),
+                _stock("SOXX", "etf", Decimal("900")),
+            ),
+        ),
+        intent=_stock_intent(symbol="NVDA", quantity=Decimal("1"), price=Decimal("10")),
+        classification_context=ClassificationExecutionContext(
+            client=_FakeProfileClient({"NVDA": {"sector": "Technology", "industry": "Semiconductors"}}),
+            live_enabled=True,
+        ),
+    )
+
+    assert before_after.availability == "not_available"
+    assert concentration.availability == "not_available"
+    assert before_after.caveat_codes == ("cash_like_holding_accounting_unavailable",)
+    assert concentration.caveat_codes == ("cash_like_holding_accounting_unavailable",)
+    assert _safe_section_payload(before_after)
+    assert _safe_section_payload(concentration)
+
+
+def test_adapter_withholds_includes_core_cash_unconfirmed_holding() -> None:
+    context = _portfolio_context(
+        cash=Decimal("100"),
+        cash_balance_relationship="includes_core_cash",
+        stock_positions=(
+            _stock("SPAXX", "open_ended_fund", Decimal("100"), instrument_category="money_market_fund"),
+            _stock("SOXX", "etf", Decimal("900")),
+        ),
+    )
+
+    snapshot, caveats = reviewed_exposure_snapshot_from_context(context)
+    before_after, concentration = build_exposure_evidence_sections(
+        portfolio_context=context,
+        intent=_stock_intent(symbol="NVDA", quantity=Decimal("1"), price=Decimal("10")),
+    )
+
+    assert snapshot.other_holding_value is None
+    assert "cash_like_holding_accounting_unavailable" in caveats
+    assert before_after.availability == "not_available"
+    assert concentration.availability == "not_available"
+    assert before_after.caveat_codes == ("cash_like_holding_accounting_unavailable",)
+
+
+def test_adapter_withholds_unflagged_unconfirmed_holding_without_promoting_it_to_core() -> None:
+    context = _portfolio_context(
+        cash=Decimal("100"),
+        cash_balance_relationship="excludes_core_cash",
+        stock_positions=(
+            _stock("SPAXX", "open_ended_fund", Decimal("100"), instrument_category="money_market_fund"),
+            _stock("SOXX", "etf", Decimal("900")),
+        ),
+    )
+
+    snapshot, caveats = reviewed_exposure_snapshot_from_context(context)
+    before_after, _concentration = build_exposure_evidence_sections(
+        portfolio_context=context,
+        intent=_stock_intent(symbol="NVDA", quantity=Decimal("1"), price=Decimal("10")),
+    )
+
+    assert snapshot.cash_value == Decimal("100")
+    assert snapshot.other_holding_value is None
+    assert "cash_like_holding_accounting_unavailable" in caveats
+    assert before_after.availability == "not_available"
+
+
+def test_adapter_counts_explicitly_non_cash_equivalent_fund_once() -> None:
+    context = _portfolio_context(
+        cash=Decimal("100"),
+        stock_positions=(
+            _stock(
+                "SPAXX",
+                "open_ended_fund",
+                Decimal("100"),
+                instrument_category="money_market_fund",
+                included_in_cash_balance=False,
+            ),
+            _stock("SOXX", "etf", Decimal("900")),
+        ),
+    )
+
+    snapshot, caveats = reviewed_exposure_snapshot_from_context(context)
+
+    assert snapshot.other_holding_value == Decimal("100")
+    assert "cash_like_holding_accounting_unavailable" not in caveats
+
+
+def test_adapter_excludes_explicit_cash_equivalent_from_holdings_once() -> None:
+    context = _portfolio_context(
+        cash=Decimal("100"),
+        stock_positions=(
+            _stock(
+                "SPAXX",
+                "open_ended_fund",
+                Decimal("100"),
+                instrument_category="money_market_fund",
+                included_in_cash_balance=True,
+            ),
+            _stock("SOXX", "etf", Decimal("50")),
+        ),
+    )
+
+    snapshot, caveats = reviewed_exposure_snapshot_from_context(context)
+
+    assert snapshot.cash_value == Decimal("100")
+    assert snapshot.other_holding_value == Decimal("0")
+    assert [position.symbol for position in snapshot.positions] == ["SOXX"]
+    assert "cash_like_holding_accounting_unavailable" not in caveats
+    before_after, _concentration = build_exposure_evidence_sections(
+        portfolio_context=context,
+        intent=_stock_intent(symbol="NVDA", quantity=Decimal("1"), price=Decimal("10")),
+    )
+    assert before_after.availability == "available"
+
+
+def test_adapter_preserves_ordinary_other_holding_in_exposure_denominator() -> None:
+    context = _portfolio_context(
+        cash=Decimal("100"),
+        stock_positions=(
+            _stock("SOXX", "etf", Decimal("900")),
+            _stock(
+                "VMFXX",
+                "mutual_fund",
+                Decimal("125"),
+                instrument_category="money_market_fund",
+                account_cash_role="ordinary_holding",
+            ),
+        ),
+    )
+    snapshot, caveats = reviewed_exposure_snapshot_from_context(context)
+    before_after, _concentration = build_exposure_evidence_sections(
+        portfolio_context=context,
+        intent=_stock_intent(symbol="NVDA", quantity=Decimal("1"), price=Decimal("10")),
+        classification_context=ClassificationExecutionContext(
+            client=_FakeProfileClient({"NVDA": {"sector": "Technology", "industry": "Semiconductors"}}),
+            live_enabled=True,
+        ),
+    )
+
+    assert snapshot.other_holding_value == Decimal("125")
+    assert snapshot.other_holding_position_count == 1
+    assert "cash_like_holding_accounting_unavailable" not in caveats
+    assert before_after.availability == "available"
+    assert "VMFXX |" not in " ".join(before_after.detail_labels)
+    assert "$125 | 11.1% | $0 | $125 | 11.1%." in " ".join(before_after.detail_labels)
 
 
 def test_adapter_degrades_option_trade_intent_without_engine_failure() -> None:
@@ -205,6 +363,7 @@ def _safe_section_payload(section) -> bool:
 def _portfolio_context(
     *,
     cash: Decimal | None,
+    cash_balance_relationship: str = "unknown",
     stock_positions: tuple[StockPositionContext, ...] = (),
     option_positions: tuple[OptionPositionContext, ...] = (),
 ) -> PortfolioReviewContext:
@@ -227,6 +386,7 @@ def _portfolio_context(
                 data_freshness_status="fresh",
                 as_of=generated,
                 source="synthetic_test",
+                cash_balance_relationship=cash_balance_relationship,
             )
         ),
         stock_positions=stock_positions,
@@ -234,7 +394,16 @@ def _portfolio_context(
     )
 
 
-def _stock(symbol: str, asset_type: str, market_value: Decimal | None) -> StockPositionContext:
+def _stock(
+    symbol: str,
+    asset_type: str,
+    market_value: Decimal | None,
+    *,
+    instrument_category: str = "unknown",
+    account_cash_role: str = "unconfirmed",
+    account_cash_role_basis: str | None = None,
+    included_in_cash_balance: bool | None = None,
+) -> StockPositionContext:
     generated = datetime(2026, 7, 8, 15, 0, tzinfo=UTC)
     return StockPositionContext(
         symbol=symbol,
@@ -244,6 +413,10 @@ def _stock(symbol: str, asset_type: str, market_value: Decimal | None) -> StockP
         data_freshness_status="fresh",
         as_of=generated,
         source="synthetic_test",
+        instrument_category=instrument_category,
+        account_cash_role=account_cash_role,
+        account_cash_role_basis=account_cash_role_basis,
+        included_in_cash_balance=included_in_cash_balance,
     )
 
 

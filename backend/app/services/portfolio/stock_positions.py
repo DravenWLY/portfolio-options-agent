@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.models.account import Account
 from app.models.stock_position import StockPosition
 from app.schemas.stock_position import StockPositionCreate
+from app.services.portfolio.position_classification import classify_position
 
 
 def account_exists(db: Session, account_id: UUID) -> bool:
@@ -16,10 +17,15 @@ def create_stock_position(db: Session, account_id: UUID, payload: StockPositionC
     if not account_exists(db, account_id):
         return None
 
+    classification = classify_position(symbol=payload.symbol, asset_type=payload.asset_type)
+
     stock_position = StockPosition(
         account_id=account_id,
         symbol=payload.symbol,
         asset_type=payload.asset_type,
+        instrument_category=classification.instrument_category,
+        account_cash_role=classification.account_cash_role,
+        account_cash_role_basis=classification.account_cash_role_basis,
         quantity=payload.quantity,
         cost_basis=payload.cost_basis,
         market_price=payload.market_price,

@@ -34,7 +34,9 @@ from app.schemas.reports import (
     SavedReviewArtifactCreateRequest,
     SavedReviewArtifactRead,
     SavedReviewReportMetadataRead,
+    SavedToolMediatedAuditorRead,
     SavedToolMediatedRoleFindingSetRead,
+    SavedToolMediatedRunArtifactRead,
 )
 from app.schemas.trade_review_workspace import (
     InstrumentIdentityRead,
@@ -1042,6 +1044,81 @@ def test_note_failure_code_rejects_arbitrary_free_form_replacements() -> None:
             warning_codes=(),
             analyst_note_failure_code="free_form_provider_text",
         )
+
+
+def test_note_fact_contract_is_accepted_by_saved_agent_summary_pm_boundary() -> None:
+    summary = SavedAgentTeamSummaryRead(
+        run_status="completed",
+        provider_mode="tool_mediated_mock",
+        role_summaries=(),
+        warning_codes=(),
+        tool_run_artifact=_minimal_pm_run_artifact(pm_gate_failure_code="note_fact_contract"),
+    )
+
+    assert summary.tool_run_artifact is not None
+    assert summary.tool_run_artifact.pm_gate_failure_code == "note_fact_contract"
+
+
+def test_pm_fact_contract_survives_saved_artifact_json_round_trip() -> None:
+    payload = _saved_review_artifact().model_dump(mode="json")
+    payload["agent_summary"]["tool_run_artifact"] = _minimal_pm_run_artifact(
+        pm_gate_failure_code="note_fact_contract"
+    ).model_dump(mode="json")
+
+    restored = SavedReviewArtifactRead.model_validate(payload)
+
+    assert restored.agent_summary is not None
+    assert restored.agent_summary.tool_run_artifact is not None
+    assert restored.agent_summary.tool_run_artifact.pm_gate_failure_code == "note_fact_contract"
+
+
+def test_pm_gate_failure_code_defaults_to_none_for_historical_artifacts() -> None:
+    payload = _saved_review_artifact().model_dump(mode="json")
+    historical_run_artifact = _minimal_pm_run_artifact().model_dump(mode="json")
+    historical_run_artifact.pop("pm_gate_failure_code")
+    payload["agent_summary"]["tool_run_artifact"] = historical_run_artifact
+
+    restored = SavedReviewArtifactRead.model_validate(payload)
+
+    assert restored.agent_summary is not None
+    assert restored.agent_summary.tool_run_artifact is not None
+    assert restored.agent_summary.tool_run_artifact.pm_gate_failure_code is None
+
+
+def test_pm_gate_failure_code_rejects_arbitrary_free_form_replacements() -> None:
+    with pytest.raises(ValidationError):
+        _minimal_pm_run_artifact(pm_gate_failure_code="free_form_provider_text")
+
+
+def _minimal_pm_run_artifact(
+    *,
+    pm_gate_failure_code: str | None = None,
+) -> SavedToolMediatedRunArtifactRead:
+    return SavedToolMediatedRunArtifactRead(
+        artifact_schema_version="p33a_tool_run_freeze_v1",
+        provider_mode="tool_mediated_mock",
+        plan_version="synthetic-plan-v1",
+        audit_version="synthetic-audit-v1",
+        locked_question="Synthetic locked question for schema validation.",
+        dimensions=(),
+        role_plan=(),
+        tool_results=(),
+        audited_findings=(),
+        auditor=SavedToolMediatedAuditorRead(
+            audit_version="synthetic-audit-v1",
+            role_verdicts=(),
+            contradictions=(),
+            dropped_claims=(),
+            repass_triggered=False,
+            eval_flags=(),
+        ),
+        pm_gate_failure_code=pm_gate_failure_code,  # type: ignore[arg-type]
+        open_questions=(),
+        synthesis_evidence_references=(),
+        warning_codes=(),
+        tool_result_count=0,
+        frozen_at=datetime(2026, 8, 10, tzinfo=UTC),
+    )
 
 
 def test_saved_evidence_package_projects_reviewed_account_nickname_without_account_refs() -> None:

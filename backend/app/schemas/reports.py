@@ -88,6 +88,7 @@ N4AnalystAtomFunction = Literal[
 ]
 N4AnalystAtomClaimType = Literal["evidential", "connective", "unknown"]
 P36PmGateFailureCode = Literal[
+    "note_fact_contract",
     "numeric_provenance_blocked",
     "identifier_privacy_blocked",
     "identifier_ambiguous_dropped",

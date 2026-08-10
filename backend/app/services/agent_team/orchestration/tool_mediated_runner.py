@@ -379,6 +379,7 @@ def run_tool_mediated_agent_team(
                 evidence=evidence,
                 registry=registry,
                 market_context=active_market_context,
+                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
             )
             if role_plan.role_name in PUBLIC_ANALYST_ROLES and result.evidence_tier == "agent_safe":
                 result = execute_tool_request(
@@ -386,6 +387,7 @@ def run_tool_mediated_agent_team(
                     evidence=evidence,
                     registry=registry,
                     market_context=active_market_context,
+                    contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                 )
             role_results.append(result)
             tool_results.append(result)
@@ -405,6 +407,7 @@ def run_tool_mediated_agent_team(
                 evidence=evidence,
                 registry=registry,
                 market_context=active_market_context,
+                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
             )
             risk_results.append(result)
             tool_results.append(result)
@@ -422,6 +425,7 @@ def run_tool_mediated_agent_team(
                     evidence=evidence,
                     registry=registry,
                     market_context=active_market_context,
+                    contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                 )
                 role_results.append(result)
                 tool_results.append(result)
@@ -537,6 +541,7 @@ def run_tool_mediated_agent_team(
                 evidence=evidence,
                 registry=registry,
                 market_context=active_market_context,
+                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
             )
             pm_initial_results.append(result)
             tool_results.append(result)
@@ -823,6 +828,7 @@ def _run_p36_risk_loop(
                         evidence=evidence,
                         registry=registry,
                         market_context=market_context,
+                        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                     )
                 )
                 executed += 1
@@ -1039,6 +1045,7 @@ def _run_p36_public_role_loop(
                             evidence=evidence,
                             registry=registry,
                             market_context=market_context,
+                            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                         )
                     )
                 executed += 1
@@ -2216,6 +2223,7 @@ def _run_p36_pm_loop(
                         evidence=evidence,
                         registry=registry,
                         market_context=market_context,
+                        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                     )
                 )
                 executed += 1
@@ -2514,7 +2522,12 @@ def _live_provider_request(
 
 
 def _prompt_tool_result_envelope(result: ToolResult) -> dict[str, object]:
-    if result.contract_version == "p36_calc_envelope_v1":
+    if result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS:
+        # Every supported calculation version uses the REVIEWED calculation
+        # envelope, never the generic one. A literal v1 check sent v2 results
+        # down the generic path with allow_p36_calculation_values False, so
+        # validate_tool_payload rejected their values and the prompt lost its
+        # entire evidence envelope.
         return _p36_calculation_prompt_envelope(result)
     envelope = {
         "tool_name": result.tool_name,
@@ -2533,7 +2546,7 @@ def _prompt_tool_result_envelope(result: ToolResult) -> dict[str, object]:
     validate_tool_payload(
         envelope,
         label="live provider prompt tool result envelope",
-        allow_p36_calculation_values=result.contract_version == "p36_calc_envelope_v1",
+        allow_p36_calculation_values=result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS,
     )
     return envelope
 

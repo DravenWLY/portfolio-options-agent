@@ -19,7 +19,12 @@ from app.services.agent_team.tools import (
     ToolResult,
     validate_tool_payload,
 )
-from app.services.reports.display_labels import DISPLAY_TOKEN_BLOCKED_FLAG, display_label_for_code, find_internal_display_tokens
+from app.services.reports.display_labels import (
+    DISPLAY_TOKEN_BLOCKED_FLAG,
+    display_label_for_code,
+    find_internal_display_tokens,
+    p36_instance_display_labels,
+)
 from app.services.market_data.models import FreshnessStatus
 
 # T17A-F3: the freshness vocabulary is imported from the canonical market-data
@@ -283,15 +288,29 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
                 continue
             seen_slots.add(identity)
             deduped_rows.append(row)
-        fact_labels = tuple(
-            {
+        # A calculation slot is labeled per INSTANCE. Keying the label on fact_key
+        # alone gives three macro series three identical labels, which is the
+        # mislabeling failure surviving intact behind correct provenance. A slot
+        # the instance labeller fails closed on carries NO display_label at all,
+        # so a consumer must handle its absence rather than receive a guess.
+        instance_labels = p36_instance_display_labels(result.tool_name, deduped_rows)
+
+        def _labeled(row: dict[str, str]) -> dict[str, str]:
+            slot_id = row.get("slot_id")
+            if not slot_id:
+                label = display_label_for_code(row["fact_key"])
+            elif slot_id in instance_labels:
+                label = instance_labels[slot_id]
+            else:
+                label = ""
+            return {
                 "fact_key": row["fact_key"],
-                "display_label": display_label_for_code(row["fact_key"]),
+                **({"display_label": label} if label else {}),
                 "value_label": row["value_label"],
-                **({"slot_id": row["slot_id"]} if row.get("slot_id") else {}),
+                **({"slot_id": slot_id} if slot_id else {}),
             }
-            for row in deduped_rows
-        )
+
+        fact_labels = tuple(_labeled(row) for row in deduped_rows)
     else:
         deduped = tuple(dict.fromkeys(tuple((row["fact_key"], row["value_label"]) for row in rows)))
         fact_labels = tuple(

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from app.services.agent_team.tools.envelopes import (
+    P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS,
     TOOL_AVAILABILITIES,
     TOOL_DATA_MODES,
     TOOL_EVIDENCE_TIERS,
@@ -197,6 +198,7 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "cash_after_value": "cash after value",
     "cash_before_value": "cash before value",
     "cash_consumption_percent": "cash consumption percentage",
+    "classified_coverage_percent": "classified exposure coverage percentage",
     "close_vs_sma50": "close versus SMA fifty",
     "close_vs_sma200": "close versus SMA two hundred",
     "distance_to_sma50_pct": "distance to SMA fifty",
@@ -242,6 +244,7 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "trade_delta_value": "trade value change",
     "position_count": "position count",
     "current_ratio": "current ratio",
+    "computed_ratio_count": "computed ratio count",
     "annualized_volatility_percent": "Realized volatility (annual basis)",
     "drawdown_peak_date": "drawdown peak date",
     "drawdown_trough_date": "drawdown trough date",
@@ -269,6 +272,7 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "sma_two_hundred": "SMA two hundred",
     "close_vs_sma_fifty": "close versus SMA fifty",
     "close_vs_sma_two_hundred": "close versus SMA two hundred",
+    "quote_vs_latest_completed_close": "frozen quote versus latest completed close",
     "statement_absolute_change": "statement absolute change",
     "statement_change_direction": "statement change direction",
     "statement_current_period": "statement current period",
@@ -345,6 +349,80 @@ def display_label_for_code(code: object) -> str:
         if label:
             return label
     return UNKNOWN_DISPLAY_LABEL if _looks_like_internal_token(token) else token
+
+
+P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS: dict[str, str] = {
+    "calc_macro_series_change": "macro_series_label",
+    "calc_event_window": "event_name",
+    "calc_freshness_inventory": "freshness_inventory_item",
+}
+
+
+def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, object]]) -> dict[str, str]:
+    """Map each v2 calculation slot to a display label qualified by its instance.
+
+    display_label_for_code keys on fact_key alone, so a tool that emits the same
+    fact several times in one result -- three macro series, four filings, every
+    freshness item -- hands back the same label for every instance. The digit is
+    real and its provenance is intact, but the reader cannot tell which series it
+    belongs to, and neither can the model. The discriminator that separates them
+    already exists in slot_id and is withheld from the model for opacity, so the
+    disambiguating information reaches nobody.
+
+    The qualifier is the instance's own descriptor VALUE (the series label, the
+    event name, the inventory item). It is already computed, already offered, and
+    already reader-safe: the reference stays opaque, the description does not.
+
+    Fails closed. A slot whose fact_key has no reviewed label, and a multi-instance
+    slot whose group carries no descriptor, are both absent from the result so the
+    caller omits the row rather than rendering a label it cannot stand behind.
+    """
+
+    multi_instance = P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS.get(tool_name, frozenset())
+    descriptor_key = P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS.get(tool_name)
+
+    materialized: list[tuple[str, str, str]] = []
+    for row in rows:
+        slot_id = row.get("slot_id")
+        fact_key = row.get("fact_key")
+        value_label = row.get("value_label")
+        if isinstance(slot_id, str) and isinstance(fact_key, str) and isinstance(value_label, str):
+            materialized.append((slot_id, fact_key, value_label))
+
+    descriptors: dict[str, str] = {}
+    for slot_id, fact_key, value_label in materialized:
+        if fact_key == descriptor_key and fact_key in multi_instance:
+            descriptors[slot_id.removeprefix(f"{fact_key}__")] = value_label
+
+    # Two instances can carry the same descriptor value -- two 8-K filings in one
+    # window. Their labels stay true but stop being unique, so add an ordinal
+    # drawn from sorted discriminator order. The ordinal is derived from slot
+    # identity and is stable for the same result; it is a display tie-break and
+    # never an identity for resolution.
+    qualifiers: dict[str, str] = {}
+    by_value: dict[str, list[str]] = {}
+    for discriminator, value_label in descriptors.items():
+        by_value.setdefault(value_label, []).append(discriminator)
+    for value_label, discriminators in by_value.items():
+        if len(discriminators) == 1:
+            qualifiers[discriminators[0]] = value_label
+            continue
+        for ordinal, discriminator in enumerate(sorted(discriminators), start=1):
+            qualifiers[discriminator] = f"{value_label} #{ordinal}"
+
+    labels: dict[str, str] = {}
+    for slot_id, fact_key, _ in materialized:
+        base = FACT_DISPLAY_LABELS.get(fact_key)
+        if base is None:
+            continue
+        if fact_key not in multi_instance:
+            labels[slot_id] = base
+            continue
+        qualifier = qualifiers.get(slot_id.removeprefix(f"{fact_key}__"))
+        if qualifier is None:
+            continue
+        labels[slot_id] = f"{base} ({qualifier})"
+    return labels
 
 
 def display_labels_for_codes(codes: Iterable[object]) -> DisplayLabelResult:

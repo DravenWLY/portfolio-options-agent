@@ -2348,7 +2348,9 @@ class AgentTeamReportRead(BaseModel):
         include_final_synthesis: bool = True,
     ) -> "AgentTeamReportRead":
         evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
-        built_at = datetime.now(tz=artifact.saved_at.tzinfo)
+        # This is a projection of frozen evidence, not a new generation run.
+        # Reuse the artifact timestamp so list/detail readback is byte-stable.
+        built_at = artifact.saved_at
         if artifact.agent_summary is None:
             return cls(
                 report_status="source_snapshot",

@@ -2528,6 +2528,17 @@ def test_agent_team_report_read_projection_is_frozen_and_byte_stable(monkeypatch
     assert first.final_synthesis == second.final_synthesis
 
 
+def test_agent_team_report_read_projection_freezes_built_timestamp_and_serialization() -> None:
+    artifact = _saved_review_artifact()
+
+    first = AgentTeamReportRead.from_saved_review_artifact(artifact)
+    second = AgentTeamReportRead.from_saved_review_artifact(artifact)
+
+    assert first.report_built_at == artifact.saved_at
+    assert second.report_built_at == artifact.saved_at
+    assert first.model_dump(mode="json") == second.model_dump(mode="json")
+
+
 def test_agent_team_report_read_preserves_historical_embedded_analyst_text_without_rerun(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

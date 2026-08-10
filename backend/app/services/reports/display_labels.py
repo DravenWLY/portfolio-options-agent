@@ -357,6 +357,15 @@ P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS: dict[str, str] = {
     "calc_freshness_inventory": "freshness_inventory_item",
 }
 
+# Ordinal ordering source for instances whose descriptor VALUES collide. Empty
+# means sorted-discriminator order, which is arbitrary and therefore carries the
+# weaker claim: "#1" and "#2" assert DISTINCTNESS and nothing else -- not
+# chronology, not rank. Naming a fact key here orders the ordinal by that fact's
+# value instead, which is reader-meaningful and changes what the marker asserts.
+# calc_event_window is the cheap candidate: its instances carry their own
+# event_date. Populating this is Claude H's call, not the renderer's.
+P36_CALC_INSTANCE_ORDER_FACT_KEYS: dict[str, str] = {}
+
 
 def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, object]]) -> dict[str, str]:
     """Map each v2 calculation slot to a display label qualified by its instance.
@@ -395,10 +404,20 @@ def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, obje
             descriptors[slot_id.removeprefix(f"{fact_key}__")] = value_label
 
     # Two instances can carry the same descriptor value -- two 8-K filings in one
-    # window. Their labels stay true but stop being unique, so add an ordinal
-    # drawn from sorted discriminator order. The ordinal is derived from slot
-    # identity and is stable for the same result; it is a display tie-break and
-    # never an identity for resolution.
+    # window. Their labels stay true but stop being unique, so add an ordinal. It
+    # is a DISTINCTNESS marker: it claims the instances differ and claims nothing
+    # about their order. Sorted-discriminator order is arbitrary by design so that
+    # nothing can build order semantics on it; naming an order fact key opts a
+    # tool into reader-meaningful order instead. Either way the ordinal is derived
+    # from slot identity, never from emission position, and is never an identity
+    # for resolution.
+    order_key = P36_CALC_INSTANCE_ORDER_FACT_KEYS.get(tool_name)
+    order_values: dict[str, str] = {}
+    if order_key is not None:
+        for slot_id, fact_key, value_label in materialized:
+            if fact_key == order_key:
+                order_values[slot_id.removeprefix(f"{fact_key}__")] = value_label
+
     qualifiers: dict[str, str] = {}
     by_value: dict[str, list[str]] = {}
     for discriminator, value_label in descriptors.items():
@@ -407,7 +426,8 @@ def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, obje
         if len(discriminators) == 1:
             qualifiers[discriminators[0]] = value_label
             continue
-        for ordinal, discriminator in enumerate(sorted(discriminators), start=1):
+        ordered = sorted(discriminators, key=lambda item: (order_values.get(item, ""), item))
+        for ordinal, discriminator in enumerate(ordered, start=1):
             qualifiers[discriminator] = f"{value_label} #{ordinal}"
 
     labels: dict[str, str] = {}

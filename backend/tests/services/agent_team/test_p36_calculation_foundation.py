@@ -4487,7 +4487,14 @@ def test_p36_k2b_active_lane_prompt_labels_stay_safe_for_document_rendering() ->
         for result in (*public_state.tool_results, *risk_state.tool_results)
         for label in prompt_fact_labels_for_tool_result(result)
     )
-    display_labels = tuple(label["display_label"] for label in fact_labels)
+    # BEHAVIOURAL, not a fixture flip: on the v2 projection a row the backend cannot
+    # describe now carries NO display_label rather than the UNKNOWN placeholder, so
+    # absence stays the fail-closed signal and part 4 cannot offer a real date under
+    # "Unlabeled review detail." v1 keeps the placeholder -- its rows carry no
+    # slot_id and are structurally non-offerable, and changing v1 prompt text belongs
+    # with the prompt version bump. This test audits the labels that ARE rendered; a
+    # row with none renders nothing and cannot carry unsafe text.
+    display_labels = tuple(label["display_label"] for label in fact_labels if "display_label" in label)
 
     assert display_labels
     validate_agent_team_report_output(

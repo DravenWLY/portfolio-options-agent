@@ -21,6 +21,7 @@ from app.services.agent_team.tools import (
 )
 from app.services.reports.display_labels import (
     DISPLAY_TOKEN_BLOCKED_FLAG,
+    UNKNOWN_DISPLAY_LABEL,
     display_label_for_code,
     find_internal_display_tokens,
     p36_instance_display_labels,
@@ -298,7 +299,13 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
         def _labeled(row: dict[str, str]) -> dict[str, str]:
             slot_id = row.get("slot_id")
             if not slot_id:
+                # A synthetic projection key with no reviewed entry resolves to the
+                # UNKNOWN placeholder. Carrying it would be worse than carrying
+                # nothing: absence is the fail-closed signal every consumer reads,
+                # and a placeholder is a present-but-empty description.
                 label = display_label_for_code(row["fact_key"])
+                if label == UNKNOWN_DISPLAY_LABEL:
+                    label = ""
             elif slot_id in instance_labels:
                 label = instance_labels[slot_id]
             else:
@@ -323,6 +330,26 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
         allow_p36_calculation_values=result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS,
     )
     return fact_labels
+
+
+def p36_offerable_fact_rows(fact_labels: tuple[dict[str, str], ...]) -> tuple[dict[str, str], ...]:
+    """Select the rows that may become model-facing fact references.
+
+    Offerability is STRUCTURAL, not a denylist of key names. A row qualifies only
+    if it carries a declared calculation slot and a description the backend stands
+    behind. Synthetic projection keys -- availability_category, freshness_category,
+    as_of_date, the unbounded calculation_as_of_label_N family -- are not
+    calculation slots and so are excluded by construction, without anyone having to
+    remember to add the next one to a list. This mirrors _N4_SYNTHETIC_FACT_KEYS in
+    the runner's import-time validator, which rejects the same class as evidence
+    anchors.
+
+    Requiring display_label makes the two fail-closed paths in
+    p36_instance_display_labels do double duty: a fact the backend cannot describe
+    is a fact it will not offer.
+    """
+
+    return tuple(row for row in fact_labels if row.get("slot_id") and row.get("display_label"))
 
 
 def _structure_contract_flag(*, role_name: str, markdown: str) -> str | None:

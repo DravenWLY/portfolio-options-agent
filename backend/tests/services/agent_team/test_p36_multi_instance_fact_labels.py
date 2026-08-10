@@ -19,16 +19,22 @@ import pytest
 
 from tests.services.agent_team import test_p36_calculation_foundation as foundation
 
-from app.services.agent_team.auditing.live_report_gates import prompt_fact_labels_for_tool_result
+from app.services.agent_team.auditing.live_report_gates import (
+    p36_offerable_fact_rows,
+    prompt_fact_labels_for_tool_result,
+)
 from app.services.agent_team.tools import ToolRequest, default_tool_registry, execute_tool_request
 from app.services.agent_team.tools.envelopes import (
     P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS,
     P36_CALC_SLOT_FACT_KEYS,
+    P36_CALC_TOOL_CONTRACT_VERSION_V1,
     P36_CALC_TOOL_CONTRACT_VERSION_V2,
 )
 from app.services.reports.display_labels import (
     INTERNAL_DISPLAY_TOKEN_RE,
+    UNKNOWN_DISPLAY_LABEL,
     P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS,
+    P36_CALC_INSTANCE_ORDER_FACT_KEYS,
     p36_instance_display_labels,
 )
 
@@ -156,3 +162,107 @@ def test_composed_labels_carry_no_internal_token() -> None:
                 continue
             assert INTERNAL_DISPLAY_TOKEN_RE.search(label) is None, f"{label!r} carries an internal token"
             assert "evslot_" not in label and "__" not in label
+
+
+def test_a_synthetic_projection_key_is_never_offerable() -> None:
+    """calculation_as_of_label_N is added with no slot_id, so it took the
+    not-a-slot branch and carried the UNKNOWN placeholder as its description --
+    present, not absent. Part 4 is what makes the projection model-facing, and the
+    obvious wiring reuses it, which would hand the model a placeholder description
+    attached to a real date.
+
+    Excluded by CONSTRUCTION rather than by name: the _N family is unbounded, so a
+    prefix denylist would miss the next synthetic key.
+    """
+
+    fact_labels = _live_fact_labels("risk_management_agent", "calc_freshness_inventory")
+    synthetic = [row for row in fact_labels if row["fact_key"].startswith("calculation_as_of_label_")]
+    assert synthetic, "fixture no longer emits the synthetic as-of keys; this guard is now vacuous"
+
+    for row in synthetic:
+        assert "display_label" not in row, f"{row['fact_key']} carries a placeholder description"
+        assert "slot_id" not in row
+
+    offerable = p36_offerable_fact_rows(fact_labels)
+    assert offerable, "no offerable rows at all; the rule is over-selecting"
+    for row in offerable:
+        assert not row["fact_key"].startswith("calculation_as_of_label_")
+
+
+@pytest.mark.parametrize(
+    ("role_name", "tool"),
+    (("news_analyst", "calc_event_window"), ("risk_management_agent", "calc_freshness_inventory")),
+)
+def test_offerable_rows_are_declared_slots_carrying_a_description(role_name: str, tool: str) -> None:
+    fact_labels = _live_fact_labels(role_name, tool)
+    offerable = p36_offerable_fact_rows(fact_labels)
+
+    assert offerable
+    for row in offerable:
+        assert row["slot_id"], "an offerable row must carry its declared slot"
+        assert row["display_label"], "an offerable row must carry a description the backend stands behind"
+        assert row["fact_key"] in P36_CALC_SLOT_FACT_KEYS[tool]
+
+    # Every synthetic key the projection adds is outside the declared vocabulary,
+    # so the structural rule and the declared vocabulary agree without either
+    # naming the other.
+    excluded = {row["fact_key"] for row in fact_labels} - {row["fact_key"] for row in offerable}
+    assert excluded, "nothing was excluded; the fixture no longer exercises synthetic keys"
+    assert not excluded & set(P36_CALC_SLOT_FACT_KEYS[tool])
+
+
+def test_the_ordinal_asserts_distinctness_and_not_order() -> None:
+    """Sorted-discriminator order is arbitrary BY DESIGN so nothing can build
+    chronology or rank on "#1"/"#2". Naming an order fact key is the documented
+    opt-in to reader-meaningful order, and it is Claude H's call, not the
+    renderer's -- so the map ships empty.
+    """
+
+    assert P36_CALC_INSTANCE_ORDER_FACT_KEYS == {}, (
+        "an order source was populated; the ordinal now asserts order and the "
+        "contract wording must say so"
+    )
+
+    early, late = "evslot_" + "f" * 32, "evslot_" + "a" * 32
+    rows = [
+        _row("event_name", "8-K", early),
+        _row("event_date", "2026-01-04", early),
+        _row("event_name", "8-K", late),
+        _row("event_date", "2026-09-30", late),
+    ]
+    labels = p36_instance_display_labels("calc_event_window", rows)
+
+    # The EARLIER date sorts second here. That is the point: the ordinal follows
+    # slot identity, not the calendar, so a reader who infers chronology is wrong
+    # and the contract must not let them.
+    assert labels[f"event_date__{late}"] == "event date (8-K #1)"
+    assert labels[f"event_date__{early}"] == "event date (8-K #2)"
+
+
+def test_v2_never_carries_the_unknown_placeholder_and_v1_still_does() -> None:
+    """The placeholder survives on v1, and that asymmetry is deliberate.
+
+    v1 rows carry no slot_id, so p36_offerable_fact_rows rejects every one of them
+    and the part 4 leak cannot occur through v1 -- the v1 precondition already
+    blocks Track 3a there outright. Changing v1 projection text would move prompt
+    bytes on the currently active lane, which belongs with the prompt version bump.
+    Pinned here so the asymmetry is a recorded decision rather than an oversight.
+    """
+
+    request = ToolRequest(tool_name="calc_freshness_inventory", requesting_role="risk_management_agent")
+    evidence = foundation._public_calculation_evidence(include_eod=True)
+    registry = default_tool_registry()
+
+    v2_rows = prompt_fact_labels_for_tool_result(
+        execute_tool_request(request, evidence=evidence, registry=registry, contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2)
+    )
+    v1_rows = prompt_fact_labels_for_tool_result(
+        execute_tool_request(request, evidence=evidence, registry=registry, contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V1)
+    )
+
+    assert not any(row.get("display_label") == UNKNOWN_DISPLAY_LABEL for row in v2_rows)
+    assert any(row.get("display_label") == UNKNOWN_DISPLAY_LABEL for row in v1_rows), (
+        "v1 stopped carrying the placeholder; if that was intended, the prompt "
+        "version bump and byte parity must be re-established with it"
+    )
+    assert p36_offerable_fact_rows(v1_rows) == (), "a v1 row became offerable without a declared slot"

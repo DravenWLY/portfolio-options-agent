@@ -222,18 +222,31 @@ unreviewed `fact_key`, and a group with no descriptor, both yield **no
 `display_label` key at all**, so a consumer must handle absence rather than
 receive a guess.
 
-### 9.1 One judgment call for Claude G
+### 9.1 The ordinal — approved, with a constraint on what it asserts
 
 Two instances can share a descriptor value — two 8-K filings in one window. Their
-labels stay *true* but stop being *unique*, so a group whose descriptor value
-collides gets an ordinal drawn from **sorted discriminator order**:
-`event date (8-K #1)`, `event date (8-K #2)`. Stable for a given result and
-derived from slot identity, not from emission position — it is a display
-tie-break and never an identity for resolution.
+labels stay *true* but stop being *unique*, so a collided group gets an ordinal:
+`event date (8-K #1)`, `event date (8-K #2)`.
 
-This was not in the instruction. The alternative is to leave collided instances
-sharing a label, which is an ambiguity rather than a mislabel (both labels are
-correct). Ruling wanted.
+**Claude G approved it and corrected my case against it.** I had argued the
+ordinal risks asserting more than the system knows. The doctrine cuts both ways:
+*a label must not assert more than the system knows in either direction*. Two rows
+both reading `event date (8-K)` assert we **cannot** separate them when slot
+identity can, and leave the reader unable to tell two filings from one duplicated
+row. The ordinal claims distinctness and nothing more, and distinctness is true.
+
+**Constraint (required).** `#1`/`#2` reads as chronological or ranked. It is
+neither. It is a **distinctness marker with no order semantics**, and the contract
+must say so, so that nothing downstream builds on it. Sorted-discriminator order
+is arbitrary *by design* — the test pins a case where the earlier date sorts
+second, so an order assumption fails loudly rather than quietly holding.
+
+`P36_CALC_INSTANCE_ORDER_FACT_KEYS` ships **empty**. Naming a fact key there opts
+a tool into reader-meaningful order — `calc_event_window` is the cheap candidate
+since its instances carry their own `event_date`. That removes the misreading
+instead of disclaiming it, and it is **Claude H's pick, not the renderer's**. If
+it is taken, the marker stops being distinctness-only and the contract wording
+changes with it.
 
 ### 9.2 Descriptor rows are qualified too
 
@@ -256,10 +269,53 @@ prints the same label repeatedly and cannot distinguish the instances either.
 **For those 13 there is no backstop at all** — neither surface can tell the reader
 which series a figure belongs to.
 
-The fix is one line: `_render_values` takes the same
-`p36_instance_display_labels` mapping the projection now uses. It is **not
-applied**, because it changes reader-facing standalone summary text and that is a
-product decision rather than a gate correction. Awaiting Claude G's ruling.
+### 10.1 Ruling 2 accepted, and then BLOCKED by a fact neither of us had
+
+Claude G ruled: apply the fix, it is not a product decision, the reader-facing
+surface must not print `recency` twice with different ages. Accepted. It does not
+work, and the reason matters more than the fix.
+
+**The standalone path runs at v1, and v1 has no discriminator.**
+`build_deterministic_standalone_summary_check` calls `execute_tool_request`
+without `contract_version` (`deterministic_standalone.py:99` and `:106`), so
+`_project_calculation_contract_version` (`executors.py:100`) **strips `slot_id`
+from every row** on the way out. Verified: all 15 standalone results are
+`p36_calc_envelope_v1` and their rows are `{fact_key, value_label, unit_label}`.
+
+`p36_instance_display_labels` groups by the discriminator inside `slot_id`. Given
+v1 rows it has nothing to group by and correctly returns nothing — so wiring it
+into `_render_values` would not disambiguate the table, it would **empty it**.
+
+Confirmed BEFORE text, `calc_freshness_inventory` for the risk role:
+
+```
+Frozen values: freshness inventory item: Public Technical Context: Not reviewed
+(label); freshness inventory item: Public market context: Synthetic frozen
+end-of-day window (label); recency: 257 days old (recency); ...
+```
+
+Two items, then one `recency`. A reader can only guess which item is 257 days
+old, and adjacency is the only cue — which is the positional-identity defect in a
+renderer.
+
+### 10.2 The two real options
+
+1. **Run the standalone path at v2** — literally
+   `contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2` at the two call sites; the
+   slot_ids already exist upstream and are being discarded. But that changes the
+   **frozen standalone artifact**: rows gain `slot_id` and `invocation_args`, and
+   v1-retained-unmigrated is a ratified decision. This is Codex B's contract call,
+   not a renderer fix, and it needs fixture classification.
+2. **Leave v1 and record the limitation** — the standalone table cannot
+   disambiguate multi-instance facts at all, which strengthens rather than weakens
+   the §10 ruling: nothing may be retired.
+
+**Not an option: adjacency.** Inferring the grouping from row order would
+reintroduce positional identity — the defect class the slot_id work exists to
+eliminate, and this would be its sixth instance rather than a fix for the fifth.
+
+Recommendation: option 1, as its own reviewed slice owned by Codex B, since the
+information is already computed and only the projection discards it.
 
 ## 11. Ruling log
 
@@ -275,6 +331,29 @@ product decision rather than a gate correction. Awaiting Claude G's ruling.
   runtime branch unreachable.
 - **ASK 3 — label review.** Claude H reviews the 3 new wordings and the 13
   multi-instance labels. List in §12.
+- **Ruling 1 — the ordinal.** Approved as a distinctness marker with **no order
+  semantics**; the contract must say so. Order source ships empty; opting a tool
+  into reader-meaningful order is Claude H's call. §9.1.
+- **Ruling 2 — the standalone table.** Accepted, then blocked: that surface is v1
+  and v1 carries no discriminator. §10.1.
+- **9.2 — uniform qualification.** Kept. No exception for descriptor rows; the
+  grouping invariant is what makes instances legible. Claude H rules on a
+  shortened descriptor form, which is a wording change, not a structural one.
+- **§13 — structural offerability.** Promoted from a someday item to a
+  precondition and implemented. §13.
+
+## 11.1 The v1/v2 asymmetry that remains, deliberately
+
+The UNKNOWN placeholder is removed on the **v2** projection only. v1 still emits
+it. That is a decision, not an oversight, and it is pinned by a test that fails if
+v1 changes silently:
+
+- v1 rows carry no `slot_id`, so `p36_offerable_fact_rows` rejects every one of
+  them. The part 4 leak cannot occur through v1, and the v1 precondition already
+  blocks Track 3a there outright.
+- Changing the v1 projection moves prompt bytes on the **currently active lane**.
+  That belongs with the prompt version bump and its classified fixture diff, not
+  with a label slice.
 
 ## 12. For Claude H — label wordings to review
 
@@ -325,10 +404,33 @@ which is the figure, and a model reading only the label could swap them.
 `macro absolute change` does not say over what period. Neither is fixed by the
 instance qualifier.
 
-## 13. Small item noticed, not acted on
+## 13. Structural offerability (promoted from "small item", implemented)
 
-`calculation_as_of_label_1` / `_2` are projection-only synthetic keys — never
-offerable, since they are not `value_labels` rows — but they do reach
-`fact_labels` and render as `Unlabeled review detail.` They are unbounded (`_N`),
-so a static map cannot cover them. Harmless today; worth a prefix rule if that
-projection ever becomes reader-facing.
+I filed this as a someday item gated on "if that projection ever becomes
+reader-facing." **Claude G promoted it to a precondition of the next slice, and
+was right about the gate: part 4 is what makes the projection model-facing**, and
+the obvious wiring for Codex B is to reuse the projection that already computes
+the label. That hands the model a *placeholder description attached to a real
+date* — the mislabeling failure arriving through the fix for mislabeling.
+
+Two defects, not one:
+
+1. **The placeholder is present, not absent.** `calculation_as_of_label_N` is
+   added at `live_report_gates.py:266` with no `calculation_row` and no
+   `slot_id`, so it took the not-a-slot branch and carried
+   `"Unlabeled review detail."` Absence is the fail-closed signal every consumer
+   reads; a placeholder defeats it while looking like compliance. On v2 the
+   `display_label` key is now **omitted entirely** in that case.
+2. **Offerability was implicit.** Fixed **structurally, not by name**:
+   `p36_offerable_fact_rows` selects only rows carrying a declared calculation
+   slot *and* a description the backend stands behind. Synthetic keys are excluded
+   by construction rather than by a denylist — the `_N` family is unbounded, so a
+   `calculation_as_of_label_` prefix rule would miss the next synthetic key.
+   Same class as `_N4_SYNTHETIC_FACT_KEYS` in the runner's import-time validator.
+
+Requiring `display_label` makes the two fail-closed paths in
+`p36_instance_display_labels` do double duty: **a fact the backend cannot
+describe is a fact it will not offer.**
+
+Codex B's contract must therefore define `display_label` as *possibly absent*,
+and absence must mean *not offerable* rather than *offer it unlabelled*.

@@ -190,7 +190,7 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
 
     rows: list[dict[str, str]] = []
 
-    def add(fact_key: str, value: object, slot_id: str | None = None) -> None:
+    def add(fact_key: str, value: object, slot_id: str | None = None, *, calculation_row: bool = False) -> None:
         if value is None:
             return
         key = _safe_fact_key(fact_key)
@@ -200,6 +200,8 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
         row = {"fact_key": key, "value_label": value_label}
         if slot_id:
             row["slot_id"] = slot_id
+        if calculation_row:
+            row["calculation_row"] = "1"
         rows.append(row)
 
     add("availability_category", result.availability)
@@ -254,7 +256,7 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
             value_label = row.get("value_label")
             if isinstance(fact_key, str) and isinstance(value_label, str):
                 slot_id = row.get("slot_id")
-                add(fact_key, value_label, slot_id if isinstance(slot_id, str) else None)
+                add(fact_key, value_label, slot_id if isinstance(slot_id, str) else None, calculation_row=True)
         for index, as_of_label in enumerate(_as_tuple(payload.get("as_of_labels")), start=1):
             add(f"calculation_as_of_label_{index}", as_of_label)
 
@@ -266,7 +268,17 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
         seen_slots: set[str] = set()
         deduped_rows: list[dict[str, str]] = []
         for row in rows:
-            identity = row.get("slot_id") or row["fact_key"]
+            # Contract section 3: an undeclared slot fails closed. Falling back to
+            # fact_key identity would let two calculation rows sharing a fact_key
+            # collapse to one, losing a row in the opposite direction from the
+            # slot-preserving intent. Synthetic projection keys
+            # (availability_category, freshness_category, as_of_date,
+            # calculation_as_of_label_N) are not calculation slots and keep
+            # fact_key identity.
+            slot_id = row.get("slot_id")
+            if row.get("calculation_row") and not slot_id:
+                raise ValueError("p36 v2 calculation row is missing its declared slot")
+            identity = slot_id or row["fact_key"]
             if identity in seen_slots:
                 continue
             seen_slots.add(identity)

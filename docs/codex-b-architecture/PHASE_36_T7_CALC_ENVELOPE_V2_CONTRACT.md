@@ -107,6 +107,53 @@ space requires a contract amendment and a review of the complete set.
 | `calculation_slot_ref` (`evslot_...`) | Independently random artifact-local alias copied into the calculation-side slot. | Internal frozen carrier and calculation envelope only. | Model/reader/API projections, diagnostics, warnings, logs, and validation-error input echoes. |
 | Model-facing fact reference | Per-projection opaque reference created by Lane B. | Reviewed model evidence payload and in-memory resolution only. | Frozen source carrier identity, calculation alias, reader/API projections, and ordinary logs. |
 
+### 3.2 Model-Facing Reference Grammar And Allocation
+
+The model-facing fact-reference grammar is:
+
+`C{calculation}I{invocation}F{fact}`
+
+The exact current shape is `^C(?:[1-9]|1[0-5])I[1-9][0-9]*F[1-9][0-9]*$`.
+For example, `C3I1F1` identifies one offered fact without carrying its fact key,
+tool name, internal `slot_id`, carrier reference, calculation alias, argument
+name, or argument value. Adding another calculation identifier or changing this
+grammar requires a contract amendment and review.
+
+Allocation is backend-owned and occurs once across the complete role request:
+
+1. The calculation component comes from the single reviewed calculation-ID
+   catalogue. An unknown calculation fails closed; it never receives a shared
+   fallback such as `C0`.
+2. Distinct invocations are grouped by the structured identity
+   `(role_name, tool_name, canonical invocation_args)`. Within each calculation,
+   those identities are sorted canonically and assigned `I1`, `I2`, and so on.
+   The raw identity and argument values are never rendered into the alias.
+3. Within an invocation, validated internal slots are sorted by `slot_id` and
+   assigned `F1`, `F2`, and so on. Input tool-result order and value-row order
+   therefore cannot change the mapping for the same frozen request.
+4. Exact duplicate invocations share one canonical offered namespace because
+   they are interchangeable deterministic calls. If duplicates disagree on
+   their validated result rows, the request fails closed rather than selecting
+   one by position.
+5. Allocation and response resolution consume the same in-memory registry.
+   References are unique within the complete role request. Global-per-run or
+   cross-role uniqueness is neither required nor permitted.
+
+These ordinals are intentionally projection-local. Positional allocation is
+correct at this layer because a model-facing reference needs stability only
+within one request and its response-resolution step. It is not frozen, logged,
+returned through reader/API projections, or reused across runs. This differs
+from internal slot identity, which must remain stable across deterministic
+generation and frozen readback.
+
+Missing or malformed invocation identity, an undeclared or duplicate slot, an
+alias collision, an unknown calculation, or failure to build one total registry
+causes the request to fail closed before provider dispatch with
+`note_fact_contract`. After dispatch, every returned reference must resolve
+exactly once through that registry; unknown, duplicate, unresolved, or multiply
+resolved references are withheld with the same closed code. Neither failure
+path may expose internal identity or render evidence-absence prose.
+
 ## 4. Invocation Identity
 
 Resolution identity is:

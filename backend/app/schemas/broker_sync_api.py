@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.services.broker_import.references import opaque_account_reference
 
 
 class SnapTradeUserRegistrationRequest(BaseModel):
@@ -56,6 +58,11 @@ class BrokerAccountPublicRead(BaseModel):
     last_successful_sync_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def account_reference(self) -> str:
+        return opaque_account_reference(self.id)
 
 
 class BrokerAccountSyncRequest(BaseModel):

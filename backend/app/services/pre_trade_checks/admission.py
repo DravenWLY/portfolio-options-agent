@@ -29,7 +29,7 @@ from app.schemas.pre_trade_checks import (
 )
 from app.schemas.trade_review_workspace import validate_account_reference
 from app.services.agent_team.auditing.v3_value_gates import P36_ROLE_PROMPT_VERSION
-from app.services.trade_review.frontend_read import _opaque_account_reference
+from app.services.broker_import.references import opaque_account_reference
 
 
 CONTENT_WITHHOLD_SUPPRESSION_COOLDOWN_SECONDS: Final[int] = 300
@@ -211,7 +211,7 @@ def _validate_owned_account_selector(
             .with_for_update()
         ).all()
         owned_account = next(
-            (account for account in owned_accounts if _opaque_account_reference(account.id) == account_reference),
+            (account for account in owned_accounts if opaque_account_reference(account.id) == account_reference),
             None,
         )
     except Exception:

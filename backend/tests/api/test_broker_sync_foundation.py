@@ -80,6 +80,7 @@ BROKER_ACCOUNT_PUBLIC_FIELDS = {
     "last_successful_sync_at",
     "created_at",
     "updated_at",
+    "account_reference",
 }
 BROKER_SYNC_SUMMARY_FIELDS = {
     "balance_currency",

@@ -11,6 +11,7 @@ from app.models.broker_sync_run import BrokerSyncRun
 from app.models.pre_trade_check import PreTradeCheckRun
 from app.schemas.trade_review_workspace import validate_account_reference
 from app.services.pre_trade_checks.admission import review_account_digest
+from app.services.broker_import.references import opaque_account_reference
 
 
 class AccountRemovalNotFound(Exception):
@@ -95,7 +96,7 @@ def _locked_owned_broker_account(
         .with_for_update()
     ).all()
     for account in accounts:
-        if _opaque_account_reference(account.id) == account_reference:
+        if opaque_account_reference(account.id) == account_reference:
             return account
     return None
 
@@ -143,9 +144,3 @@ def _locked_account(db: Session, account_id: UUID | None) -> Account | None:
     if account_id is None:
         return None
     return db.scalar(select(Account).where(Account.id == account_id).with_for_update())
-
-
-def _opaque_account_reference(value: object) -> str:
-    from app.services.trade_review.frontend_read import _opaque_account_reference as project_reference
-
-    return project_reference(value)

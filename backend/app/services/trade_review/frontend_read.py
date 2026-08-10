@@ -19,6 +19,7 @@ from app.models.option_contract import OptionContract
 from app.models.option_position import OptionPosition
 from app.models.stock_position import StockPosition
 from app.services.broker_import.statuses import DATA_FRESHNESS_STATUSES
+from app.services.broker_import.references import opaque_account_reference
 from app.schemas.actionability import (
     ActionabilityReason,
     BrokerSnapshotMetadata,
@@ -2761,7 +2762,7 @@ def _account_kind_label(account_type: str) -> str:
 
 
 def _opaque_account_reference(value: object) -> str:
-    return f"acctref_{_opaque_digest(value)}"
+    return opaque_account_reference(value)
 
 
 def _opaque_scope_reference(value: object) -> str:

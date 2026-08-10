@@ -13,6 +13,7 @@ import re
 from typing import Any, get_args
 
 from app.services.agent_team.tools import (
+    P36_CALC_TOOL_CONTRACT_VERSION_V2,
     P36_CALC_TOOL_CONTRACT_VERSIONS,
     TOOL_AVAILABILITIES,
     ToolResult,
@@ -189,14 +190,17 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
 
     rows: list[dict[str, str]] = []
 
-    def add(fact_key: str, value: object) -> None:
+    def add(fact_key: str, value: object, slot_id: str | None = None) -> None:
         if value is None:
             return
         key = _safe_fact_key(fact_key)
         value_label = str(value).strip()
         if not key or not value_label:
             return
-        rows.append({"fact_key": key, "value_label": value_label})
+        row = {"fact_key": key, "value_label": value_label}
+        if slot_id:
+            row["slot_id"] = slot_id
+        rows.append(row)
 
     add("availability_category", result.availability)
     add("freshness_category", _prompt_freshness_category(result.freshness))
@@ -249,15 +253,39 @@ def prompt_fact_labels_for_tool_result(result: ToolResult) -> tuple[dict[str, st
             fact_key = row.get("fact_key")
             value_label = row.get("value_label")
             if isinstance(fact_key, str) and isinstance(value_label, str):
-                add(fact_key, value_label)
+                slot_id = row.get("slot_id")
+                add(fact_key, value_label, slot_id if isinstance(slot_id, str) else None)
         for index, as_of_label in enumerate(_as_tuple(payload.get("as_of_labels")), start=1):
             add(f"calculation_as_of_label_{index}", as_of_label)
 
-    deduped = tuple(dict.fromkeys(tuple((row["fact_key"], row["value_label"]) for row in rows)))
-    fact_labels = tuple(
-        {"fact_key": key, "display_label": display_label_for_code(key), "value_label": value}
-        for key, value in deduped
-    )
+    # v2 deduplicates by slot_id so two distinct slots carrying identical
+    # fact_key and value_label both survive -- multi-instance facts routinely do,
+    # and collapsing them loses an instance silently. v1 keeps its historical
+    # (fact_key, value_label) collapse so frozen readback stays byte-stable.
+    if result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2:
+        seen_slots: set[str] = set()
+        deduped_rows: list[dict[str, str]] = []
+        for row in rows:
+            identity = row.get("slot_id") or row["fact_key"]
+            if identity in seen_slots:
+                continue
+            seen_slots.add(identity)
+            deduped_rows.append(row)
+        fact_labels = tuple(
+            {
+                "fact_key": row["fact_key"],
+                "display_label": display_label_for_code(row["fact_key"]),
+                "value_label": row["value_label"],
+                **({"slot_id": row["slot_id"]} if row.get("slot_id") else {}),
+            }
+            for row in deduped_rows
+        )
+    else:
+        deduped = tuple(dict.fromkeys(tuple((row["fact_key"], row["value_label"]) for row in rows)))
+        fact_labels = tuple(
+            {"fact_key": key, "display_label": display_label_for_code(key), "value_label": value}
+            for key, value in deduped
+        )
     validate_tool_payload(
         {"fact_labels": fact_labels},
         label="live provider prompt fact labels",

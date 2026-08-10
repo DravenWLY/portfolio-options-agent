@@ -119,6 +119,7 @@ _OUTCOME_CODES = frozenset(
         "note_unparseable",
         "note_field_empty",
         "note_redundancy_floor",
+        "note_fact_contract",
         "note_clause_punctuation",
         "note_verify_form",
         "no_facts_number",

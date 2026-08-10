@@ -50,6 +50,9 @@ from app.services.agent_team.tools import (
     P36_CALC_TOOL_NAMES,
     TOOL_PROHIBITED_PHRASES,
     P36_CALC_TOOL_CONTRACT_VERSION,
+    P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    P36_CALC_TOOL_CONTRACT_VERSIONS,
+    P36_CALC_EVENT_SLOT_SUFFIX_RE,
     SEC_RAW_PATH_OR_FILE_RE,
 )
 from app.services.agent_team.tools import (
@@ -441,7 +444,7 @@ def run_tool_mediated_agent_team(
                     registry=registry,
                     provider=llm_provider,
                     market_context=active_market_context,
-                )
+                    )
             elif finding.role_name in P36_PUBLIC_ROLE_CALC_TOOL_IDS and p36_public_live_enabled:
                 live_finding, loop_results, loop_runs = _run_p36_public_role_loop(
                     finding,
@@ -450,7 +453,7 @@ def run_tool_mediated_agent_team(
                     registry=registry,
                     provider=llm_provider,
                     market_context=active_market_context,
-                )
+                    )
             else:
                 p36_findings.append(finding)
                 continue
@@ -1541,6 +1544,12 @@ _N4_FUNCTION_SECTION_INDEX: dict[tuple[str, str], int] = {
 # key-shaped matcher would let model-authored junk fall through to masking and be
 # laundered into validated prose, which is the injection-shaped failure.
 _N4_MAX_SENTENCES_PER_FUNCTION = 2
+# Track 3 requires a v2 calculation envelope. Its own closed code, NOT an alias
+# of the structure flag: the audit trail has to distinguish "wrong envelope
+# version" or "unresolved/ambiguous fact reference" from a structure failure.
+# It must never be rendered as prose claiming the evidence was absent -- the
+# evidence may exist and merely lack slot identity.
+_N4_FACT_CONTRACT_WITHHELD_CODE = "note_fact_contract"
 _N4_FACT_SENTINEL_RE = re.compile(r"\{\{[^{}]*\}\}")
 _N4_FACT_SENTINEL_DELIMITERS = ("{{", "}}")
 _N4_FACT_MASK_TOKEN = "value"
@@ -1581,6 +1590,89 @@ def n4_contains_fact_sentinel_residue(markdown: str) -> bool:
     return any(delimiter in markdown for delimiter in _N4_FACT_SENTINEL_DELIMITERS)
 
 
+def n4_resolve_calculation_result(
+    role_name: str,
+    tool_name: str,
+    pinned_args: tuple[tuple[str, str], ...],
+    role_results: tuple[ToolResult, ...],
+) -> ToolResult | None:
+    """Resolve by (role_name, tool_name, canonical invocation_args).
+
+    First-match on tool_name alone is positional: with the same tool invoked
+    twice under different arguments it returns whichever landed first, so a
+    binding pinned to one dimension could render another's values. Exact
+    duplicate invocations are semantically identical deterministic calls and
+    remain interchangeable; a different argument set is a distinct invocation and
+    must never be shadowed.
+    """
+
+    expected = dict(pinned_args)
+    fallback: ToolResult | None = None
+    for candidate in role_results:
+        if candidate.role_name != role_name or candidate.tool_name != tool_name:
+            continue
+        if candidate.contract_version != P36_CALC_TOOL_CONTRACT_VERSION_V2:
+            # v1 carries no invocation identity; keep the historical first match
+            # so frozen readback is unchanged.
+            if fallback is None:
+                fallback = candidate
+            continue
+        invocation_args = candidate.summary_payload.get("invocation_args")
+        if not isinstance(invocation_args, dict):
+            continue
+        if {str(key): str(value) for key, value in invocation_args.items()} == expected:
+            return candidate
+    return fallback
+
+
+def n4_track3_v1_precondition(role_results: tuple[ToolResult, ...]) -> str | None:
+    """Track 3 requires a v2 calculation envelope. Fail closed BEFORE dispatch.
+
+    Returns a closed outcome code when any calculation result on this path is
+    still v1, so the caller makes no model call and exposes no fact references.
+    The caller must not render evidence-absence prose for this: the evidence may
+    exist and merely lack slot identity, and saying it was absent would be untrue
+    about the source.
+    """
+
+    for result in role_results:
+        if not result.tool_name.startswith("calc_"):
+            continue
+        if result.contract_version != P36_CALC_TOOL_CONTRACT_VERSION_V2:
+            return _N4_FACT_CONTRACT_WITHHELD_CODE
+    return None
+
+
+def n4_model_facing_fact_refs(result: ToolResult) -> dict[str, str]:
+    """Map internal slot_id -> opaque model-facing reference.
+
+    Event slots carry the frozen normalized carrier alias in their discriminator.
+    That alias is never placed in a model payload, reader projection, API
+    response, diagnostic, warning, or log, so events receive a separate
+    projection-local reference. Ordering is by slot_id, which is content-derived
+    rather than positional, and event identity is deliberately artifact-scoped so
+    a projection-local reference is exactly as stable as the identity it stands
+    for.
+    """
+
+    refs: dict[str, str] = {}
+    event_slots: list[str] = []
+    for row in prompt_fact_labels_for_tool_result(result):
+        slot_id = row.get("slot_id")
+        if not isinstance(slot_id, str) or not slot_id:
+            continue
+        fact_key = row["fact_key"]
+        discriminator = slot_id.removeprefix(f"{fact_key}__") if slot_id != fact_key else ""
+        if discriminator and P36_CALC_EVENT_SLOT_SUFFIX_RE.fullmatch(discriminator) is not None:
+            event_slots.append(slot_id)
+            continue
+        refs[slot_id] = slot_id
+    for index, slot_id in enumerate(sorted(event_slots), start=1):
+        fact_key = slot_id.split("__", 1)[0]
+        refs[slot_id] = f"{fact_key}__e{index}"
+    return refs
+
+
 def _n4_atom_fact_signature(
     role_name: str,
     atom: AnalystAtom,
@@ -1596,14 +1688,7 @@ def _n4_atom_fact_signature(
     binding = _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.get((role_name, atom.function))
     if binding is None:
         return ()
-    result = next(
-        (
-            candidate
-            for candidate in role_results
-            if candidate.role_name == role_name and candidate.tool_name == binding.tool_name
-        ),
-        None,
-    )
+    result = n4_resolve_calculation_result(role_name, binding.tool_name, binding.pinned_args, role_results)
     if result is None:
         return ()
     fact_rows = prompt_fact_labels_for_tool_result(result)
@@ -1755,14 +1840,7 @@ def _n4_function_table_rows(
             continue
         label = _N4_FUNCTION_DISPLAY_LABELS[atom.function]
         binding = _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[(role_name, atom.function)]
-        result = next(
-            (
-                candidate
-                for candidate in role_results
-                if candidate.role_name == role_name and candidate.tool_name == binding.tool_name
-            ),
-            None,
-        )
+        result = n4_resolve_calculation_result(role_name, binding.tool_name, binding.pinned_args, role_results)
         if result is None:
             append_row(f"| {label} | No reviewed evidence was available | Computed from the saved evidence; as-of unavailable | unavailable |")
             continue
@@ -3192,7 +3270,7 @@ def _tool_run_artifact_payload(
     return SavedToolMediatedRunArtifactRead(
         artifact_schema_version=(
             P36_ARTIFACT_SCHEMA_VERSION
-            if any(result.contract_version == "p36_calc_envelope_v1" for result in run_state.tool_results)
+            if any(result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS for result in run_state.tool_results)
             or any(
                 provider_run.prompt_version in {P36_ROLE_PROMPT_VERSION, P36_PM_PROMPT_VERSION}
                 for provider_run in run_state.provider_runs

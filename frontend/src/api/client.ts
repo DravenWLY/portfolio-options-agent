@@ -61,4 +61,9 @@ export const apiClient = {
       body: body !== undefined ? JSON.stringify(body) : undefined,
       headers,
     }),
+  delete: <T>(path: string, headers?: Record<string, string>) =>
+    request<T>(path, {
+      method: "DELETE",
+      headers,
+    }),
 };

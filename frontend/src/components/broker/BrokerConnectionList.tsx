@@ -7,6 +7,7 @@ interface BrokerConnectionListProps {
   accountsByConnection: Record<string, BrokerAccountPublicRead[]>;
   userId: string;
   onRefreshNeeded: () => void;
+  onAccountRemoved: (displayLabel: string) => void;
 }
 
 /**
@@ -20,6 +21,7 @@ export default function BrokerConnectionList({
   accountsByConnection,
   userId,
   onRefreshNeeded,
+  onAccountRemoved,
 }: BrokerConnectionListProps) {
   if (connections.length === 0) {
     return (
@@ -43,6 +45,7 @@ export default function BrokerConnectionList({
           accounts={accountsByConnection[conn.id] ?? []}
           userId={userId}
           onRefreshNeeded={onRefreshNeeded}
+          onAccountRemoved={onAccountRemoved}
         />
       ))}
     </div>
@@ -54,11 +57,13 @@ function ConnectionCard({
   accounts,
   userId,
   onRefreshNeeded,
+  onAccountRemoved,
 }: {
   connection: BrokerConnectionPublicRead;
   accounts: BrokerAccountPublicRead[];
   userId: string;
   onRefreshNeeded: () => void;
+  onAccountRemoved: (displayLabel: string) => void;
 }) {
   const statusColor = connectionStatusColor(connection.connection_status);
   const freshnessColor = freshnessStatusColor(connection.data_freshness_status);
@@ -104,6 +109,7 @@ function ConnectionCard({
             account={acct}
             userId={userId}
             onSyncComplete={onRefreshNeeded}
+            onAccountRemoved={onAccountRemoved}
           />
         ))}
       </div>

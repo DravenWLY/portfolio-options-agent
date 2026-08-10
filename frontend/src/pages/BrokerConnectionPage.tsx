@@ -58,7 +58,7 @@ export default function BrokerConnectionPage() {
   );
 }
 
-function BrokerConnectionContent({ userId }: { userId: string }) {
+export function BrokerConnectionContent({ userId }: { userId: string }) {
   const {
     connections,
     accountsByConnection,
@@ -69,6 +69,7 @@ function BrokerConnectionContent({ userId }: { userId: string }) {
 
   const [showConnectFlow, setShowConnectFlow] = useState(false);
   const [refreshingLabel, setRefreshingLabel] = useState<string | null>(null);
+  const [removalNotice, setRemovalNotice] = useState<string | null>(null);
 
   async function handleRefreshAll() {
     setRefreshingLabel("Refreshing…");
@@ -132,11 +133,21 @@ function BrokerConnectionContent({ userId }: { userId: string }) {
         </span>
       )}
 
+      {removalNotice && (
+        <span style={styles.removalNotice} role="status" aria-live="polite">
+          {removalNotice}
+        </span>
+      )}
+
       <BrokerConnectionList
         connections={connections ?? []}
         accountsByConnection={accountsByConnection}
         userId={userId}
         onRefreshNeeded={reload}
+        onAccountRemoved={(displayLabel) => {
+          setRemovalNotice(`${displayLabel} was removed from Portfolio Copilot. Your brokerage account was not changed.`);
+          reload();
+        }}
       />
     </div>
   );
@@ -204,6 +215,15 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: "var(--font-size-xs)",
     color: "var(--color-text-muted)",
     fontStyle: "italic",
+  },
+  removalNotice: {
+    display: "block",
+    fontSize: "var(--font-size-xs)",
+    color: "var(--mp-live)",
+    padding: "var(--space-2) var(--space-3)",
+    borderLeft: "3px solid var(--mp-live)",
+    backgroundColor: "var(--mp-card-2)",
+    borderRadius: "var(--radius-sm)",
   },
   marketQuoteNotice: {
     backgroundColor: "var(--color-surface-2)",

@@ -410,6 +410,7 @@ export interface BrokerConnectionPublicRead {
 export interface BrokerAccountPublicRead {
   id: string;
   broker_connection_id: string;
+  account_reference: string;
   account_id: string | null;
   display_name: string;
   account_type: string;

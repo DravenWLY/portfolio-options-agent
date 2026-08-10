@@ -15,6 +15,11 @@ import type {
   BrokerSyncFreshnessRead,
 } from "../types/api";
 
+export interface BrokerAccountRemovalRead {
+  status: "removed";
+  message: string;
+}
+
 export const brokerSyncApi = {
   registerSnapTradeUser: (userId: string) =>
     apiClient.post<SnapTradeUserRegistrationRead>(
@@ -45,6 +50,11 @@ export const brokerSyncApi = {
     apiClient.post<BrokerSyncRunPublicRead>(
       `/users/${userId}/broker-accounts/${brokerAccountId}/sync`,
       { trigger: "manual" }
+    ),
+
+  removeBrokerAccount: (userId: string, accountReference: string) =>
+    apiClient.delete<BrokerAccountRemovalRead>(
+      `/users/${userId}/account-details/${encodeURIComponent(accountReference)}`
     ),
 
   getBrokerSyncRun: (userId: string, syncRunId: string) =>

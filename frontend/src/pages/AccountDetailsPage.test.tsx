@@ -63,6 +63,13 @@ describe("Account Details selector cards", () => {
     expect(button.textContent).not.toContain("included_in_scope");
   });
 
+  it("keeps removal controls out of the Account Details selector surface", () => {
+    renderSelector();
+
+    expect(screen.queryByRole("button", { name: "Remove from Portfolio Copilot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove account" })).toBeNull();
+  });
+
   it.each([
     ["reconnect", "Reconnect"],
     ["unavailable", "Unavailable"],

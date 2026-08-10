@@ -531,7 +531,6 @@ function AccountSelectorItem({
   const primaryRole = primaryScopeRole(acc.scope_roles);
   const stripeMeta = primaryRole ? scopeRoleMeta(primaryRole) : null;
   const roleMeta = primaryRole && primaryRole !== "included_in_scope" ? scopeRoleMeta(primaryRole) : null;
-  const totalLabel = acc.total_value_label ?? "Value label unavailable";
 
   return (
     <button
@@ -563,9 +562,6 @@ function AccountSelectorItem({
           <span>{acc.source_label}</span>
           <span style={styles.metaDot} aria-hidden="true">·</span>
           <span>{acc.connection_status_label}</span>
-        </span>
-        <span style={styles.selectorBottom}>
-          <span className="mp-mono" style={styles.selectorValue}>{totalLabel}</span>
         </span>
       </span>
     </button>
@@ -1730,8 +1726,6 @@ const styles: Record<string, CSSProperties> = {
   selectorTitle: { fontSize: "var(--font-size-sm)", fontWeight: 700, color: "var(--mp-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   selectorKind: { fontSize: "var(--font-size-xs)", color: "var(--mp-mute)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   selectorMeta: { display: "flex", alignItems: "center", gap: "var(--space-2)", flexWrap: "wrap", fontSize: "var(--font-size-xs)", color: "var(--mp-ink-2)" },
-  selectorBottom: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", paddingTop: 0, minWidth: 0 },
-  selectorValue: { fontSize: "var(--font-size-xs)", fontWeight: 700, color: "var(--mp-ink-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
 
   detailArticle: {
     display: "flex", flexDirection: "column", gap: "var(--space-4)", minWidth: 0,

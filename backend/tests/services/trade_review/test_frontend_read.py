@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.schemas.actionability import BrokerSnapshotMetadata, MarketQuotesMetadata, PortfolioActionabilityInput, UserConfirmationMetadata
 from app.schemas.reports import SavedEvidenceSectionRead
 from app.schemas.trade_review_workspace import (
+    AccountDetailAccountRead,
     PortfolioContextSelectionRequest,
     PortfolioScopeRead,
     ReportScopeMetadataRead,
@@ -58,6 +59,8 @@ from app.services.trade_review.frontend_read import (
     _selected_account_details_from_broker_row,
     _selected_account_equity_rows,
     _selected_account_other_holding_rows,
+    _selector_health_state,
+    _stable_account_display_labels,
     _account_overview_value_labels,
 )
 from app.services.portfolio.position_classification import (
@@ -76,6 +79,207 @@ from app.services.symbols import SymbolRecord, SymbolService
 pytestmark = [pytest.mark.unit]
 
 NOW = datetime(2026, 5, 20, 21, 0, tzinfo=UTC)
+
+
+def _selector_row(
+    *,
+    connection_status: str = "connected",
+    connection_sync_status: str = "idle",
+    connection_freshness: str = "fresh",
+    account_sync_status: str = "idle",
+    account_freshness: str = "fresh",
+    successful_snapshot: bool = True,
+    account_id=None,
+    created_at: datetime | None = None,
+    nickname: str | None = None,
+    broker_name: str = "Fidelity",
+    account_type: str = "taxable_individual",
+) -> _BrokerAccountDetailsRow:
+    connection = BrokerConnection(
+        id=uuid4(),
+        user_id=uuid4(),
+        provider="snaptrade",
+        broker_name=broker_name,
+        provider_connection_id=f"provider-connection-{uuid4()}",
+        connection_status=connection_status,
+        sync_status=connection_sync_status,
+        data_freshness_status=connection_freshness,
+    )
+    broker_account = BrokerAccount(
+        id=account_id or uuid4(),
+        broker_connection_id=connection.id,
+        provider_account_id=f"provider-account-{uuid4()}",
+        display_name="Synthetic account",
+        user_nickname=nickname,
+        account_type=account_type,
+        sync_status=account_sync_status,
+        data_freshness_status=account_freshness,
+        last_successful_sync_at=NOW if successful_snapshot else None,
+        created_at=created_at or NOW,
+    )
+    sync_run = None
+    if successful_snapshot:
+        sync_run = BrokerSyncRun(
+            id=uuid4(),
+            broker_connection_id=connection.id,
+            broker_account_id=broker_account.id,
+            status="succeeded",
+            started_at=NOW,
+            completed_at=NOW,
+        )
+    return _BrokerAccountDetailsRow(
+        broker_account=broker_account,
+        broker_connection=connection,
+        latest_sync_run=sync_run,
+        metrics=_NormalizedAccountMetrics(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("row_kwargs", "expected"),
+    (
+        ({}, None),
+        ({"connection_status": "reauth_required"}, "reconnect"),
+        ({"connection_status": "disabled", "successful_snapshot": True}, "unavailable"),
+        ({"account_freshness": "unknown", "successful_snapshot": False}, "unavailable"),
+        ({"account_sync_status": "failed"}, "sync_issue"),
+        ({"account_freshness": "stale"}, "snapshot_stale"),
+    ),
+)
+def test_account_selector_health_state_projects_only_the_closed_backend_state(
+    row_kwargs: dict,
+    expected: str | None,
+) -> None:
+    row = _selector_row(**row_kwargs)
+
+    assert _selector_health_state(row) == expected
+    read = _account_details_from_broker_rows(
+        user_id=row.broker_connection.user_id,
+        generated_at=NOW,
+        rows=(row,),
+    )
+    assert read is not None
+    assert read.accounts[0].selector_health_state == expected
+
+
+def test_account_selector_health_state_uses_reviewed_priority_order() -> None:
+    reconnect = _selector_row(
+        connection_status="reauth_required",
+        connection_sync_status="failed",
+        connection_freshness="stale",
+        account_sync_status="failed",
+        account_freshness="stale",
+    )
+    unavailable = _selector_row(
+        connection_status="disabled",
+        connection_sync_status="failed",
+        connection_freshness="stale",
+        account_sync_status="failed",
+        account_freshness="stale",
+    )
+    sync_issue = _selector_row(
+        connection_sync_status="failed",
+        connection_freshness="stale",
+        account_freshness="stale",
+    )
+
+    assert _selector_health_state(reconnect) == "reconnect"
+    assert _selector_health_state(unavailable) == "unavailable"
+    assert _selector_health_state(sync_issue) == "sync_issue"
+
+
+@pytest.mark.parametrize("freshness", ("manual_review", "unknown"))
+def test_account_selector_health_state_does_not_escalate_successful_manual_or_unknown_snapshot(
+    freshness: str,
+) -> None:
+    row = _selector_row(
+        connection_freshness=freshness,
+        account_freshness=freshness,
+        successful_snapshot=True,
+    )
+
+    assert _selector_health_state(row) is None
+
+
+@pytest.mark.parametrize("sync_state", ("partially_succeeded", "cancelled"))
+@pytest.mark.parametrize("successful_snapshot", (True, False))
+def test_account_selector_health_state_marks_incomplete_sync_by_snapshot_availability(
+    sync_state: str,
+    successful_snapshot: bool,
+) -> None:
+    row = _selector_row(
+        account_sync_status=sync_state,
+        account_freshness="fresh" if successful_snapshot else "unknown",
+        successful_snapshot=successful_snapshot,
+    )
+
+    assert _selector_health_state(row) == ("sync_issue" if successful_snapshot else "unavailable")
+
+
+def test_account_selector_health_state_is_closed_and_contains_no_raw_status() -> None:
+    row = _selector_row(
+        connection_status="reauth_required",
+        connection_sync_status="provider_connection_id_secret",
+        account_sync_status="provider_account_id_secret",
+        account_freshness="diagnostic detail should not render",
+    )
+
+    state = _selector_health_state(row)
+    assert state in {"reconnect", "unavailable", "sync_issue", "snapshot_stale", None}
+    assert state not in {
+        "reauth_required",
+        "provider_connection_id_secret",
+        "provider_account_id_secret",
+        "diagnostic detail should not render",
+    }
+
+
+def test_account_selector_duplicate_labels_are_stable_and_neutral_when_rows_reordered() -> None:
+    older = _selector_row(
+        account_id=uuid4(),
+        created_at=datetime(2026, 5, 19, 21, 0, tzinfo=UTC),
+    )
+    newer = _selector_row(
+        account_id=uuid4(),
+        created_at=datetime(2026, 5, 20, 21, 0, tzinfo=UTC),
+    )
+
+    first_order = _stable_account_display_labels((newer, older))
+    second_order = _stable_account_display_labels((older, newer))
+
+    assert first_order == second_order
+    assert set(first_order.values()) == {"Fidelity taxable · Account 1", "Fidelity taxable · Account 2"}
+    rendered = " ".join(first_order.values())
+    assert "provider" not in rendered.lower()
+    assert "account_id" not in rendered.lower()
+    assert str(older.broker_account.id) not in rendered
+    assert str(newer.broker_account.id) not in rendered
+
+
+def test_account_selector_preserves_unique_nickname_and_generated_labels() -> None:
+    nickname_row = _selector_row(nickname="My retirement account")
+    generated_row = _selector_row(broker_name="Schwab", account_type="margin")
+
+    labels = _stable_account_display_labels((generated_row, nickname_row))
+
+    assert labels[nickname_row.broker_account.id] == "My retirement account"
+    assert labels[generated_row.broker_account.id] == "Schwab margin"
+
+
+def test_account_selector_health_field_is_nullable_closed_and_additive() -> None:
+    row = _selector_row()
+    read = _account_details_from_broker_rows(
+        user_id=row.broker_connection.user_id,
+        generated_at=NOW,
+        rows=(row,),
+    )
+    assert read is not None
+    account_payload = read.accounts[0].model_dump(mode="python")
+    assert account_payload["selector_health_state"] is None
+    with pytest.raises(ValueError):
+        AccountDetailAccountRead.model_validate(
+            {**account_payload, "selector_health_state": "provider_status"}
+        )
 
 
 class _StaticSymbolProvider:

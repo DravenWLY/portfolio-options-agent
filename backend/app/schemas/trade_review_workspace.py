@@ -59,6 +59,7 @@ PortfolioScopeMode: TypeAlias = Literal[
 ]
 AccountDetailsDataMode: TypeAlias = Literal["synthetic_demo", "private_real_source", "unavailable"]
 AccountDetailSourceKind: TypeAlias = Literal["snaptrade", "manual", "csv", "synthetic_demo", "unknown"]
+AccountSelectorHealthState: TypeAlias = Literal["reconnect", "unavailable", "sync_issue", "snapshot_stale"]
 AccountScopeRole: TypeAlias = Literal["review_account", "included_in_scope", "excluded_from_scope"]
 TradeReviewReportStatus: TypeAlias = Literal["preview_only", "saved", "generated", "unavailable"]
 TradeReviewListSourceMode: TypeAlias = Literal["synthetic_preview", "portfolio_preview", "saved_review"]
@@ -742,6 +743,7 @@ class AccountDetailAccountRead(BaseModel):
     account_reference: str
     display_label: str
     account_kind_label: str
+    selector_health_state: AccountSelectorHealthState | None = None
     source_kind: AccountDetailSourceKind
     source_label: str
     connection_status_label: str

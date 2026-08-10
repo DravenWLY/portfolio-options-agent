@@ -1505,6 +1505,7 @@ def test_user_account_details_returns_sanitized_scope_contract(client: TestClien
     assert len(payload["accounts"]) == 2
     assert payload["accounts"][0]["source_kind"] == "synthetic_demo"
     assert payload["accounts"][0]["source_label"] == "Synthetic demo"
+    assert payload["accounts"][0]["selector_health_state"] is None
     assert payload["accounts"][0]["connection_status_label"] == "Demo connection not active"
     assert payload["accounts"][0]["last_successful_sync_label"] is None
     assert {caveat["code"] for caveat in payload["readiness_caveats"]} >= {
@@ -1590,6 +1591,7 @@ def test_user_account_details_projects_synced_broker_accounts_without_private_fi
     assert account["account_reference"].startswith("acctref_")
     assert str(broker_account.id) not in account["account_reference"]
     assert account["display_label"] == "Fidelity taxable"
+    assert account["selector_health_state"] is None
     assert account["source_kind"] == "snaptrade"
     assert account["source_label"] == "SnapTrade"
     assert account["connection_status_label"] == "Connected"

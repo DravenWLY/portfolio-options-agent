@@ -852,17 +852,25 @@ def get_selected_account_details_for_user(
 
     resolved_reference = validate_account_reference(account_reference)
     generated = generated_at or datetime.now(UTC)
-    row = _broker_account_detail_row_for_account_reference(
-        db,
-        user_id=user_id,
-        account_reference=resolved_reference,
+    rows = _broker_account_detail_rows_for_user(db, user_id=user_id)
+    if not rows:
+        raise LookupError("account details not found")
+    row = next(
+        (
+            candidate
+            for candidate in rows
+            if _opaque_account_reference(candidate.broker_account.id) == resolved_reference
+        ),
+        None,
     )
     if row is None:
         raise LookupError("account details not found")
+    display_labels = _stable_account_display_labels(rows)
     return _selected_account_details_from_broker_row(
         generated_at=generated,
         account_reference=resolved_reference,
         row=row,
+        display_label=display_labels[row.broker_account.id],
     )
 
 
@@ -971,10 +979,11 @@ def _selected_account_details_from_broker_row(
     generated_at: datetime,
     account_reference: str,
     row: _BrokerAccountDetailsRow,
+    display_label: str | None = None,
 ) -> SelectedAccountDetailsRead:
     broker_account = row.broker_account
     broker_connection = row.broker_connection
-    account_display_label = _account_display_label(
+    account_display_label = display_label or _account_display_label(
         broker_connection=broker_connection,
         broker_account=broker_account,
         fallback_index=1,
@@ -1347,16 +1356,12 @@ def _account_details_from_broker_rows(
         return None
 
     account_labels: tuple[str, ...] = ()
+    display_labels = _stable_account_display_labels(rows)
     account_reads = []
     for index, row in enumerate(rows, start=1):
         broker_account = row.broker_account
         broker_connection = row.broker_connection
-        account_display_label = _account_display_label(
-            broker_connection=broker_connection,
-            broker_account=broker_account,
-            fallback_index=index,
-            existing_labels=account_labels,
-        )
+        account_display_label = display_labels[broker_account.id]
         stock_count, option_count, count_caveats = _safe_position_type_counts(row.latest_sync_run)
         if row.metrics.stock_position_count is not None or row.metrics.option_position_count is not None:
             count_caveats = ()
@@ -1376,6 +1381,7 @@ def _account_details_from_broker_rows(
                 account_reference=_opaque_account_reference(broker_account.id),
                 display_label=account_display_label,
                 account_kind_label=_account_kind_label(broker_account.account_type),
+                selector_health_state=_selector_health_state(row),
                 source_kind=_source_kind_for_broker_connection(broker_connection),
                 source_label=_source_label_for_broker_connection(broker_connection),
                 connection_status_label=_connection_status_label(broker_connection),
@@ -2200,6 +2206,45 @@ def _broker_snapshot_status(
     return "unknown"
 
 
+def _selector_health_state(row: _BrokerAccountDetailsRow) -> str | None:
+    """Return the one lossy health state allowed on an Account Details card."""
+
+    unsuccessful_sync_states = {"error", "failed", "partially_succeeded", "cancelled"}
+    account = row.broker_account
+    connection = row.broker_connection
+    account_states = {
+        str(account.sync_status or "").strip().lower(),
+        str(account.data_freshness_status or "").strip().lower(),
+    }
+    connection_states = {
+        str(connection.connection_status or "").strip().lower(),
+        str(connection.sync_status or "").strip().lower(),
+        str(connection.data_freshness_status or "").strip().lower(),
+    }
+    all_states = account_states | connection_states
+    if "reauth_required" in all_states:
+        return "reconnect"
+    if "disabled" in connection_states:
+        return "unavailable"
+
+    has_successful_snapshot = row.latest_sync_run is not None or account.last_successful_sync_at is not None
+    broker_status = _broker_snapshot_status(
+        account,
+        connection,
+        has_successful_sync=has_successful_snapshot,
+    )
+    if not has_successful_snapshot and (
+        broker_status in {"unknown", "unavailable"}
+        or account_states & unsuccessful_sync_states
+    ):
+        return "unavailable"
+    if has_successful_snapshot and all_states & unsuccessful_sync_states:
+        return "sync_issue"
+    if broker_status == "stale":
+        return "snapshot_stale"
+    return None
+
+
 def _broker_snapshot_display_label(status: str) -> str:
     labels = {
         "fresh": "Broker snapshot available",
@@ -2601,6 +2646,25 @@ def _account_display_label(
     fallback_index: int,
     existing_labels: tuple[str, ...],
 ) -> str:
+    label = _account_display_base_label(
+        broker_connection=broker_connection,
+        broker_account=broker_account,
+        fallback_index=fallback_index,
+    )
+    if label not in existing_labels:
+        return label
+    suffix = 2
+    while f"{label} {suffix}" in existing_labels:
+        suffix += 1
+    return f"{label} {suffix}"
+
+
+def _account_display_base_label(
+    *,
+    broker_connection: BrokerConnection,
+    broker_account: BrokerAccount,
+    fallback_index: int,
+) -> str:
     nickname = (broker_account.user_nickname or "").strip()
     if nickname:
         label = nickname
@@ -2615,12 +2679,46 @@ def _account_display_label(
         label = base_label.strip()
     if not label:
         label = f"Connected account {fallback_index}"
-    if label not in existing_labels:
-        return label
-    suffix = 2
-    while f"{label} {suffix}" in existing_labels:
-        suffix += 1
-    return f"{label} {suffix}"
+    return label
+
+
+def _stable_account_display_labels(
+    rows: tuple[_BrokerAccountDetailsRow, ...],
+) -> dict[object, str]:
+    """Assign duplicate account labels independently of caller row order."""
+
+    grouped: dict[str, list[_BrokerAccountDetailsRow]] = {}
+    for index, row in enumerate(rows, start=1):
+        base_label = _account_display_base_label(
+            broker_connection=row.broker_connection,
+            broker_account=row.broker_account,
+            fallback_index=index,
+        )
+        grouped.setdefault(base_label, []).append(row)
+
+    labels: dict[object, str] = {}
+    for base_label, group in grouped.items():
+        if len(group) == 1:
+            labels[group[0].broker_account.id] = base_label
+            continue
+        ordered = sorted(
+            group,
+            key=lambda row: (
+                _account_created_at_sort_key(row.broker_account.created_at),
+                str(row.broker_account.id),
+            ),
+        )
+        for ordinal, row in enumerate(ordered, start=1):
+            labels[row.broker_account.id] = f"{base_label} · Account {ordinal}"
+    return labels
+
+
+def _account_created_at_sort_key(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.min.replace(tzinfo=UTC)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _broker_display_label(broker_name: str) -> str:
@@ -2938,14 +3036,9 @@ def _review_account_for_broker_rows(
     if review_account_selection.mode != "selected_account" or review_account_selection.account_reference is None:
         return None
 
-    account_labels: tuple[str, ...] = ()
-    for index, row in enumerate(rows, start=1):
-        account_display_label = _account_display_label(
-            broker_connection=row.broker_connection,
-            broker_account=row.broker_account,
-            fallback_index=index,
-            existing_labels=account_labels,
-        )
+    display_labels = _stable_account_display_labels(rows)
+    for row in rows:
+        account_display_label = display_labels[row.broker_account.id]
         account_reference = _opaque_account_reference(row.broker_account.id)
         if account_reference == review_account_selection.account_reference:
             return _review_account_read(
@@ -2956,7 +3049,6 @@ def _review_account_for_broker_rows(
                 is_included_in_portfolio_scope=False,
                 is_account_level_feasibility_source=False,
             )
-        account_labels += (account_display_label,)
     return None
 
 
@@ -2995,6 +3087,7 @@ def _account_detail_account_read(
     stock_etf_exposure_label: str = "Stock/ETF exposure hidden · demo not connected",
     options_exposure_label: str = "Options exposure hidden · demo not connected",
     collateral_usage_label: str = "Collateral usage hidden · demo not connected",
+    selector_health_state: str | None = None,
 ) -> AccountDetailAccountRead:
     market_quote_freshness = None
     if market_status is not None:
@@ -3011,6 +3104,7 @@ def _account_detail_account_read(
         account_reference=account_reference,
         display_label=display_label,
         account_kind_label=account_kind_label,
+        selector_health_state=selector_health_state,
         source_kind=source_kind,
         source_label=source_label,
         connection_status_label=connection_status_label,

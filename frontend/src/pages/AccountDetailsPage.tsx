@@ -17,6 +17,7 @@ import type {
   AccountDetailsReadinessCaveatRead,
   ReviewAccountCandidateRead,
   AccountScopeRole,
+  AccountSelectorHealthState,
 } from "../types/accountDetails";
 import type { ReadinessSnapshotStatus } from "../types/portfolioContext";
 
@@ -519,7 +520,7 @@ function AccountWorkspaceTopBar({
   );
 }
 
-function AccountSelectorItem({
+export function AccountSelectorItem({
   acc,
   selected,
   onSelect,
@@ -528,9 +529,7 @@ function AccountSelectorItem({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const primaryRole = primaryScopeRole(acc.scope_roles);
-  const stripeMeta = primaryRole ? scopeRoleMeta(primaryRole) : null;
-  const roleMeta = primaryRole && primaryRole !== "included_in_scope" ? scopeRoleMeta(primaryRole) : null;
+  const healthLabel = selectorHealthLabel(acc.selector_health_state);
 
   return (
     <button
@@ -546,23 +545,16 @@ function AccountSelectorItem({
       <span
         style={{
           ...styles.selectorStripe,
-          backgroundColor: selected
-            ? "var(--mp-accent)"
-            : (stripeMeta ? roleColor(stripeMeta.tone) : "var(--mp-rule-strong)"),
+          backgroundColor: selected ? "var(--mp-accent)" : "var(--mp-rule-strong)",
         }}
         aria-hidden="true"
       />
       <span style={styles.selectorBody}>
         <span style={styles.selectorTitleRow}>
           <span style={styles.selectorTitle}>{acc.display_label}</span>
-          {roleMeta && <Badge tone={roleMeta.tone} dot={false}>{roleMeta.label}</Badge>}
         </span>
         <span style={styles.selectorKind}>{acc.account_kind_label}</span>
-        <span style={styles.selectorMeta}>
-          <span>{acc.source_label}</span>
-          <span style={styles.metaDot} aria-hidden="true">·</span>
-          <span>{acc.connection_status_label}</span>
-        </span>
+        {healthLabel && <Badge tone="mute" dot={false}>{healthLabel}</Badge>}
       </span>
     </button>
   );
@@ -1446,11 +1438,15 @@ function ReadinessDisclosure({
   );
 }
 
-function primaryScopeRole(roles: AccountScopeRole[]): AccountScopeRole | null {
-  if (roles.includes("review_account")) return "review_account";
-  if (roles.includes("included_in_scope")) return "included_in_scope";
-  if (roles.includes("excluded_from_scope")) return "excluded_from_scope";
-  return null;
+function selectorHealthLabel(state: AccountSelectorHealthState | null): string | null {
+  switch (state) {
+    case "reconnect": return "Reconnect";
+    case "unavailable": return "Unavailable";
+    case "sync_issue": return "Sync issue";
+    case "snapshot_stale": return "Snapshot stale";
+    case null: return null;
+    default: return null;
+  }
 }
 
 function roleColor(tone: MpTone): string {

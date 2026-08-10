@@ -31,6 +31,12 @@ export type AccountDetailSourceKind = "snaptrade" | "manual" | "csv" | "syntheti
 
 export type AccountScopeRole = "review_account" | "included_in_scope" | "excluded_from_scope";
 
+export type AccountSelectorHealthState =
+  | "reconnect"
+  | "unavailable"
+  | "sync_issue"
+  | "snapshot_stale";
+
 export type AccountDetailsReadinessCaveatSeverity = "info" | "warning" | "blocking";
 
 export interface AccountDetailsReadinessCaveatRead {
@@ -70,6 +76,7 @@ export interface AccountDetailAccountRead {
   account_reference: string;
   display_label: string;
   account_kind_label: string;
+  selector_health_state: AccountSelectorHealthState | null;
   source_kind: AccountDetailSourceKind;
   source_label: string;
   connection_status_label: string;

@@ -106,6 +106,13 @@ money-market funds and that those funds may also appear as cash-equivalent
 positions; see the official
 [balance contract](https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_getUserAccountBalance).
 
+That documented exact-once guarantee is accepted only for a normalized
+`money_market_fund` row. A `true` value on any other instrument category is
+outside the reviewed source contract and routes dependent totals and exposure
+denominators to `unavailable_ambiguous_cash_holding`. The row must never be
+silently removed from a plausible total on the assumption that broker cash
+already contains it.
+
 This field controls exact-once accounting only. It never establishes automatic
 core role, confirmed cash classification, or FDIC status. `false` means the
 position is not represented by this provider cash-equivalent mechanism. A

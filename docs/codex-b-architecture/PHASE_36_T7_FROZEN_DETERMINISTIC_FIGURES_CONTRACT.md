@@ -61,7 +61,45 @@ mutate the frozen evidence.
 Production report generation invokes the prefix once. Tests may call the pure
 builder directly, but no production fallback may silently recompute it.
 
-### 3.1 Live and deterministic reuse
+### 3.1 Validation-error reclassification prerequisite
+
+The normalized-event identity containment must preserve the safe underlying
+validation cause. When an alias-bearing input fails validation, the boundary
+revalidates `_redact_normalized_event_identities(value)` and carries the
+resulting redacted original message, location, and error category. A wrapper
+must not replace that surviving cause with the generic `normalized event
+identity validation failed` label merely because the original input contained
+an event identity.
+
+The generic identity error is permitted only when no underlying validation
+failure survives redaction. In every path, `str(exception)`,
+`errors(include_input=True)`, and `json(include_input=True)` remain free of raw
+`evcar_...` and `evslot_...` values. Preserving the cause does not authorize
+echoing the input, internal identities, provider data, or raw payloads.
+
+This correction is a prerequisite to classifying the currently failing suite.
+The reason is recorded verbatim from the boundary review:
+
+> it produced a false label that survived scrutiny from both of us across three
+> rounds, generating two wrong diagnoses from Claude E and two wrong rulings
+> from me, while we were auditing for precisely that failure elsewhere. It also
+> destroyed the evidence that would have settled the event question in round
+> one.
+
+After the reclassifier is corrected, every remaining failure is classified
+individually as exactly one of:
+
+- contract-shape;
+- behavioural; or
+- prompt-text-driven.
+
+A behavioural expectation may change only after its old behavior is compared
+with and rejected by a named contract rule. Prompt-text-driven expectations
+must identify the exact reviewed prompt clause. Contract-shape expectations
+must identify the exact schema or grammar change. Bulk flipping, blanket xfail,
+or classification from a pre-reclassifier traceback is prohibited.
+
+### 3.2 Live and deterministic reuse
 
 The exact same in-memory result tuple is used for both purposes:
 
@@ -260,9 +298,23 @@ the section from current data.
 
 ## 11. Implementation Sequence
 
+### DFIG-T0 - Identity-safe validation error reclassifier
+
+Owner: Claude E. Status: `in_progress`; blocks fixture classification and the
+figures checkpoint.
+
+- Preserve the redacted original validation cause through every alias-bearing
+  schema wrapper.
+- Retain the existing no-echo guarantees across all three Pydantic exception
+  representations.
+- Add regressions proving that distinct safe underlying causes remain distinct
+  after redaction and are not relabelled as the generic identity failure.
+- Run the affected suite before classifying any remaining failure.
+
 ### DFIG-T1 - Shared write-once v2 prefix and frozen carrier
 
-Owner: Claude E. Status: `not_started`.
+Owner: Claude E. Status: `in_progress`; commit held behind DFIG-T0 and the
+individual fixture classification below.
 
 - Make the standalone calculation builder accept and emit v2 explicitly.
 - Extract one pure shared prefix used by deterministic and tool-mediated report
@@ -271,6 +323,9 @@ Owner: Claude E. Status: `not_started`.
   backend `AgentTeamReportRead` projection defined in Section 6.
 - Reuse precomputed results in the runner and prove no duplicate calculation.
 - Apply the exact Section 7 wording to the existing figures composer.
+- After DFIG-T0 is green, classify each remaining failure independently as
+  contract-shape, behavioural, or prompt-text-driven. Record the contract basis
+  before changing any behavioural expectation; do not bulk-update fixtures.
 - No frontend work and no provider call.
 
 ### DFIG-T2 - Lossy read projection and Reports rendering

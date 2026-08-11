@@ -45,7 +45,11 @@ boundary. It does not merge their trust boundaries:
 
 The existing app-owned runner remains the orchestration engine. This contract
 does not introduce LangGraph, MCP, WebSocket, TradingAgents runtime, a new
-provider, a new source, or a model-selection surface.
+provider, or a new source. A separately reviewed additive model-selection
+proposal, if approved, attaches only to this single Pre-Trade Check command as
+defined by `PHASE_36_T7_UI_MODEL_SELECTION_AND_GENERATION_CONTRACT.md`; it does
+not restore generation controls to Reports or alter this orchestration's
+evidence, retry, progress, or safety boundaries.
 
 ## 3. Current-To-Target Gap Map
 

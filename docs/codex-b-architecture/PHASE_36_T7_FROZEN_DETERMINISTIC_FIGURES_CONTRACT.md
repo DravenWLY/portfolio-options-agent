@@ -99,7 +99,65 @@ must identify the exact reviewed prompt clause. Contract-shape expectations
 must identify the exact schema or grammar change. Bulk flipping, blanket xfail,
 or classification from a pre-reclassifier traceback is prohibited.
 
-### 3.2 Live and deterministic reuse
+### 3.2 Evaluation semantics prerequisite
+
+Freezing the deterministic prefix makes more unavailable calculation results
+visible to artifact evaluation. That reachability does not change the meaning
+of an evidence gap or a private value.
+
+#### 3.2.1 Producer-owned evidence availability
+
+Evidence-reference availability is a property of the reviewed producer, not of
+every tool that consumes the reference. An unavailable calculation says that
+the calculation did not run successfully; it does not say that each evidence
+reference listed as its input is unavailable.
+
+`tool_gaps_not_cited` and `tool_missing_context_surfaced` derive unavailable
+references only from:
+
+1. an unavailable result whose tool is the explicitly reviewed producer of that
+   evidence reference; or
+2. a result's explicit `summary_payload.unavailable_evidence_refs` declaration.
+
+The producer relationship must be a closed backend-owned mapping. It must not be
+inferred from result order, source labels, calculation names, or the mere
+presence of a reference in `evidence_refs`. Calculation results are consumers
+unless a future reviewed contract explicitly declares otherwise.
+
+A reference with no producing result in the artifact is `unproduced`, not
+`unavailable`. This contract does not merge that state into
+`tool_gaps_not_cited`. If citation of unproduced references needs a guard, it
+receives a separate check, detail message, tests, and review. The reader and
+evaluation output must not use one label for both "this calculation could not
+run" and "this evidence section is a gap."
+
+Required regressions include an unavailable calculation consuming
+`trade_intent_summary` while an available producer supplies that reference; the
+reference remains citable. An explicit `unavailable_evidence_refs` declaration
+continues to mark the named reference unavailable.
+
+#### 3.2.2 Closed-vocabulary privacy values
+
+`prompt_privacy_values` may exempt a string only through an explicit,
+path-specific backend-owned closed vocabulary. The path must be declared, and
+the value must validate against the corresponding `Literal`, enumeration,
+reviewed registry, or immutable allowlist. A field name, a trusted object type,
+or the fact that code produced the payload is not enough.
+
+The exemption never applies to model-authored prose, source/provider text,
+arbitrary labels, nested unknown keys, or any value-bearing member beneath
+`summary_payload.value_labels`. In particular,
+`value_labels[*].value`, `value_labels[*].value_label`, and equivalent future
+value carriers remain fully subject to forbidden-value and secret-like scans.
+No wildcard exemption for `value_labels`, `summary_payload`, or calculation
+results is permitted.
+
+Regression tests prove that each newly exempt closed field passes only its
+declared vocabulary, while the same forbidden token in a calculated value,
+free-form field, model text, or unknown path remains flagged. Existing
+credential-like detection remains unchanged.
+
+### 3.3 Live and deterministic reuse
 
 The exact same in-memory result tuple is used for both purposes:
 
@@ -311,10 +369,24 @@ figures checkpoint.
   after redaction and are not relabelled as the generic identity failure.
 - Run the affected suite before classifying any remaining failure.
 
+### DFIG-T0B - Evaluation semantic corrections
+
+Owner: Claude E. Status: `in_progress`; blocks the remaining fixture
+classification.
+
+- Replace the unavailable-reference union with the producer/explicit-gap rule
+  in Section 3.2.1.
+- Keep `unproduced` separate and do not invent a guard or reuse the gap label in
+  this slice.
+- Add only explicit path-and-vocabulary privacy exemptions under Section 3.2.2;
+  calculation values remain scanned without exception.
+- Add focused positive and negative regressions for both checks.
+- Re-run the affected suite before judging the remaining five failures.
+
 ### DFIG-T1 - Shared write-once v2 prefix and frozen carrier
 
-Owner: Claude E. Status: `in_progress`; commit held behind DFIG-T0 and the
-individual fixture classification below.
+Owner: Claude E. Status: `in_progress`; commit held behind DFIG-T0, DFIG-T0B,
+and the individual fixture classification below.
 
 - Make the standalone calculation builder accept and emit v2 explicitly.
 - Extract one pure shared prefix used by deterministic and tool-mediated report

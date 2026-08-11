@@ -13,6 +13,7 @@ from app.models.stock_position import StockPosition
 from app.schemas.portfolio import PortfolioSummaryRead
 from app.services.portfolio.position_classification import (
     classify_position_record,
+    is_cash_equivalent_accounting_ambiguous,
     is_unconfirmed_cash_like_accounting_ambiguous,
     is_position_included_in_cash_balance,
 )
@@ -110,7 +111,8 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
     stock_positions = [
         position
         for position in all_positions
-        if classifications[position].is_stock_etf and not is_position_included_in_cash_balance(position)
+        if classifications[position].is_stock_etf
+        and not is_position_included_in_cash_balance(position, classification=classifications[position])
     ]
     confirmed_core_positions = [
         position for position in all_positions if classifications[position].is_core_cash
@@ -121,7 +123,7 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
         if (
             not classifications[position].is_stock_etf
             and not classifications[position].is_core_cash
-            and not is_position_included_in_cash_balance(position)
+            and not is_position_included_in_cash_balance(position, classification=classifications[position])
         )
     ]
     option_positions = list(latest_option_positions.values())
@@ -135,13 +137,21 @@ def get_portfolio_summary(db: Session, account_id: UUID) -> PortfolioSummaryRead
     ):
         accounting_status = "unavailable_ambiguous_cash_holding"
     elif any(
+        is_cash_equivalent_accounting_ambiguous(
+            classifications[position],
+            position.included_in_cash_balance,
+        )
+        for position in all_positions
+    ):
+        accounting_status = "unavailable_ambiguous_cash_holding"
+    elif any(
         is_unconfirmed_cash_like_accounting_ambiguous(
             classifications[position],
             relationship,
             included_in_cash_balance=position.included_in_cash_balance,
         )
         for position in all_positions
-        if not is_position_included_in_cash_balance(position)
+        if not is_position_included_in_cash_balance(position, classification=classifications[position])
     ):
         accounting_status = "unavailable_ambiguous_cash_holding"
     elif relationship == "excludes_core_cash" and len(confirmed_core_positions) == 1:

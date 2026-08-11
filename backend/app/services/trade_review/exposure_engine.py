@@ -23,6 +23,8 @@ from app.services.portfolio.position_classification import (
     PositionClassification,
     UNCONFIRMED_MONEY_MARKET_DISCLOSURE,
     classify_position,
+    is_cash_equivalent_accounting_ambiguous,
+    is_position_included_in_cash_balance,
     is_unconfirmed_cash_like_accounting_ambiguous,
 )
 
@@ -573,8 +575,6 @@ def _normalize_core_money_market_positions(snapshot: ReviewedExposureSnapshot) -
     other_holding_value = snapshot.other_holding_value
     other_holding_count = snapshot.other_holding_position_count
     for position in snapshot.positions:
-        if position.included_in_cash_balance is True:
-            continue
         classification = classify_position(
             symbol=position.symbol,
             asset_type=position.instrument_category or position.instrument_kind,
@@ -582,6 +582,13 @@ def _normalize_core_money_market_positions(snapshot: ReviewedExposureSnapshot) -
             account_cash_role=position.account_cash_role,
             account_cash_role_basis=position.account_cash_role_basis,
         )
+        if is_cash_equivalent_accounting_ambiguous(
+            classification,
+            position.included_in_cash_balance,
+        ):
+            raise ExposureAccountingUnavailable("cash-equivalent assertion outside money-market scope")
+        if is_position_included_in_cash_balance(position, classification=classification):
+            continue
         if classification.is_stock_etf:
             retained_positions.append(
                 replace(

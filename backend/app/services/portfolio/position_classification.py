@@ -153,10 +153,26 @@ def is_unconfirmed_cash_like_accounting_ambiguous(
     return True
 
 
-def is_position_included_in_cash_balance(position: object) -> bool:
-    """Return only an explicit provider cash-equivalent assertion."""
+def is_cash_equivalent_accounting_ambiguous(
+    classification: PositionClassification,
+    included_in_cash_balance: bool | None,
+) -> bool:
+    """Return whether a cash-equivalent assertion is outside its reviewed scope."""
 
-    return getattr(position, "included_in_cash_balance", None) is True
+    return included_in_cash_balance is True and classification.instrument_category != "money_market_fund"
+
+
+def is_position_included_in_cash_balance(
+    position: object,
+    *,
+    classification: PositionClassification | None = None,
+) -> bool:
+    """Return a scoped provider cash-equivalent assertion for bucket exclusion."""
+
+    if getattr(position, "included_in_cash_balance", None) is not True:
+        return False
+    resolved = classification or classify_position_record(position)
+    return resolved.instrument_category == "money_market_fund"
 
 
 def _canonical_instrument_category(

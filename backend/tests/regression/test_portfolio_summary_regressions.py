@@ -487,6 +487,33 @@ def test_portfolio_summary_excludes_explicit_cash_equivalent_from_holdings_side(
     assert summary.total_internal_value == Decimal("10050.00")
 
 
+def test_portfolio_summary_withholds_true_cash_equivalent_non_money_market_row(db_session: Session) -> None:
+    account = _create_account(db_session)
+    now = datetime(2026, 5, 17, 18, 41, tzinfo=UTC)
+    db_session.add(
+        StockPosition(
+            account_id=account.id,
+            symbol="VOO",
+            asset_type="etf",
+            quantity=Decimal("1"),
+            market_value=Decimal("50.00"),
+            included_in_cash_balance=True,
+            source="snaptrade",
+            data_freshness_status="fresh",
+            as_of=now,
+        )
+    )
+    db_session.commit()
+
+    summary = get_portfolio_summary(db_session, account.id)
+
+    assert summary is not None
+    assert summary.stock_market_value == Decimal("50.00")
+    assert summary.stock_position_count == 1
+    assert summary.total_internal_value is None
+    assert summary.total_value_status == "unavailable_ambiguous_cash_holding"
+
+
 def test_portfolio_summary_counts_explicitly_non_cash_equivalent_fund_once(db_session: Session) -> None:
     account = _create_account(db_session)
     now = datetime(2026, 5, 17, 18, 41, tzinfo=UTC)

@@ -25,6 +25,8 @@ from app.services.trade_review.exposure_engine import (
 )
 from app.services.portfolio.position_classification import (
     classify_position,
+    is_cash_equivalent_accounting_ambiguous,
+    is_position_included_in_cash_balance,
     is_unconfirmed_cash_like_accounting_ambiguous,
 )
 from app.services.trade_review.models import ETFTradeIntent, StockTradeIntent, TradeIntent
@@ -104,8 +106,6 @@ def reviewed_exposure_snapshot_from_context(
     accounting_unavailable = False
     core_claim_count = 0
     for position in portfolio_context.stock_positions:
-        if position.included_in_cash_balance is True:
-            continue
         classification = classify_position(
             symbol=position.symbol,
             asset_type=position.asset_type,
@@ -113,6 +113,13 @@ def reviewed_exposure_snapshot_from_context(
             account_cash_role=position.account_cash_role,
             account_cash_role_basis=position.account_cash_role_basis,
         )
+        if is_cash_equivalent_accounting_ambiguous(
+            classification,
+            position.included_in_cash_balance,
+        ):
+            accounting_unavailable = True
+        if is_position_included_in_cash_balance(position, classification=classification):
+            continue
         if classification.is_unconfirmed_money_market:
             unconfirmed_money_market_symbols.append(position.symbol.strip().upper())
         if classification.is_core_cash:

@@ -96,6 +96,7 @@ from app.services.portfolio.position_classification import (
     UNCONFIRMED_MONEY_MARKET_DISCLOSURE,
     UNRESOLVED_CORE_CASH_DISCLOSURE,
     classify_position_record,
+    is_cash_equivalent_accounting_ambiguous,
     is_unconfirmed_cash_like_accounting_ambiguous,
     is_position_included_in_cash_balance,
 )
@@ -1150,9 +1151,10 @@ def _selected_account_equity_rows(
     positions = _latest_stock_positions_by_symbol(positions)
     reads = []
     for position in positions:
+        classification = classify_position_record(position)
         if (
-            not classify_position_record(position).is_stock_etf
-            or is_position_included_in_cash_balance(position)
+            not classification.is_stock_etf
+            or is_position_included_in_cash_balance(position, classification=classification)
         ):
             continue
         read = AccountEquityPositionDisplayRowRead(
@@ -1220,7 +1222,10 @@ def _selected_account_other_holding_rows(
     reads = []
     for position in latest_positions:
         classification = classify_position_record(position)
-        if classification.is_stock_etf and not is_position_included_in_cash_balance(position):
+        if classification.is_stock_etf and not is_position_included_in_cash_balance(
+            position,
+            classification=classification,
+        ):
             continue
         if classification.is_core_cash and core_reconciled:
             holding_kind_label = {
@@ -2032,7 +2037,10 @@ def _normalized_account_metrics(
         position
         for position in latest_positions
         if classifications[position].is_stock_etf
-        and not is_position_included_in_cash_balance(position)
+        and not is_position_included_in_cash_balance(
+            position,
+            classification=classifications[position],
+        )
     ]
     confirmed_core_positions = [position for position in latest_positions if classifications[position].is_core_cash]
     other_positions = [
@@ -2041,7 +2049,10 @@ def _normalized_account_metrics(
         if (
             not classifications[position].is_stock_etf
             and not classifications[position].is_core_cash
-            and not is_position_included_in_cash_balance(position)
+            and not is_position_included_in_cash_balance(
+                position,
+                classification=classifications[position],
+            )
         )
     ]
     latest_option_rows = _latest_option_position_rows_by_contract(option_position_rows)
@@ -2053,6 +2064,14 @@ def _normalized_account_metrics(
     if confirmed_core_positions and (
         len(confirmed_core_positions) != 1
         or relationship not in {"includes_core_cash", "excludes_core_cash"}
+    ):
+        total_value_status = "unavailable_ambiguous_cash_holding"
+    elif any(
+        is_cash_equivalent_accounting_ambiguous(
+            classifications[position],
+            position.included_in_cash_balance,
+        )
+        for position in latest_positions
     ):
         total_value_status = "unavailable_ambiguous_cash_holding"
     elif any(

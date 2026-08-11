@@ -286,6 +286,32 @@ def test_adapter_excludes_explicit_cash_equivalent_from_holdings_once() -> None:
     assert before_after.availability == "available"
 
 
+def test_adapter_withholds_denominator_for_true_non_money_market_cash_equivalent() -> None:
+    context = _portfolio_context(
+        cash=Decimal("100"),
+        stock_positions=(
+            _stock(
+                "VOO",
+                "etf",
+                Decimal("50"),
+                included_in_cash_balance=True,
+            ),
+        ),
+    )
+
+    snapshot, caveats = reviewed_exposure_snapshot_from_context(context)
+
+    assert [position.symbol for position in snapshot.positions] == ["VOO"]
+    assert snapshot.other_holding_value is None
+    assert snapshot.other_holding_position_count == 0
+    assert "cash_like_holding_accounting_unavailable" in caveats
+    before_after, _concentration = build_exposure_evidence_sections(
+        portfolio_context=context,
+        intent=_stock_intent(symbol="NVDA", quantity=Decimal("1"), price=Decimal("10")),
+    )
+    assert before_after.availability == "not_available"
+
+
 def test_adapter_preserves_ordinary_other_holding_in_exposure_denominator() -> None:
     context = _portfolio_context(
         cash=Decimal("100"),

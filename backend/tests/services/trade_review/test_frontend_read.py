@@ -2277,6 +2277,7 @@ def test_account_detail_classification_separates_money_market_from_stock_etf_row
             asset_type="etf",
             quantity=Decimal("2"),
             market_value=Decimal("900.00"),
+            included_in_cash_balance=True,
             data_freshness_status="fresh",
             as_of=generated,
         ),
@@ -2449,6 +2450,51 @@ def test_account_detail_total_uses_explicit_cash_equivalent_carrier(
 
     assert metrics.total_value_status == expected_status
     assert metrics.total_internal_value == expected_total
+
+
+def test_account_detail_withholds_total_for_true_non_money_market_cash_equivalent() -> None:
+    generated = datetime(2026, 5, 28, 14, 45, tzinfo=UTC)
+    account_id = uuid4()
+    sync_run_id = uuid4()
+    positions = [
+        StockPosition(
+            id=uuid4(),
+            account_id=account_id,
+            sync_run_id=sync_run_id,
+            symbol="VOO",
+            asset_type="etf",
+            quantity=Decimal("1"),
+            market_value=Decimal("50.00"),
+            included_in_cash_balance=True,
+            data_freshness_status="fresh",
+            as_of=generated,
+        )
+    ]
+    cash = CashBalance(
+        total_cash=Decimal("100.00"),
+        reserved_collateral_cash=Decimal("0.00"),
+        free_cash=Decimal("100.00"),
+        premium_income_cash=Decimal("0.00"),
+        dca_cash=Decimal("0.00"),
+        cash_balance_relationship="unknown",
+    )
+
+    class _SyntheticSession:
+        def scalar(self, _statement):
+            return cash
+
+        def scalars(self, _statement):
+            return positions
+
+        def execute(self, _statement):
+            return []
+
+    metrics = _normalized_account_metrics(_SyntheticSession(), account_id, sync_run_id=sync_run_id)
+
+    assert metrics.stock_etf_market_value == Decimal("50.00")
+    assert metrics.stock_position_count == 1
+    assert metrics.total_internal_value is None
+    assert metrics.total_value_status == "unavailable_ambiguous_cash_holding"
 
 
 def test_latest_option_positions_by_contract_keeps_only_first_latest_snapshot() -> None:

@@ -1,8 +1,12 @@
+from types import SimpleNamespace
+
 import pytest
 
 from app.services.portfolio.position_classification import (
     UNCONFIRMED_MONEY_MARKET_DISCLOSURE,
     classify_position,
+    is_cash_equivalent_accounting_ambiguous,
+    is_position_included_in_cash_balance,
     is_unconfirmed_cash_like_accounting_ambiguous,
     normalize_cash_balance_relationship,
 )
@@ -142,3 +146,21 @@ def test_explicit_position_carrier_resolves_unconfirmed_cash_like_accounting() -
         )
         is False
     )
+
+
+def test_true_cash_equivalent_assertion_on_non_money_market_fails_closed() -> None:
+    classification = classify_position(symbol="VOO", asset_type="etf")
+    position = SimpleNamespace(symbol="VOO", asset_type="etf", included_in_cash_balance=True)
+    money_market_position = SimpleNamespace(
+        symbol="SPAXX",
+        asset_type="open_ended_fund",
+        included_in_cash_balance=True,
+    )
+
+    assert is_cash_equivalent_accounting_ambiguous(classification, True) is True
+    assert is_position_included_in_cash_balance(position, classification=classification) is False
+    assert is_cash_equivalent_accounting_ambiguous(
+        classify_position(symbol="SPAXX", asset_type="open_ended_fund"),
+        True,
+    ) is False
+    assert is_position_included_in_cash_balance(money_market_position) is True

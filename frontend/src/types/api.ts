@@ -62,6 +62,11 @@ export interface PortfolioWarningRead {
   source: string;
 }
 
+export type PortfolioTotalValueStatus =
+  | "available"
+  | "unavailable_ambiguous_cash_holding"
+  | "unavailable_missing_holding_value";
+
 export interface PortfolioSummaryRead {
   account_id: string;
   as_of: string;
@@ -76,7 +81,10 @@ export interface PortfolioSummaryRead {
   long_option_position_count: number;
   short_option_position_count: number;
   option_market_value: string;
-  total_internal_value: string;
+  total_internal_value: string | null;
+  other_holding_position_count: number;
+  other_holding_market_value: string | null;
+  total_value_status: PortfolioTotalValueStatus;
   data_sources: string[];
   data_freshness_statuses: string[];
   broker_data_warnings: PortfolioWarningRead[];

@@ -3,6 +3,7 @@ import { usePortfolioSummary } from "../../hooks/usePortfolioSummary";
 import SectionCard from "../shared/SectionCard";
 import Timestamp from "../shared/Timestamp";
 import { LoadingSkeleton, ErrorState } from "../shared/StateViews";
+import { MpIcon, type MpIconName } from "../shared/mp";
 import { type PortfolioSummaryRead } from "../../types/api";
 
 /**
@@ -52,6 +53,17 @@ function SummaryContent({
       currency,
       minimumFractionDigits: 2,
     }).format(parseFloat(val));
+  const totalValueAvailable =
+    summary.total_value_status === "available" && summary.total_internal_value !== null;
+  const totalValue =
+    summary.total_value_status === "available" && summary.total_internal_value !== null
+      ? fmt(summary.total_internal_value)
+      : "Total unavailable";
+  const otherHoldingValueConflict =
+    summary.other_holding_position_count === 0 &&
+    summary.other_holding_market_value !== null &&
+    !isZeroDisplayValue(summary.other_holding_market_value);
+  const showOtherHoldings = summary.other_holding_position_count > 0 || otherHoldingValueConflict;
 
   return (
     <div style={styles.grid}>
@@ -59,9 +71,10 @@ function SummaryContent({
       <ValueTile
         label="Total Internal Value"
         sublabel="book value · not market price"
-        value={fmt(summary.total_internal_value)}
+        value={totalValue}
         as_of={summary.latest_snapshot_as_of}
-        highlight
+        highlight={totalValueAvailable}
+        mutedValue={!totalValueAvailable}
       />
 
       <ValueTile
@@ -79,6 +92,26 @@ function SummaryContent({
         marketNote
       />
 
+      {showOtherHoldings && (
+        <ValueTile
+          label="Other Holdings"
+          sublabel={
+            otherHoldingValueConflict
+              ? "Holding count and value are inconsistent."
+              : `${summary.other_holding_position_count} holding${summary.other_holding_position_count !== 1 ? "s" : ""} · not in confirmed cash or Stock/ETF`
+          }
+          value={
+            otherHoldingValueConflict || summary.other_holding_market_value === null
+              ? "Value unavailable"
+              : fmt(summary.other_holding_market_value)
+          }
+          as_of={summary.latest_snapshot_as_of}
+          icon="portfolio"
+          otherHoldings
+          mutedValue={otherHoldingValueConflict || summary.other_holding_market_value === null}
+        />
+      )}
+
       <ValueTile
         label="Option Book Value"
         sublabel={`${summary.option_position_count} position${summary.option_position_count !== 1 ? "s" : ""} · ${summary.long_option_position_count} long / ${summary.short_option_position_count} short`}
@@ -90,6 +123,11 @@ function SummaryContent({
   );
 }
 
+function isZeroDisplayValue(value: string): boolean {
+  // Presentation-only consistency check; this does not parse or calculate a value.
+  return /^-?0+(?:\.0+)?(?:e[+-]?\d+)?$/i.test(value.trim());
+}
+
 /* ── Value tile ─────────────────────────────────────────────────────────── */
 
 function ValueTile({
@@ -99,6 +137,9 @@ function ValueTile({
   as_of,
   highlight = false,
   marketNote = false,
+  icon,
+  otherHoldings = false,
+  mutedValue = false,
 }: {
   label: string;
   sublabel: string;
@@ -106,11 +147,32 @@ function ValueTile({
   as_of: string | null;
   highlight?: boolean;
   marketNote?: boolean;
+  icon?: MpIconName;
+  otherHoldings?: boolean;
+  mutedValue?: boolean;
 }) {
   return (
-    <div style={{ ...styles.tile, ...(highlight ? styles.tileHighlight : {}) }}>
-      <p style={styles.tileLabel}>{label}</p>
-      <p style={styles.tileValue} className="tabular-nums">{value}</p>
+    <div
+      style={{
+        ...styles.tile,
+        ...(highlight ? styles.tileHighlight : {}),
+        ...(otherHoldings ? styles.tileOtherHoldings : {}),
+      }}
+    >
+      <div style={styles.tileLabelRow}>
+        {icon && (
+          <span aria-hidden="true" style={styles.tileLabelIcon}>
+            <MpIcon name={icon} size={14} />
+          </span>
+        )}
+        <p style={styles.tileLabel}>{label}</p>
+      </div>
+      <p
+        style={{ ...styles.tileValue, ...(mutedValue ? styles.tileValueMuted : {}) }}
+        className="tabular-nums"
+      >
+        {value}
+      </p>
       <p style={styles.tileSublabel}>{sublabel}</p>
       <Timestamp iso={as_of} />
       {marketNote && (
@@ -143,27 +205,46 @@ const styles: Record<string, React.CSSProperties> = {
     borderColor: "var(--color-accent)",
     backgroundColor: "var(--color-accent-dim)",
   },
+  tileOtherHoldings: {
+    borderColor: "var(--mp-accent-line)",
+    backgroundColor: "var(--mp-accent-soft)",
+    boxShadow: "inset 3px 0 0 var(--mp-accent)",
+  },
+  tileLabelRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: "var(--space-2)",
+  },
+  tileLabelIcon: {
+    display: "inline-flex",
+    color: "var(--mp-accent)",
+    flexShrink: 0,
+  },
   tileLabel: {
     fontSize: "var(--font-size-xs)",
     fontWeight: 600,
-    color: "var(--color-text-muted)",
+    color: "var(--color-text-secondary)",
     textTransform: "uppercase",
     letterSpacing: "0.07em",
   },
   tileValue: {
     fontSize: "var(--font-size-xl)",
     fontWeight: 600,
-    color: "var(--color-text-primary)",
+    color: "var(--mp-ink)",
     letterSpacing: "-0.01em",
     margin: "var(--space-1) 0",
   },
   tileSublabel: {
     fontSize: "var(--font-size-xs)",
-    color: "var(--color-text-muted)",
+    color: "var(--color-text-secondary)",
+  },
+  tileValueMuted: {
+    color: "var(--color-text-secondary)",
+    fontSize: "var(--font-size-lg)",
   },
   tileMarketNote: {
     fontSize: "var(--font-size-xs)",
-    color: "var(--color-unknown)",
+    color: "var(--color-text-secondary)",
     marginTop: "var(--space-1)",
   },
 };

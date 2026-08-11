@@ -161,6 +161,7 @@ CAVEAT_WARNING_DISPLAY_LABELS: dict[str, str] = {
     "short_put_collateral_generic": "short-put collateral context was generic",
     "outside_funds_assumed": "outside funding was assumed for percentage math",
     "money_market_core_treated_as_cash": "a money market core position was treated as cash",
+    "money_market_core_role_unconfirmed": "the broker data did not confirm the account's automatic core position",
 }
 
 FINDING_TYPE_DISPLAY_LABELS: dict[str, str] = {

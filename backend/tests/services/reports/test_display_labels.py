@@ -42,6 +42,9 @@ def test_display_label_map_covers_current_report_vocabularies() -> None:
     assert display_label_for_code("money_market_core_treated_as_cash") == (
         "a money market core position was treated as cash"
     )
+    assert display_label_for_code("money_market_core_role_unconfirmed") == (
+        "the broker data did not confirm the account's automatic core position"
+    )
     assert display_label_for_code("atr14_usd") == "ATR fourteen"
     assert display_label_for_code("annualized_volatility_percent") == "Realized volatility (annual basis)"
     assert display_label_for_code("unknown_future_code") == "Unlabeled review detail."

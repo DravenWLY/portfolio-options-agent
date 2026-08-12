@@ -33,12 +33,14 @@ from app.schemas.reports import (
 from app.schemas.trade_review_workspace import validate_trade_review_saved_source_reference
 from app.services.agent_team import tool_mediated_report
 from app.services.agent_team.llm_clients.contracts import (
+    AGENT_TEAM_ROLES,
     LLMProviderRequest,
     LLMProviderResponse,
     LLMProviderStatus,
     find_secret_like_values,
 )
 from app.services.agent_team.llm_clients.factory import LLMProviderResolution
+from app.services.agent_team.orchestration import tool_mediated_runner
 from app.services.agent_team.orchestration.models import LIVE_PROMPT_VERSION
 from app.services.market_data.eod_history import (
     MarketContextExecutionContext,
@@ -288,7 +290,7 @@ def test_report_list_coverage_counts_only_nonempty_frozen_role_sections(
         readback_monkeypatch.setattr(
             report_routes.AgentTeamReportRead,
             "from_saved_review_artifact",
-            classmethod(lambda cls, artifact: frozen_projection),
+            classmethod(lambda cls, artifact, **_: frozen_projection),
         )
         readback_monkeypatch.setattr(
             agent_team_report_service,
@@ -1325,14 +1327,17 @@ def test_generate_agent_team_report_route_tool_mediated_live_opt_in_freezes_prov
         email="tool-mediated-live@example.com",
         source_reference="workspace_toollive1",
     )
-    provider = _RouteFakeLiveProvider(
-        content_by_role={
-            "fundamentals_analyst": "Live fundamentals context cites reviewed public evidence as background.",
-            "technical_analyst": "Live technical context cites saved market freshness as background.",
-            "risk_management_agent": "Live risk context cites deterministic caveats as background.",
-        }
-    )
+    provider = _RouteP36FakeProvider()
+    generation_calls = 0
+    original_generate = agent_team_report_service.generate_agent_team_report_for_thread
+
+    def _count_generation_attempt(*args: object, **kwargs: object) -> object:
+        nonlocal generation_calls
+        generation_calls += 1
+        return original_generate(*args, **kwargs)
+
     monkeypatch.setattr(agent_team_report_service, "_now_utc", lambda: datetime(2026, 7, 2, 15, 0, tzinfo=UTC))
+    monkeypatch.setattr(agent_team_report_service, "generate_agent_team_report_for_thread", _count_generation_attempt)
     monkeypatch.setattr(
         agent_team_report_service,
         "resolve_backend_agent_team_report_generation_mode",
@@ -1348,21 +1353,61 @@ def test_generate_agent_team_report_route_tool_mediated_live_opt_in_freezes_prov
             model=provider.model,
         ),
     )
+    monkeypatch.setattr(
+        agent_team_report_service,
+        "resolve_p36_live_lane_flags",
+        lambda: (True, True, False),
+    )
     _install_unexpected_generation_source_resolvers(monkeypatch)
 
     response = client.post(f"/users/{user_id}/reports/{thread_id}/agent-team-report")
 
     assert response.status_code == 201
+    assert generation_calls == 1
     saved = response.json()
     summary = saved["agent_summary"]
     assert summary["provider_mode"] == "tool_mediated_live"
+    assert summary["report_status"] == "full_agent_report"
     assert provider.calls
     assert "tool_run_artifact" not in summary
     assert "evslot_" not in repr(saved)
     assert "evcar_" not in repr(saved)
-    assert "live_provider_reasoning_used" in repr(summary).lower()
+
+    frozen_thread = report_service.get_report_thread(db_session, UUID(user_id), UUID(thread_id))
+    assert frozen_thread is not None
+    frozen_artifact = report_service.saved_review_artifact_for_thread(frozen_thread)
+    assert frozen_artifact is not None and frozen_artifact.agent_summary is not None
+    frozen_summary = frozen_artifact.agent_summary
+    frozen_figures = frozen_summary.deterministic_figures
+    assert frozen_figures is not None
+    assert frozen_figures.figure_row_count > 0, "synthetic route must freeze calculated figure rows"
+    assert frozen_figures.contributing_tool_result_count > 0
+    assert frozen_summary.tool_run_artifact is not None
+    assert frozen_summary.tool_run_artifact.artifact_schema_version == "p36_tool_run_freeze_v1"
+    calculation_results = tuple(
+        result
+        for result in frozen_summary.tool_run_artifact.tool_results
+        if result.tool_name.startswith("calc_")
+    )
+    assert calculation_results
+    assert any(result.contract_version == "p36_calc_envelope_v2" for result in calculation_results)
+    assert tuple(role.role_name for role in frozen_summary.role_summaries) == AGENT_TEAM_ROLES
+    assert all(role.role_status in {"completed", "skipped"} for role in frozen_summary.role_summaries)
 
     provider.calls.clear()
+
+    def _unexpected_readback_work(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Frozen report readback must not rerun calculations, providers, evidence, or sources")
+
+    monkeypatch.setattr(tool_mediated_report, "execute_tool_request", _unexpected_readback_work)
+    monkeypatch.setattr(tool_mediated_runner, "execute_tool_request", _unexpected_readback_work)
+    monkeypatch.setattr(agent_team_report_service, "resolve_agent_team_report_provider_resolution", _unexpected_readback_work)
+    monkeypatch.setattr(agent_team_report_service, "generate_agent_team_report_for_thread", _unexpected_readback_work)
+    monkeypatch.setattr(agent_team_report_service, "prepare_public_evidence_for_thread", _unexpected_readback_work)
+    monkeypatch.setattr(agent_team_report_service, "build_public_evidence_projection", _unexpected_readback_work)
+    _install_unexpected_generation_source_resolvers(monkeypatch)
+    monkeypatch.setattr(provider, "complete", _unexpected_readback_work)
+
     detail_response = client.get(f"/users/{user_id}/reports/{thread_id}")
     list_response = client.get(f"/users/{user_id}/reports")
     assert detail_response.status_code == 200
@@ -1371,8 +1416,44 @@ def test_generate_agent_team_report_route_tool_mediated_live_opt_in_freezes_prov
     assert detail_response.json()["agent_summary"] == summary
     assert list_response.json()[0]["agent_summary"] == summary
     assert "tool_run_artifact" not in detail_response.json()["agent_summary"]
-    assert "evslot_" not in repr(detail_response.json())
-    assert "evcar_" not in repr(detail_response.json())
+    detail = detail_response.json()
+    projected_figures = detail["agent_team_report"]["calculated_figures"]
+    assert projected_figures["section_markdown"] == frozen_figures.section_markdown
+    assert projected_figures["figure_row_count"] == frozen_figures.figure_row_count
+    assert sum(
+        line.startswith("| ") and not line.startswith(("| Calculation |", "| --- |"))
+        for line in projected_figures["section_markdown"].splitlines()
+    ) == projected_figures["figure_row_count"]
+    assert detail["agent_team_report"]["report_status"] == summary["report_status"]
+
+    reader_payload = repr({"detail": detail, "list": list_response.json()}).lower()
+    for forbidden in (
+        "tool_run_artifact",
+        "evslot_",
+        "evcar_",
+        "slot_id",
+        "invocation_args",
+        "calculation_slot_ref",
+        "carrier_ref",
+        "fact_key",
+        "fact_references",
+        "prompt_version",
+        "provider_runs",
+        "request_id",
+        "raw_payload",
+        "provider_account_id",
+        "api_key",
+        "access_token",
+        "prompt",
+        "trace",
+        "you should",
+        "safe to trade",
+        "ready to trade",
+        "i recommend",
+        "place order",
+        "execute trade",
+    ):
+        assert forbidden not in reader_payload
 
 
 def test_generate_agent_team_report_route_unsafe_live_provider_output_fails_closed(
@@ -2827,6 +2908,60 @@ class _RouteFakeLiveProvider:
         )
 
 
+def _route_p36_k3_note() -> dict[str, list[str]]:
+    return {
+        "observation": [
+            "the reviewed scope uses a frozen record and leaves later changes outside the evidence available for this report",
+            "the saved inputs describe only the reviewed context and do not establish changes beyond that fixed evidence boundary",
+            "the available record can combine inputs captured at different moments and therefore leaves timing differences visible to a reviewer",
+            "the underlying evidence names its coverage gaps plainly rather than filling absent context from outside this saved review",
+        ],
+        "why_it_matters": [
+            "the printed figures remain descriptive when the reviewed scope is incomplete or older inputs differ across the frozen context",
+            "the clearest limitation is the saved record boundary because it defines what the resulting section can and cannot establish",
+        ],
+        "what_to_verify": [
+            "Verify the saved inputs before relying on this section for the current review.",
+            "Compare the frozen evidence with the records available for the current review.",
+        ],
+    }
+
+
+class _RouteP36FakeProvider(_RouteFakeLiveProvider):
+    """Structured offline provider for the route's active P36 lanes."""
+
+    _TOOL_IDS_BY_ROLE = {
+        "risk_management_agent": ("C1", "C2", "C3", "C15"),
+        "technical_analyst": ("C6", "C7", "C8", "C9", "C10", "C15"),
+        "fundamentals_analyst": ("C11", "C12", "C15"),
+        "news_analyst": ("C13", "C14", "C15"),
+    }
+
+    def complete(self, request: LLMProviderRequest) -> LLMProviderResponse:
+        self.calls.append(request)
+        calls_for_role = sum(item.role_name == request.role_name for item in self.calls)
+        if calls_for_role == 1 and request.role_name in self._TOOL_IDS_BY_ROLE:
+            requests = []
+            for tool_id in self._TOOL_IDS_BY_ROLE[request.role_name]:
+                args = {"scope_category": "industry"} if tool_id == "C1" else {}
+                requests.append({"tool_id": tool_id, "args": args})
+            content = json.dumps({"tool_requests": requests})
+        else:
+            content = json.dumps(_route_p36_k3_note())
+        return LLMProviderResponse(
+            request_id=request.request_id,
+            role_name=request.role_name,
+            status="ok",
+            provider=self.provider_name,
+            model=self.model,
+            prompt_version=request.prompt_version,
+            content_markdown=content,
+            is_mock=False,
+            finish_reason="stop",
+            metadata={"safe_partial_output": "false"},
+        )
+
+
 def _scope_metadata_payload(review_account_label: str) -> dict:
     return {
         "review_account": {
@@ -3109,6 +3244,7 @@ class _CountingFmpFundamentalsClient:
         return [
             {
                 "fiscal_period": "Q1 2026",
+                "date": "2026-03-31",
                 "report_date": "2026-05-01",
                 "currency": "USD",
                 "revenue": "1200",
@@ -3125,6 +3261,7 @@ class _CountingFmpFundamentalsClient:
         return [
             {
                 "fiscal_period": "Q1 2026",
+                "date": "2026-03-31",
                 "report_date": "2026-05-01",
                 "currency": "USD",
                 "totalAssets": "5000",
@@ -3141,6 +3278,7 @@ class _CountingFmpFundamentalsClient:
         return [
             {
                 "fiscal_period": "Q1 2026",
+                "date": "2026-03-31",
                 "report_date": "2026-05-01",
                 "currency": "USD",
                 "operatingCashFlow": "310",

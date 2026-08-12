@@ -521,7 +521,193 @@ a test, never phrased as reassurance, never omits the *not reviewed* versus *not
 supplied* distinction, and never promotes a policy-excluded lane into a
 per-review finding.
 
-## 10. Scope
+## 10. Display labels, descriptor qualification, and caveat rendering
+
+Domain review of amendment §12 (the sixteen labels), the instance ordinal, and
+the caveat-render path. Claude G accepted §10.1–§10.6 as written and corrected
+my reachability evidence in §10.7. Codex C implements this section as one slice;
+nothing here changes a number, a calculation, a gate, or a source.
+
+### 10.1 Five rules for a label rendered in a table row
+
+The labels were written to be looked up in a dictionary and now render beside a
+calculation heading in a `Calculation | Label | Value` row, where they read
+badly. Governing rules:
+
+- **R1 — Do not repeat the calculation.** The heading column carries it.
+- **R2 — Do not repeat the unit.** The value column carries it ("100.00
+  dollars", "3.20 Percent"), so "percentage" / "value" / "count" in a label is
+  doubled.
+- **R3 — Sentence case with a capital initial.** It is a cell, not a prose
+  fragment.
+- **R4 — Name the fact, not the struct field.** "before value" is a field;
+  "Before this trade" is a fact.
+- **R5 — Four words plus qualifier, maximum.**
+
+Precedent already in code: `annualized_volatility_percent` renders as "Realized
+volatility (annual basis)" — capitalized, unit-free, fact-named. R1–R5
+generalize what that entry already does right.
+
+### 10.2 The three new labels (amendment §12.1)
+
+| fact key | was | now | why |
+| --- | --- | --- | --- |
+| `classified_coverage_percent` | classified exposure coverage percentage | **Holdings with sector classification** | It is the P35-T1 §2.3 concept — share of securities value carrying usable sector data. The schema phrasing leaked onto the reader surface; no investor says "classified exposure coverage". |
+| `computed_ratio_count` | computed ratio count | **Ratios available** | The value renders "3 of 5" per §4, which already carries the count sense. |
+| `quote_vs_latest_completed_close` | frozen quote versus latest completed close | **Quote versus last completed close** | "Frozen" is internal vocabulary. "Completed" is load-bearing under the current-quote freeze contract and stays. |
+
+### 10.3 The thirteen multi-instance labels (amendment §12.2)
+
+**Macro — the observation/value ambiguity, resolved from code.**
+`macro_current_observation` is `current.as_of_label` with unit `period` — it is
+the **date**. `macro_current_value` is the **figure**. Nothing in the base
+labels said so, and a model reading only the label could swap them. The fix is
+to make each label demand its own kind:
+
+| fact key | was | now |
+| --- | --- | --- |
+| `macro_current_value` | macro current value | **Latest reading** |
+| `macro_current_observation` | macro current observation | **Latest reading covers** |
+| `macro_prior_value` | macro prior value | **Prior reading** |
+| `macro_prior_observation` | macro prior observation | **Prior reading covers** |
+| `macro_absolute_change` | macro absolute change | **Change from prior reading** |
+| `macro_change_direction` | macro change direction | **Direction versus prior reading** |
+| `macro_series_label` | macro series | **Series** |
+
+"…covers" makes the pair unswappable — one label demands a number, the other a
+period.
+
+**`macro_absolute_change` is a correctness fix, not a clarity fix.** The value is
+`current − prior` over the *saved comparison pair*, not over any calendar
+period. A bare "change" on CPI reads as month-over-month or year-over-year, and
+it is **neither** — that is a wrong claim, not a vague one. "Change from prior
+reading" names the actual baseline.
+
+**Events and freshness:**
+
+| fact key | now | renders |
+| --- | --- | --- |
+| `event_name` | **Event** *(no qualifier, §10.4)* | Event \| 8-K |
+| `event_date` | **Date** | Date (8-K) \| 2026-05-29 |
+| `event_recency_label` | **Age at snapshot** | Age at snapshot (8-K) \| 21 days ago |
+| `event_timing_label` | **Falls after snapshot** | Falls after snapshot (8-K) |
+| `freshness_inventory_item` | **Lane freshness** *(no qualifier, §10.4)* | Lane freshness \| Public market context: fresh |
+| `humanized_recency_label` | **Observed** | Observed (Public market context) \| 6 days ago |
+
+### 10.4 Descriptor facts take no instance qualifier
+
+A descriptor fact **is** the qualifier, so qualifying it repeats the same fact
+up to three times: `macro_series_label` would render "macro series (CPI) |
+Consumer Price Index". Same for `event_name` and `freshness_inventory_item`
+(whose value already reads "Public market context: fresh").
+
+**Rule:** the fact named in `P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS` renders with
+its base label only. Group identity survives because the descriptor row's
+*value* carries it. This supersedes the earlier uniform-qualification ruling.
+
+### 10.5 The four cash labels
+
+Retained in scope. They are model-invisible (private portfolio facts are never
+offered), so they need no qualifier or opacity work — but the *reader*-facing
+defect applies to them fully, and the exemplar that opened this review
+(`| Cash impact | cash before value | 100.00 dollars |`) is a cash row violating
+R1, R2, R3, and R4 at once. Dropping them would leave the worst-reading row in
+place.
+
+| fact key | now |
+| --- | --- |
+| `cash_before_value` | **Before this trade** |
+| `cash_after_value` | **After this trade** |
+| `trade_cash_delta_value` | **Cash used by this trade** |
+| `cash_consumption_percent` | **Share of cash used** |
+
+### 10.6 The instance ordinal: populate `calc_event_window` only
+
+```
+P36_CALC_INSTANCE_ORDER_FACT_KEYS = {"calc_event_window": "event_date"}
+```
+
+A reader seeing "8-K #1" and "8-K #2" among dated filings reads chronology
+whether or not we assert it — that is the dominant convention for numbered dated
+items, and documentation does not defeat it. An ordinal that *looks*
+chronological and is not is a trap: two filings a month apart could render #1 as
+the later one, and the reader would misidentify which is recent. The ordering
+fact is already present and free, so aligning the ordinal with reality removes a
+misreading at zero cost.
+
+Leave `calc_macro_series_change` and `calc_freshness_inventory` **empty**. Their
+descriptor collisions (two identical series labels; two identical
+lane-plus-freshness strings) have no meaningful order, so the arbitrary
+distinctness marker is the honest one there.
+
+Notes for implementation: ISO dates sort lexicographically, so ascending gives
+**#1 = earliest** — acceptable for a filings trail and worth stating wherever it
+is documented. Same-date ties still fall through to the arbitrary discriminator,
+so "#1/#2" on same-date events correctly asserts nothing.
+
+### 10.7 Unlabeled caveat codes reach the reader — fail closed
+
+**Helper defect.** `display_labels_for_codes` (`display_labels.py:449-460`)
+appends the label **unconditionally** — line 459 sits outside the `if` that
+detects an unknown token — so an unmapped internal-looking code renders as the
+literal string "Unlabeled review detail." The function computes
+`unknown_tokens`, but every caller takes `.labels` and discards it, so nothing
+fails closed. `dict.fromkeys(labels)` then dedupes, collapsing several distinct
+unmapped codes into **one** placeholder: silent information loss on top.
+
+**Corrected reachability.** My first review cited
+`orchestration/deterministic_standalone.py:141-144`. That file has **no
+production caller** and renders to nobody; the citation was wrong (Claude G had
+independently hit the same unwired file earlier in the slice — two reviewers,
+same trap). The conclusion survives through two **wired** callers, both
+reader-facing and both discarding `unknown_tokens`:
+
+- `tool_mediated_runner.py:3766` — `_readable_scope_caveats`, feeding
+  "Saved scope caveats: …"
+- `tool_mediated_runner.py:4321` — `_risk_scope_lines`, feeding
+  "Scope caveats: …" in the live report
+
+**Coverage check against the real scope-caveat vocabulary.** `scope_caveat_codes`
+is typed `tuple[str, ...]` with no Literal constraint, so membership cannot be
+read off the schema — but the values are a closed set of literals constructed in
+`services/trade_review/frontend_read.py`. Diffing that set against the display
+maps gives a definite answer:
+
+| Scope-caveat code | Label |
+| --- | --- |
+| `portfolio_scope_unavailable` | **UNMAPPED** |
+| `review_account_unresolved` | **UNMAPPED** |
+| `review_account_not_selected` | **UNMAPPED** |
+| `buying_power_display_only` | **UNMAPPED** |
+| account_level_feasibility_not_evaluated · account_snapshot_unavailable · cash_collateral_not_fully_modeled · cash_collateral_policy_not_reviewed · current_position_truth_unstable · selected_context_scope | mapped |
+
+Two things this settles. The earlier heuristic candidates
+(`evidence_not_reviewed`, `required_evidence_unavailable`, `scope_coverage`) are
+indeed unmapped but are **not members of this vocabulary**, so they do not reach
+this path — the caution about membership was right. And
+`portfolio_scope_unavailable` is the most consequential miss: it is emitted when
+there is **no portfolio context at all**, so the single most important scope
+caveat currently renders as "Unlabeled review detail."
+
+Privacy note for whoever writes these labels: `buying_power_display_only` is
+privacy-adjacent. Its label must describe the *display-only status* and must
+never surface a buying-power value or imply one is known.
+
+**The fix, in two parts:**
+
+- **(b) Caller fails closed — this is the blocker.** When `unknown_tokens` is
+  non-empty, omit the caveat line rather than render a placeholder. This
+  protects *all* callers, including both wired ones, and is what stands between
+  the founder and a placeholder in the first live report.
+- **(a) Label the vocabularies.** The four scope-caveat codes above, and the
+  calculation-caveat codes. `options_not_applicable` should be **suppressed
+  rather than labeled** — per §9.1 a not-applicable lane is not a limitation,
+  and rendering it as a caveat on every stock trade is noise.
+
+**Live-run gate: (b) plus the scope-caveat coverage check.** The rest of §10
+lands in the same slice but does not gate.
+
+## 11. Scope
 
 No code, no calc-service change, no new field, no plan entry, no task, no
 contact with Codex C. All 22 bindings use existing emissions verified in code.

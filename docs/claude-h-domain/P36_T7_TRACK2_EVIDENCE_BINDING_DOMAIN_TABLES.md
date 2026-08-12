@@ -315,11 +315,11 @@ renders a status token, not a finding (§3) — that is the current
 
 | Item | Ruling | Next |
 | --- | --- | --- |
-| REQUEST-3 — unconditional count key on `calc_financial_ratios` | **Landed.** `computed_ratio_count` emitted on every available result | Binding row ruled in §4: anchors `profile_statement_relation`, which stays optional. Rendering constraints in §4 are binding on the composer. |
-| REQUEST-4 — single-instance dominant-limitation summary key | **Ruled in §9.** Severity-tiered; policy-excluded lanes never ranked | Codex C, after Claude G PASS. Must set the §9.3 marker on the stub constructions first — it does not exist today. |
+| REQUEST-3 — unconditional count key on `calc_financial_ratios` | **Claude G PASS on Q1/Q2.** `computed_ratio_count` emitted on every available result | **The §4 `fundamentals_analyst` row is authoritative**: `computed_ratio_count` anchors `profile_statement_relation`, which **stays optional**. No second row is to be written. Rendering constraints in §4 are binding on the composer. |
+| REQUEST-4 — single-instance dominant-limitation summary key | **Claude G PASS.** Severity-tiered; policy-excluded lanes never ranked | Codex C — **§9.1 severity tiering only** (tiers, §9.5 tiebreaks, §9.6 wording, §9.7 binding change). The marker, the exclusion and the transition already landed; see §9.3. |
 | REQUEST-1 — `classified_coverage_percent` on `calc_exposure_delta` | Approved, not first | After the five existing value keys are bound (done in §4). Then it replaces the thin `position_count` anchor on risk `dominant_limitation`. |
 | REQUEST-2 — `trend_context` function for technical | Re-routed to Claude E, deferred | Re-open only if 3a proves fact substitution cannot carry `sma_fifty`/`sma_two_hundred` inside an existing function's prose. |
-| REQUEST-5 — `freshness_oldest_observation` summary key | Proposed, unruled | Companion to REQUEST-4 for `input_vintage` (risk) and `recency_against_review` (technical), which still enumerate. See §9.8. |
+| REQUEST-5 — `freshness_oldest_observation` summary key | **Held, not opened** (Claude G) | Reason, recorded so it is not re-litigated: it is the *same shape* as REQUEST-4, whose tiering is not yet implemented. Opening a second instance of an unproven pattern adds work without testing the pattern. **Re-open after REQUEST-4 lands and has been seen in a real report.** The enumeration it would fix (§9.8: `input_vintage` at 2 sections, `recency_against_review` at 3) is mild and is not blocking. |
 | Invariant strengthening (§3) | Ratified by Claude G | Claude E to implement. |
 
 ## 8. Open items for Claude E
@@ -419,16 +419,38 @@ not by data availability.
 never a hardcoded list of section keys. A name list would keep excluding a lane
 after it becomes genuinely sourced, permanently hiding a real limitation.
 
-**Implementation gap Codex C must close first.** `SavedEvidenceSectionRead`
-already carries `caveat_codes: tuple[str, ...]` (`schemas/reports.py:1116`), so
-the marker has a home — but both stub sections above are constructed **with no
-caveat codes at all**, defaulting to an empty tuple. A marker-keyed rule
-implemented today would therefore exclude nothing, and news would revert to the
-permanent-sentence failure. Codex C must set the reviewed marker on those
-constructions as part of REQUEST-4; it is not already there.
+**LANDED — this is implemented, and no marker work remains.** An earlier revision
+of this section reported an implementation gap and sent Codex C to set the
+marker. That is now stale and has been corrected: the marker shipped alongside
+the ratified dominance rule. Confirmed at source:
 
-The marker is a positive statement of scope ("this lane is not sourced by
-policy"), so that **removing it is what flips the behavior**.
+- **The exclusion is marker-keyed, not a name list.**
+  `calculations.py:1161-1164` skips a section when
+  `availability == "not_applicable" or POLICY_SCOPE_NOT_REVIEWED_CAVEAT in
+  section.caveat_codes`, and only for roles that rank a dominant limitation.
+- **All three policy-scoped stub constructions already carry the marker**
+  (`POLICY_SCOPE_NOT_REVIEWED_CAVEAT = "policy_scope_not_reviewed"`,
+  `schemas/reports.py:137`): `public_news_snapshot` at `reports.py:2014`,
+  `economic_awareness_snapshot` at `:2389`, `market_mood_snapshot` at `:2479`.
+
+Two details worth keeping, because they show the marker is doing the exact job
+§9.2 specifies rather than blanket-excluding not-reviewed lanes. The marker is
+applied **selectively**: inside `SavedPublicEvidencePackageRead.not_reviewed()`
+only `public_news_snapshot` carries it, while `public_company_profile`,
+`public_fundamentals_snapshot`, `fred_macro_series_snapshot` and
+`public_events_calendar` do not — those are not-reviewed *for this report*, which
+is a real limitation, not standing scope. And the `economic_awareness_snapshot`
+construction at `:2389` is guarded on the frozen section's availability, so the
+§9.4 transition is already wired: once the bridge supplies a genuine section, the
+marker is not applied and the lane enters ranking.
+
+The marker remains a positive statement of scope ("this lane is not sourced by
+policy"), so **removing it is what flips the behavior**.
+
+**Codex C's remaining REQUEST-4 scope is §9.1 severity tiering only** — the tier
+ranking, the tiebreaks (§9.5), the rendered wording (§9.6), and the binding
+change in §9.7. The exclusion, the marker, and the transition mechanism need no
+further work.
 
 ### 9.4 The `economic_awareness_snapshot` transition
 

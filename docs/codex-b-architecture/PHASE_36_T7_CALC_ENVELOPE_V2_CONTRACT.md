@@ -4,6 +4,11 @@ Status: **APPROVED FOR COORDINATED IMPLEMENTATION / Codex B contract decision
 recorded 2026-08-06; Claude G architecture/privacy PASS, including the
 `calculation_slot_ref` amendment, recorded 2026-08-08**
 
+Amendment status 2026-08-11: replacing the borrowed pre-dispatch
+`note_fact_contract` code with `fact_namespace_unavailable` is proposed for
+Claude G's narrow boundary call. No implementation of this amendment is
+authorized before that call.
+
 Owner: Codex B
 
 Depends on:
@@ -149,10 +154,13 @@ generation and frozen readback.
 Missing or malformed invocation identity, an undeclared or duplicate slot, an
 alias collision, an unknown calculation, or failure to build one total registry
 causes the request to fail closed before provider dispatch with
-`note_fact_contract`. After dispatch, every returned reference must resolve
-exactly once through that registry; unknown, duplicate, unresolved, or multiply
-resolved references are withheld with the same closed code. Neither failure
-path may expose internal identity or render evidence-absence prose.
+`fact_namespace_unavailable`. This precondition code means that no eligible v2
+fact namespace could be constructed; it is not a fact-contract failure and
+carries no response-path cause count. After dispatch, every returned reference
+must resolve exactly once through that registry; unknown, duplicate, unresolved,
+or multiply resolved references are withheld with `note_fact_contract` and an
+attributed closed cause. Neither failure path may expose internal identity or
+render evidence-absence prose.
 
 ## 4. Invocation Identity
 
@@ -202,7 +210,8 @@ Claude E owns:
 - v2 fact-label projection and slot-preserving deduplication;
 - opaque model-facing fact-slot creation;
 - resolution by role, tool, and structured pinned arguments;
-- Track 3 v1 precondition withholding before model dispatch;
+- Track 3 v1 precondition withholding under
+  `fact_namespace_unavailable` before model dispatch;
 - total resolution assertions and closed failure routing; and
 - Track 3 composition/orchestration tests in
   `backend/app/services/agent_team/orchestration/tool_mediated_runner.py` and
@@ -217,8 +226,9 @@ invocation arguments.
 1. Historical v1 artifact readback is byte-stable with no rerun or backfill.
 2. v1 and v2 use their exact row shapes; mixed or unknown shapes fail closed.
 3. New calculation generation emits v2 only.
-4. A v1 result on the Track 3 path causes no model call, fact exposure, or
-   evidence-absence prose.
+4. A v1 result on the Track 3 path returns
+   `fact_namespace_unavailable` with no fact-contract cause and causes no model
+   call, fact exposure, or evidence-absence prose.
 5. Two distinct slots with identical `fact_key` and `value_label` both survive
    projection.
 6. Compacting-tool slots remain stable across two history lengths and the

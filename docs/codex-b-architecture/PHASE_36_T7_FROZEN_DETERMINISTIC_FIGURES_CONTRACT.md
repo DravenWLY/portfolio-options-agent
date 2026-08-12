@@ -152,6 +152,19 @@ value carriers remain fully subject to forbidden-value and secret-like scans.
 No wildcard exemption for `value_labels`, `summary_payload`, or calculation
 results is permitted.
 
+Evaluation order is binding. A closed `_NEVER_EXEMPT` path/pattern set is
+checked first. If it matches, the value is scanned and cannot be rescued by any
+later allowlist. Only after that check may an exact declared path be compared
+with its exact closed vocabulary. Exemption therefore requires both locks:
+
+1. the path is explicitly allowlisted; and
+2. the value is a member of that path's closed allowlist.
+
+Neither lock may be replaced by prefix matching, suffix matching, field-name
+matching, object trust, or a single global vocabulary. Every value carrier,
+including all descendants of `value_labels`, belongs in `_NEVER_EXEMPT` and is
+evaluated before path allowlisting.
+
 Regression tests prove that each newly exempt closed field passes only its
 declared vocabulary, while the same forbidden token in a calculated value,
 free-form field, model text, or unknown path remains flagged. Existing

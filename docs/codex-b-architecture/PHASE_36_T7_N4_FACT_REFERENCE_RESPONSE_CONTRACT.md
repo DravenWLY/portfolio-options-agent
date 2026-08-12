@@ -5,6 +5,10 @@ and private failure-attribution addition. Approved for the dependency-ordered
 implementation in Section 9. This document authorizes no provider call or live
 generation.
 
+Amendment status 2026-08-11: the pre-dispatch namespace code and restored total
+schema-attribution invariant are proposed below for Claude G's narrow boundary
+call. No implementation of this amendment is authorized before that call.
+
 Depends on:
 
 - `PHASE_36_T7_CALC_ENVELOPE_V2_CONTRACT.md`
@@ -77,6 +81,11 @@ When the atom uses no offered fact, the key is omitted. Null, an empty array, a
 scalar, a nested object, non-string members, unknown atom keys, and duplicate
 members are invalid. Existing closed function and claim-type validation remains
 unchanged.
+
+An unknown atom key is an atom-shape failure and returns the existing closed
+code `note_field_empty`. It is not `note_fact_contract`: no submitted fact
+reference necessarily participated, so attributing a fact-contract cause would
+fabricate an audit claim.
 
 The same `value_ref` may appear on different atoms because N4 redundancy may
 produce two independently validated statements grounded in the same fact.
@@ -191,6 +200,14 @@ The same in-memory registry constructs the offered envelope and resolves the
 response. Resolution never falls back to first row, fact key, tool name,
 position, a v1 result, current source state, or a newly executed calculation.
 
+The resolution helper may accept the exact offered registry as an optional
+parameter so the dispatch path can pass the same in-memory object that built the
+request. A caller that omits it may rebuild the registry only from the same
+immutable frozen role-result tuple and reviewed allocator. Tests must prove the
+rebuilt registry is byte-equivalent to the dispatch registry under reordered
+tool results and value rows. Rebuild is a deterministic compatibility seam, not
+permission to execute a tool or consult current state.
+
 ## 6. Backend Composition And Totality
 
 The model-authored `text` is validated by the existing no-facts and advice
@@ -199,9 +216,12 @@ the text field. For each retained atom, the composer receives its resolved
 backend fact instances and may insert only their frozen `display_label` and
 validated value through the reviewed deterministic figure-rendering path.
 
-Every accepted reference must be consumed exactly once by that atom's
-deterministic composition record. Zero consumption, multiple consumption, a
-missing label/value at composition, an opaque reference in rendered markdown,
+Every accepted reference must contribute exactly one reader-visible row for
+each distinct `(function display label, frozen value)` pair in the retained
+note. Consumption is not counted per atom-reference occurrence: N4 redundancy
+may ground multiple retained atoms in one fact, and backend deduplication must
+still render that pair once. Zero rows or more than one row for a distinct pair,
+a missing label/value at composition, an opaque reference in rendered markdown,
 or a model-authored label/value in `text` is an unsubstituted fact-contract
 failure. No reference token or internal identity may reach frozen section
 markdown, report projections, diagnostics, warnings, logs, or error bodies.
@@ -229,7 +249,33 @@ The failure code may appear only in the existing private frozen audit boundary
 that already recognizes it. It is not reader copy, a prompt echo, a raw
 diagnostic, or a retry signal.
 
-### 7.1 Private Frozen Failure Attribution
+### 7.1 Pre-Dispatch Namespace Precondition
+
+A v1 or otherwise non-slot-addressable calculation envelope fails before any
+offered set or provider request exists with the separate closed code:
+
+`fact_namespace_unavailable`
+
+This is not a fact-contract failure. No reference was offered or submitted and
+no response-path rule was violated. The code means only that the required v2
+fact namespace was unavailable before dispatch. It carries no
+`fact_contract_failure_counts`, causes zero provider calls, exposes no fact
+references, and must not produce evidence-absence prose.
+
+The code is recognized at both frozen role boundaries that currently carry the
+precondition outcome: `AnalystNoteFailureCode` and `P36PmGateFailureCode`. It is
+private audit vocabulary and is excluded from reader-safe projections, prompts,
+warnings, logs, and error bodies. `unavailable_after_offer` is prohibited on
+this path because there was no offer.
+
+`note_fact_contract` is removed from `P36PmGateFailureCode`: PM has no approved
+fact-reference response contract or per-cause carrier, and its only use of that
+code was the borrowed precondition label. There is no committed generation path
+that froze the borrowed PM value, so this correction requires no artifact
+migration or backfill. A future PM fact-reference response contract requires its
+own cause carrier and review before the code can return to that vocabulary.
+
+### 7.2 Private Frozen Failure Attribution
 
 Every `note_fact_contract` failure is counted per analyst role and per closed
 cause in the private frozen tool-run artifact. The additive carrier belongs on
@@ -262,6 +308,19 @@ contents, or internal identities. The counts and causes remain private audit
 metadata and are excluded from every reader-safe API/report projection, prompt,
 warning, log, and error body.
 
+This implication is enforced by the
+`SavedToolMediatedRoleFindingSetRead` schema validator, not only by the response
+construction helper. The invariant is biconditional and total:
+
+- `analyst_note_failure_code == "note_fact_contract"` requires at least one
+  attributed nonzero cause; and
+- every other code, including `fact_namespace_unavailable`, requires an empty
+  fact-contract count tuple.
+
+The interim construction-site-only pin is retired. Any direct constructor,
+auditor rebuild, deserialization, API-internal projection, or future caller that
+violates either direction fails schema validation.
+
 ## 8. Required Verification
 
 Tests must prove:
@@ -288,8 +347,9 @@ Tests must prove:
     and `value` for each offered row and none of the prohibited internal fields;
 13. the same registry builds the offer and resolves the response under reordered
     tool results and value rows;
-14. each accepted reference is consumed exactly once in deterministic
-    composition;
+14. each distinct `(function display label, frozen value)` pair is rendered
+    exactly once in deterministic composition, including when redundant atoms
+    reuse one reference;
 15. missing, repeated, or residual substitution returns `note_fact_contract`
     and renders no evidence-absence prose;
 16. no opaque reference or internal identity appears in frozen markdown,
@@ -305,7 +365,9 @@ Tests must prove:
     the same reviewed prompt version;
 22. prompt fixture changes are individually classified;
 23. v1 calculation results fail before provider request construction with zero
-    provider calls and no offered references;
+    provider calls and no offered references under
+    `fact_namespace_unavailable`, with no fact-contract cause count, for both
+    analyst and PM preconditions;
 24. each fact-contract failure increments the correct closed cause for the
     correct analyst role without freezing rejected text or references;
 25. multiple failures of one cause aggregate to one nonzero entry, while
@@ -315,7 +377,17 @@ Tests must prove:
 27. historical artifacts with no count field remain byte-stable and read as an
     empty tuple; and
 28. causes and counts appear in no reader-safe summary, report/API projection,
-    prompt, warning, log, or error body.
+    prompt, warning, log, or error body;
+29. unknown atom keys return `note_field_empty`, not a fact-contract code or
+    cause;
+30. an omitted offered-registry parameter rebuilds a byte-equivalent registry
+    from the same frozen results and resolves identically under reordered input;
+31. consumption is exactly once per distinct `(function display label, frozen
+    value)` pair, while repeated use across redundant atoms remains valid; and
+32. every schema-valid `note_fact_contract` instance carries at least one
+    attributed nonzero cause and every other failure code carries none; and
+33. the PM frozen failure vocabulary rejects `note_fact_contract` and accepts
+    `fact_namespace_unavailable` with no cause carrier.
 
 ## 9. Ownership And Sequence
 

@@ -6,6 +6,8 @@ provider here raises if complete() is reached at all, so reaching the model is a
 test failure rather than an assertion about a counter.
 """
 
+from datetime import UTC, datetime
+
 import pytest
 
 from tests.services.agent_team import test_p36_calculation_foundation as foundation
@@ -47,12 +49,17 @@ def _results(role_name: str, version: str):
     )
 
 
+
+
 def test_precondition_returns_the_closed_code_without_absence_prose() -> None:
     v1 = _results("risk_management_agent", P36_CALC_TOOL_CONTRACT_VERSION_V1)
     v2 = _results("risk_management_agent", P36_CALC_TOOL_CONTRACT_VERSION_V2)
 
     code = runner.n4_track3_v1_precondition(v1)
-    assert code == "note_fact_contract"
+    # Its OWN structural code. note_fact_contract was borrowed and said a fact
+    # contract failed when nothing was ever offered or submitted; this says what
+    # actually happened -- the envelope had no addressable namespace.
+    assert code == "fact_namespace_not_addressable"
     # The evidence may exist and merely lack slot identity, so the terminal must
     # not claim it was absent.
     for absence_word in ("absent", "unavailable", "missing", "no_evidence"):
@@ -81,7 +88,7 @@ def test_v1_results_make_zero_provider_calls_on_the_track3_analyst_paths(role_na
     assert results == ()
     assert provider_runs == ()
     assert finding_set.analysis_status != "accepted"
-    assert finding_set.analyst_note_failure_code == "note_fact_contract"
+    assert finding_set.analyst_note_failure_code == "fact_namespace_not_addressable"
 
 
 def test_pm_path_guards_before_dispatch_with_zero_provider_calls() -> None:
@@ -102,4 +109,50 @@ def test_pm_path_guards_before_dispatch_with_zero_provider_calls() -> None:
     assert result.synthesis is None
     assert result.tool_results == ()
     assert result.provider_runs == ()
-    assert result.gate_failure_code == "note_fact_contract"
+    assert result.gate_failure_code == "fact_namespace_not_addressable"
+
+
+def test_the_precondition_code_is_structural_not_a_fact_contract_failure() -> None:
+    """It says what happened: the envelope had no addressable namespace.
+
+    The borrowed note_fact_contract said a fact contract failed when nothing was
+    ever offered or submitted, and it forced a choice between freezing a code with
+    no cause or attributing a cause that did not occur. Its own code removes the
+    choice, which is what let the schema invariant become total.
+    """
+
+    from app.schemas.reports import SavedToolMediatedRoleFindingSetRead
+
+    v1 = _results("risk_management_agent", P36_CALC_TOOL_CONTRACT_VERSION_V1)
+    code = runner.n4_track3_v1_precondition(v1)
+
+    assert code == "fact_namespace_not_addressable"
+    # It covers no provider, source, data, timeout, quota or environmental cause.
+    for foreign in ("provider", "timeout", "quota", "rate_limit", "source", "unavailable_after_offer"):
+        assert foreign not in code
+    # It carries no cause, and the schema accepts exactly that.
+    frozen = SavedToolMediatedRoleFindingSetRead(
+        role_name="risk_management_agent",
+        role_status="validation_failed",
+        findings=(),
+        warning_codes=(),
+        analysis_status="withheld_by_review",
+        analyst_note_failure_code=code,
+    )
+    assert frozen.fact_contract_failure_counts == ()
+
+
+def test_the_pm_precondition_emits_the_structural_code_through_the_boundary() -> None:
+    """PM emits the same structural code, and mints it through the runtime
+    boundary rather than assigning it directly.
+    """
+
+    from app.schemas.reports import p36_pm_gate_failure_code
+
+    # ROLE_TOOLS has no PM entry; the PM loop receives the analyst-side results,
+    # so the precondition sees the same v1 envelope either way.
+    v1 = _results("risk_management_agent", P36_CALC_TOOL_CONTRACT_VERSION_V1)
+    code = runner.n4_track3_v1_precondition(v1)
+
+    assert code == "fact_namespace_not_addressable"
+    assert p36_pm_gate_failure_code(code) == code

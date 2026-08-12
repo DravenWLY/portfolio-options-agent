@@ -215,7 +215,7 @@ def test_v1_result_fails_closed_before_dispatch() -> None:
     )
 
     code = runner.n4_track3_v1_precondition((v1,))
-    assert code == runner._N4_FACT_CONTRACT_WITHHELD_CODE
+    assert code == runner._N4_FACT_NAMESPACE_NOT_ADDRESSABLE_CODE
     assert "absent" not in code and "unavailable_evidence" not in code
     assert runner.n4_track3_v1_precondition((v2,)) is None
 

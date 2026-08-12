@@ -20,6 +20,7 @@ from app.schemas.reports import (
     SavedAgentTeamSummaryRead,
     SavedEvidencePackageRead,
     SavedToolMediatedRunArtifactRead,
+    p36_pm_gate_failure_code,
     validate_saved_tool_freeze_payload,
 )
 from app.services.agent_team.llm_clients.contracts import (
@@ -761,14 +762,17 @@ def _run_p36_risk_loop(
     # the evidence was absent -- it may exist and merely lack slot identity.
     fact_contract_code = n4_track3_v1_precondition(initial_results)
     if fact_contract_code is not None:
-        # NO CAUSE IS ATTRIBUTED HERE. Deliberate; decided in review -- do not
-        # simplify. This fires BEFORE anything is offered or submitted, so
-        # nothing about the fact
+        # fact_namespace_not_addressable: its OWN code, not a borrowed one. This
+        # fires before anything is offered or submitted, so nothing about the fact
         # contract was violated -- the envelope was never eligible to participate.
-        # Borrowing unavailable_after_offer would assert a failure that did not
-        # occur, and an audit label is the one surface no reader can ever catch,
-        # which makes a wrong one stricter to avoid rather than more forgivable.
-        # The shape is owned elsewhere: an eighth cause, or its own precondition code.
+        # It carries no cause because none exists to attribute, and the schema
+        # invariant now requires exactly that. Deliberate; decided in review -- do
+        # not simplify.
+        #
+        # Zero provider calls happen on this path, and the reader gets the existing
+        # neutral unavailable treatment: no reference is exposed and nothing claims
+        # the evidence was absent, because it may exist and merely lack slot
+        # identity.
         return (
             _k3_note_withheld(
                 deterministic,
@@ -1015,14 +1019,17 @@ def _run_p36_public_role_loop(
     # the evidence was absent -- it may exist and merely lack slot identity.
     fact_contract_code = n4_track3_v1_precondition(initial_results)
     if fact_contract_code is not None:
-        # NO CAUSE IS ATTRIBUTED HERE. Deliberate; decided in review -- do not
-        # simplify. This fires BEFORE anything is offered or submitted, so
-        # nothing about the fact
+        # fact_namespace_not_addressable: its OWN code, not a borrowed one. This
+        # fires before anything is offered or submitted, so nothing about the fact
         # contract was violated -- the envelope was never eligible to participate.
-        # Borrowing unavailable_after_offer would assert a failure that did not
-        # occur, and an audit label is the one surface no reader can ever catch,
-        # which makes a wrong one stricter to avoid rather than more forgivable.
-        # The shape is owned elsewhere: an eighth cause, or its own precondition code.
+        # It carries no cause because none exists to attribute, and the schema
+        # invariant now requires exactly that. Deliberate; decided in review -- do
+        # not simplify.
+        #
+        # Zero provider calls happen on this path, and the reader gets the existing
+        # neutral unavailable treatment: no reference is exposed and nothing claims
+        # the evidence was absent, because it may exist and merely lack slot
+        # identity.
         return (
             _k3_note_withheld(
                 deterministic,
@@ -1705,6 +1712,13 @@ _N4_MAX_SENTENCES_PER_FUNCTION = 2
 # It must never be rendered as prose claiming the evidence was absent -- the
 # evidence may exist and merely lack slot identity.
 _N4_FACT_CONTRACT_WITHHELD_CODE = "note_fact_contract"
+# STRUCTURAL PRECONDITION, not a fact-contract failure. The envelope has no
+# eligible slot-addressable namespace, so the fact contract was never reachable --
+# nothing was offered, nothing was submitted, and no cause in the fact-contract
+# vocabulary describes it. It covers no provider, source, data, timeout, quota or
+# environmental failure; each of those has its own code, and borrowing this one
+# would say the namespace was unaddressable when the real cause was elsewhere.
+_N4_FACT_NAMESPACE_NOT_ADDRESSABLE_CODE = "fact_namespace_not_addressable"
 
 
 def n4_resolve_calculation_result(
@@ -1756,7 +1770,7 @@ def n4_track3_v1_precondition(role_results: tuple[ToolResult, ...]) -> str | Non
         if not result.tool_name.startswith("calc_"):
             continue
         if result.contract_version != P36_CALC_TOOL_CONTRACT_VERSION_V2:
-            return _N4_FACT_CONTRACT_WITHHELD_CODE
+            return _N4_FACT_NAMESPACE_NOT_ADDRESSABLE_CODE
     return None
 
 
@@ -2512,9 +2526,14 @@ def _run_p36_pm_loop(
     # Track 3 requires a v2 calculation envelope. The PM receives calculation
     # results directly, not composed sections only, so it guards before request
     # construction exactly as the analyst loops do.
-    fact_contract_code = n4_track3_v1_precondition(initial_results)
-    if fact_contract_code is not None:
-        return _PmLoopResult(None, (), (), "unavailable", fact_contract_code)
+    namespace_code = n4_track3_v1_precondition(initial_results)
+    if namespace_code is not None:
+        # Zero provider calls, no reference exposed, no evidence-absence prose. The
+        # code goes through the construction boundary rather than being assigned
+        # directly: a Literal annotation is not checked at runtime, so the boundary
+        # is the only thing that can stop a future caller minting the historical
+        # note_fact_contract here. Deliberate; decided in review -- do not simplify.
+        return _PmLoopResult(None, (), (), "unavailable", p36_pm_gate_failure_code(namespace_code))
 
     loop_results: list[ToolResult] = []
     provider_runs: list[ProviderRunMeta] = []
@@ -3848,7 +3867,18 @@ def _tool_run_artifact_payload(
         provider_runs=tuple(asdict(provider_run) for provider_run in run_state.provider_runs),
         pm_synthesis=asdict(run_state.pm_synthesis) if run_state.pm_synthesis is not None else None,
         pm_fallback_reason=run_state.pm_fallback_reason,  # type: ignore[arg-type]
-        pm_gate_failure_code=run_state.pm_gate_failure_code,  # type: ignore[arg-type]
+        # NEW EMISSION passes the runtime boundary here, at the freeze site.
+        # p36_pm_gate_failure_code protects only callers that choose to use it, and
+        # a code reaching this line has already escaped every one of them -- this is
+        # the last point before it becomes a frozen fact. Historical
+        # DESERIALIZATION is deliberately untouched: an artifact frozen before the
+        # structural precondition existed carries note_fact_contract, and rejecting
+        # it on read would make a saved review unreadable rather than un-writable.
+        pm_gate_failure_code=(
+            p36_pm_gate_failure_code(run_state.pm_gate_failure_code)
+            if run_state.pm_gate_failure_code is not None
+            else None
+        ),  # type: ignore[arg-type]
         open_questions=run_state.open_questions,
         synthesis_evidence_references=synthesis_refs,
         warning_codes=warning_codes,

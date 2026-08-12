@@ -157,5 +157,5 @@ def test_real_v1_result_trips_the_track3_precondition() -> None:
     v1 = _emit("calc_ma_relationships", version=P36_CALC_TOOL_CONTRACT_VERSION_V1)
     v2 = _emit("calc_ma_relationships", version=P36_CALC_TOOL_CONTRACT_VERSION_V2)
 
-    assert runner.n4_track3_v1_precondition((v1,)) == runner._N4_FACT_CONTRACT_WITHHELD_CODE
+    assert runner.n4_track3_v1_precondition((v1,)) == runner._N4_FACT_NAMESPACE_NOT_ADDRESSABLE_CODE
     assert runner.n4_track3_v1_precondition((v2,)) is None

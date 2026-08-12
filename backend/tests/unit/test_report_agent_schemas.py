@@ -1004,7 +1004,19 @@ def test_note_fact_contract_is_accepted_by_role_and_frozen_finding_schemas() -> 
     assert finding_set.fact_contract_failure_counts[0].cause == "unknown"
 
 
-def test_note_fact_contract_survives_frozen_artifact_round_trip() -> None:
+def test_historical_analyst_role_note_fact_contract_readback_pin() -> None:
+    """HISTORICAL ANALYST-ROLE READBACK PIN. Not a statement about new emission,
+    and not about the PM artifact field.
+
+    This exercises role_summaries[].analyst_note_failure_code. The PM artifact
+    field pm_gate_failure_code has its own historical pins further down; they are
+    different frozen fields and one does not stand in for the other.
+
+    Artifacts frozen before the structural precondition existed carry
+    note_fact_contract, and rewriting or migrating them would change what a saved
+    review said after the fact. They stay readable forever.
+    """
+
     payload = _saved_review_artifact().model_dump(mode="json")
     payload["agent_summary"]["role_summaries"][0]["analyst_note_failure_code"] = "note_fact_contract"
 
@@ -1012,6 +1024,46 @@ def test_note_fact_contract_survives_frozen_artifact_round_trip() -> None:
 
     assert restored.agent_summary is not None
     assert restored.agent_summary.role_summaries[0].analyst_note_failure_code == "note_fact_contract"
+
+
+def test_new_pm_construction_rejects_the_historical_code_at_runtime() -> None:
+    """The runtime boundary, exercised DIRECTLY rather than through a happy path.
+
+    A Literal annotation is not checked at runtime and a normal-path assertion only
+    covers the path someone thought of. This calls the construction boundary with
+    the historical value the way a future caller would -- from a config, a copied
+    branch, or a direct argument -- and requires it to fail there.
+    """
+
+    from app.schemas.reports import (
+        P36_PM_GATE_FAILURE_CODES_HISTORICAL_ONLY,
+        p36_pm_gate_failure_code,
+    )
+
+    assert "note_fact_contract" in P36_PM_GATE_FAILURE_CODES_HISTORICAL_ONLY
+
+    with pytest.raises(ValueError, match="historical-only"):
+        p36_pm_gate_failure_code("note_fact_contract")
+    with pytest.raises(ValueError, match="closed vocabulary"):
+        p36_pm_gate_failure_code("not_a_reviewed_code")
+
+    # The structural precondition's code is what new emission may mint.
+    assert p36_pm_gate_failure_code("fact_namespace_not_addressable") == "fact_namespace_not_addressable"
+
+
+def test_the_precondition_code_is_frozen_in_both_vocabularies() -> None:
+    """Analyst and PM read paths must both accept it, or a frozen artifact carrying
+    it becomes unreadable on one side.
+    """
+
+    from typing import get_args
+
+    from app.schemas.reports import AnalystNoteFailureCode, P36PmGateFailureCode
+
+    assert "fact_namespace_not_addressable" in get_args(AnalystNoteFailureCode)
+    assert "fact_namespace_not_addressable" in get_args(P36PmGateFailureCode)
+    # The historical PM value is retained, not migrated away.
+    assert "note_fact_contract" in get_args(P36PmGateFailureCode)
 
 
 def test_note_failure_code_defaults_remain_none_for_historical_payloads() -> None:
@@ -1053,7 +1105,15 @@ def test_note_failure_code_rejects_arbitrary_free_form_replacements() -> None:
         )
 
 
-def test_note_fact_contract_is_accepted_by_saved_agent_summary_pm_boundary() -> None:
+def test_historical_pm_artifact_note_fact_contract_readback_pin() -> None:
+    """HISTORICAL PM READBACK PIN, in-memory construction from a frozen payload.
+
+    tool_run_artifact.pm_gate_failure_code is the PM field. Reading it must keep
+    working forever; EMITTING it is forbidden and enforced separately at the freeze
+    boundary. Do not merge these two tests -- read and write are different rules
+    and collapsing them loses one.
+    """
+
     summary = SavedAgentTeamSummaryRead(
         run_status="completed",
         provider_mode="tool_mediated_mock",
@@ -1066,7 +1126,14 @@ def test_note_fact_contract_is_accepted_by_saved_agent_summary_pm_boundary() -> 
     assert summary.tool_run_artifact.pm_gate_failure_code == "note_fact_contract"
 
 
-def test_pm_fact_contract_survives_saved_artifact_json_round_trip() -> None:
+def test_historical_pm_artifact_note_fact_contract_json_round_trip_pin() -> None:
+    """HISTORICAL PM READBACK PIN, through a full JSON round trip.
+
+    Companion to the in-memory pin above: deserialization of a stored artifact must
+    keep accepting the historical PM value. New emission is rejected at the freeze
+    boundary, which is a different test again.
+    """
+
     payload = _saved_review_artifact().model_dump(mode="json")
     payload["agent_summary"]["tool_run_artifact"] = _minimal_pm_run_artifact(
         pm_gate_failure_code="note_fact_contract"

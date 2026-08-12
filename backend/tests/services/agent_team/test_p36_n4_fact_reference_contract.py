@@ -500,7 +500,9 @@ def test_v1_results_fail_before_provider_request_construction_with_no_offered_re
 
     v1_results = _risk_results(P36_CALC_TOOL_CONTRACT_VERSION_V1)
 
-    assert runner.n4_track3_v1_precondition(v1_results) == "note_fact_contract"
+    # Its OWN structural code. Borrowing note_fact_contract said a fact contract
+    # failed when nothing was ever offered or submitted.
+    assert runner.n4_track3_v1_precondition(v1_results) == "fact_namespace_not_addressable"
     assert _offered(v1_results) == {}
 
 
@@ -580,15 +582,17 @@ def test_repeated_causes_aggregate_and_distinct_causes_stay_separate() -> None:
 
 
 def test_every_response_path_fact_contract_withhold_carries_a_cause() -> None:
-    """Contract 8.26, enforced where it is actually true.
+    """Contract 8.26. The SCHEMA now enforces the total biconditional.
 
-    The schema cannot carry the "note_fact_contract implies a cause" half: the v1
-    envelope precondition freezes the same code and fires before anything is
-    offered, so enforcing it there would force a borrowed, false cause onto that
-    path -- and an audit label is the one surface no reader can ever catch. The
-    guarantee lives at the construction site instead: every response-path withhold
-    goes through _n4_fact_contract_withheld, which cannot be called without a
-    cause, and the cause it is given is the one that fired.
+    The interim arrangement is gone: while the envelope precondition also froze
+    note_fact_contract, enforcing "that code implies a cause" at the schema would
+    have forced a borrowed, false cause onto a path where nothing was ever offered.
+    The precondition carries fact_namespace_not_addressable now, so the rule is
+    true for every instance however built and lives at the boundary.
+
+    What remains worth pinning here is narrower and still real: the construction
+    site cannot be called without an explicit cause, so a response-path withhold
+    can never reach the schema uncaused in the first place.
     """
 
     import inspect
@@ -602,9 +606,14 @@ def test_every_response_path_fact_contract_withhold_carries_a_cause() -> None:
         assert withheld.fact_contract_failure_counts == ({"cause": cause, "count": 1},)
 
 
-def test_the_v1_precondition_borrows_no_cause() -> None:
-    """Nothing about the fact contract was violated, so no cause
-    is attributed. The envelope was never eligible to participate.
+def test_the_precondition_carries_its_own_code_and_no_cause() -> None:
+    """Nothing about the fact contract was violated, so no cause is attributed --
+    and the code now says that rather than borrowing one that does.
+
+    Borrowing note_fact_contract forced a choice between two wrong things: freeze
+    it uncaused, which the schema invariant must forbid, or attribute a cause that
+    did not happen. Its own code removes the choice, which is why the invariant
+    could finally be made total.
     """
 
     v1_results = _risk_results(P36_CALC_TOOL_CONTRACT_VERSION_V1)
@@ -614,12 +623,14 @@ def test_the_v1_precondition_borrows_no_cause() -> None:
         analyst_note_failure_code=runner.n4_track3_v1_precondition(v1_results),
     )
 
-    assert withheld.analyst_note_failure_code == "note_fact_contract"
+    assert withheld.analyst_note_failure_code == "fact_namespace_not_addressable"
     assert withheld.fact_contract_failure_counts == ()
     frozen = SavedToolMediatedRoleFindingSetRead(
-        **_finding_set_payload(analyst_note_failure_code="note_fact_contract")
+        **_finding_set_payload(analyst_note_failure_code="fact_namespace_not_addressable")
     )
     assert frozen.fact_contract_failure_counts == ()
+    # unavailable_after_offer never appears here: nothing was offered.
+    assert "unavailable_after_offer" not in repr(withheld)
 
 
 def test_a_cause_cannot_attach_to_another_failure_code() -> None:
@@ -688,7 +699,7 @@ def test_a_fault_injected_foreign_number_still_fails_the_unchanged_numeric_gate(
     assert validate_p36_risk_analysis_section(markdown=poisoned, role_results=results) == NUMERIC_PROVENANCE_FLAG
 
 
-# --- interim pin: retire when the schema invariant returns -------------------
+# --- behavioural pins: kept permanently ---------------------------------------
 
 
 def _risk_note_with_references(references: list[str]) -> str:
@@ -704,47 +715,11 @@ def _risk_note_with_references(references: list[str]) -> str:
     return json.dumps({"atoms": atoms})
 
 
-def test_no_third_site_can_emit_note_fact_contract_without_a_cause() -> None:
-    """INTERIM PIN. Retire when the schema invariant returns.
-
-    Two paths now produce note_fact_contract and are indistinguishable at the
-    schema boundary, which is exactly why the total invariant cannot live there
-    yet. The cause-bearing path is pinned by the no-default signature test; the
-    CONVERSE is not -- a third site could emit this code with no cause and be
-    neither path. This pins the converse until the precondition slice makes
-    the schema invariant true again totally.
-    """
-
-    import inspect
-
-    source = inspect.getsource(runner)
-    # Every construction of the code, whether written as the constant or literally.
-    emitting_lines = [
-        line.strip()
-        for line in source.splitlines()
-        if "analyst_note_failure_code=" in line
-        and ("_N4_FACT_CONTRACT_WITHHELD_CODE" in line or "note_fact_contract" in line or "fact_contract_code" in line)
-    ]
-    # Exactly two shapes may emit this code: the v1 precondition (once per analyst
-    # loop, attributing nothing) and _n4_fact_contract_withheld (once, and it
-    # cannot be called without a cause). A third shape is a third path.
-    assert sorted(set(emitting_lines)) == [
-        "analyst_note_failure_code=_N4_FACT_CONTRACT_WITHHELD_CODE,",
-        "analyst_note_failure_code=fact_contract_code,",
-    ], emitting_lines
-    assert emitting_lines.count("analyst_note_failure_code=_N4_FACT_CONTRACT_WITHHELD_CODE,") == 1
-    assert emitting_lines.count("analyst_note_failure_code=fact_contract_code,") == 2
-    # Copying the carrier forward is required at every rebuild site -- a
-    # field-by-field copy drops what it does not name, which is how the code
-    # survived without its cause until the behavioural pin caught it. What must
-    # stay singular is CREATION of a cause.
-    assert source.count('fact_contract_failure_counts=({"cause"') == 1, (
-        "a second site mints fact-contract counts; only _n4_fact_contract_withheld may"
-    )
-
 
 def test_dispatch_path_failure_carries_its_cause_and_never_re_asks() -> None:
-    """INTERIM PIN, behavioural over the real dispatch path.
+    """Behavioural, over the real dispatch path. Retained after the schema
+    invariant became total -- the schema proves the shape is impossible, this
+    proves the dispatch path actually produces the right one.
 
     A well-formed reference that was never offered must withhold the whole note
     under note_fact_contract WITH an attributed cause, through _complete_k3_
@@ -778,7 +753,7 @@ def test_dispatch_path_failure_carries_its_cause_and_never_re_asks() -> None:
 
 
 def test_the_auditor_rebuild_preserves_the_attributed_cause() -> None:
-    """INTERIM PIN. The construction-site guarantee is worthless if a
+    """Retained permanently. A schema invariant is worthless if a
     downstream rebuild drops the carrier.
 
     The auditor rebuilds RoleFindingSet field by field, so a new carrier vanishes
@@ -804,3 +779,54 @@ def test_the_auditor_rebuild_preserves_the_attributed_cause() -> None:
             break
     else:
         raise AssertionError("the auditor dropped the withheld role entirely; the pin no longer covers this")
+
+
+# --- ratified readings preserved through the precondition change ---------------
+
+
+def test_the_other_ratified_readings_are_unchanged() -> None:
+    """The precondition rename must not quietly move anything else.
+
+    Each of these was decided separately and is easy to disturb from here, so they
+    are asserted together rather than trusted.
+    """
+
+    # Unknown atom key stays note_field_empty: an atom-shape violation with no
+    # reference involved must not be attributed to the fact contract.
+    payload = {
+        "atoms": [
+            {
+                "function": "scope_coverage",
+                "claim_type": "evidential",
+                "text": "A statement.",
+                "why_it_matters": "smuggled",
+            }
+        ]
+    }
+    assert parse_analyst_note_diagnostic(json.dumps(payload)).failure_code == "note_field_empty"
+
+    results = _risk_results()
+    passed_registry = _offered(results)
+    rebuilt_registry = runner.n4_offered_facts(
+        RISK_ROLE, results, runner.n4_role_request_alias_registry(results)
+    )
+
+    # A passed registry and a rebuilt one resolve equivalently.
+    assert {ref: fact.slot_id for ref, fact in passed_registry.items()} == {
+        ref: fact.slot_id for ref, fact in rebuilt_registry.items()
+    }
+
+    # Consumption stays once per distinct (function display label, frozen value),
+    # so redundant atoms grounded in one fact still render a single row.
+    reference = _reference_for("scope_coverage", passed_registry)
+    atoms = tuple(
+        dataclasses.replace(atom, fact_references=(reference,)) if atom.function == "scope_coverage" else atom
+        for atom in foundation._n4_atoms_for_role(RISK_ROLE, 13)
+    )
+    resolved, cause = runner.n4_validate_atom_fact_contract(RISK_ROLE, atoms, results, passed_registry)
+    markdown = runner._compose_n4_analyst_section(RISK_ROLE, atoms, results)
+
+    assert cause is None
+    assert runner.n4_fact_consumption_cause(RISK_ROLE, atoms, resolved or {}, markdown) is None
+    rows = [line for line in markdown.splitlines() if line.startswith("|")]
+    assert len(rows) == len(set(rows))

@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -55,6 +55,13 @@ AnalystNoteFailureCode = Literal[
     "note_unparseable",
     "note_field_empty",
     "note_fact_contract",
+    # Structural precondition, NOT a fact-contract failure. It fires before any
+    # reference is offered or submitted: the calculation envelope has no eligible
+    # slot-addressable namespace, so the fact contract was never reachable. It
+    # covers no provider, source, data, timeout, quota or environmental failure --
+    # those have their own codes and borrowing this one would say the namespace was
+    # unaddressable when the real cause was somewhere else entirely.
+    "fact_namespace_not_addressable",
     "note_clause_punctuation",
     "note_verify_form",
     "no_facts_number",
@@ -97,7 +104,12 @@ N4AnalystAtomFunction = Literal[
 ]
 N4AnalystAtomClaimType = Literal["evidential", "connective", "unknown"]
 P36PmGateFailureCode = Literal[
+    # HISTORICAL ONLY. Artifacts frozen before the structural precondition existed
+    # carry this value and must stay readable; nothing new may emit it. The runtime
+    # boundary that enforces that is p36_pm_gate_failure_code() -- a Literal cannot,
+    # because a type annotation is not checked at runtime.
     "note_fact_contract",
+    "fact_namespace_not_addressable",
     "numeric_provenance_blocked",
     "identifier_privacy_blocked",
     "identifier_ambiguous_dropped",
@@ -983,19 +995,24 @@ class SavedToolMediatedRoleFindingSetRead(BaseModel):
 
     @model_validator(mode="after")
     def role_finding_set_must_be_safe(self) -> "SavedToolMediatedRoleFindingSetRead":
-        # A cause is ATTRIBUTED, never inferred from the code, and a cause on
-        # another code would attribute a failure that did not happen.
+        # TOTAL invariant, both directions, enforced HERE so direct construction,
+        # the auditor rebuild and deserialization all obey the same rule.
         #
-        # The "note_fact_contract implies at least one cause" half of 7.1 is NOT
-        # enforced here, on purpose. The v1 calculation-envelope precondition also
-        # freezes this code, and it fires before anything is offered or submitted,
-        # so no closed cause describes it. Enforcing the rule at this boundary
-        # would force a borrowed, false cause onto that path. It is enforced
-        # instead where it is actually true -- every response-path withhold is
-        # built by _n4_fact_contract_withheld, which cannot be called without a
-        # cause -- until the precondition gets its own code or the vocabulary
-        # gets an eighth cause. Deliberate; decided in review -- do not simplify.
-        if self.analyst_note_failure_code != "note_fact_contract" and self.fact_contract_failure_counts:
+        # It could not live here while the envelope precondition also froze
+        # note_fact_contract: that path fires before anything is offered, so no
+        # closed cause describes it, and enforcing the rule at this boundary would
+        # have forced a borrowed, false cause onto it. The precondition now carries
+        # fact_namespace_not_addressable, which is what it actually is, so the rule
+        # is true for every instance however built.
+        #
+        # A cause is ATTRIBUTED, never inferred from the code. A code with no cause
+        # records "something about facts failed", which is what per-cause
+        # attribution replaces; a cause on another code attributes a failure that
+        # did not happen. Deliberate; decided in review -- do not simplify.
+        if self.analyst_note_failure_code == "note_fact_contract":
+            if not self.fact_contract_failure_counts:
+                raise ValueError("note_fact_contract requires at least one attributed fact-contract cause")
+        elif self.fact_contract_failure_counts:
             raise ValueError("fact-contract counts are only valid for note_fact_contract")
         causes = [entry.cause for entry in self.fact_contract_failure_counts]
         if len(set(causes)) != len(causes):
@@ -1142,6 +1159,31 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
                 _raise_identity_safe_validation_error(error, title=type(self).__name__)
             raise error
         return self
+
+
+_P36_PM_GATE_FAILURE_CODE_VALUES: frozenset[str] = frozenset(get_args(P36PmGateFailureCode))
+P36_PM_GATE_FAILURE_CODES_HISTORICAL_ONLY: frozenset[str] = frozenset({"note_fact_contract"})
+
+
+def p36_pm_gate_failure_code(code: str) -> str:
+    """The construction boundary for a NEWLY emitted PM gate failure code.
+
+    A Literal annotation is not checked at runtime, and a normal-path assertion
+    only covers the path someone thought of. This is the one place a new PM code is
+    minted, and it rejects the historical value outright -- so a future caller who
+    passes note_fact_contract directly, from a config, or by copying an old branch,
+    fails here rather than freezing a code whose meaning moved.
+
+    The historical value stays READABLE: artifacts frozen before the structural
+    precondition existed carry it, and rewriting or migrating them would change what
+    a saved review said after the fact.
+    """
+
+    if code in P36_PM_GATE_FAILURE_CODES_HISTORICAL_ONLY:
+        raise ValueError("p36 pm gate failure code is historical-only and may not be newly emitted")
+    if code not in _P36_PM_GATE_FAILURE_CODE_VALUES:
+        raise ValueError("p36 pm gate failure code is not in the reviewed closed vocabulary")
+    return code
 
 
 class SavedDeterministicFiguresRead(BaseModel):

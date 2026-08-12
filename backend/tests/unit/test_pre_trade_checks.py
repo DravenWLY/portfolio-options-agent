@@ -82,7 +82,15 @@ def test_review_basis_digest_uses_current_reviewed_prompt_and_changes_with_versi
     gate_digest = command_digests(
         user_id, command, "client-key-123456", digest_key=b"test-only-key", version_bundle=changed_gate
     )
-    assert CURRENT_REVIEW_BASIS_VERSION_BUNDLE.prompt_version == "p36-role-analysis-v2"
+    # PROMPT-TEXT-DRIVEN: the shared analyst prompt version bumps with the N4
+    # fact-reference response contract. The bundle carries prompt_version, so the
+    # review-basis digest changes with it -- a new prompt IS a new review basis,
+    # which is the intended behaviour and not a suppression bypass.
+    # Imported locally so this change stays one self-contained hunk: the module
+    # import block currently holds another agent's in-flight work.
+    from app.services.agent_team.auditing.v3_value_gates import P36_ROLE_PROMPT_VERSION
+
+    assert CURRENT_REVIEW_BASIS_VERSION_BUNDLE.prompt_version == P36_ROLE_PROMPT_VERSION
     assert first[2] != second[2]
     assert first[2] != prompt_digest[2]
     assert first[2] != gate_digest[2]

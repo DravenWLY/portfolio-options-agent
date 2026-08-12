@@ -57,7 +57,8 @@ def test_p36_analyst_response_extracts_one_object_without_changing_note_branch(
         return original_parser(content)
 
     monkeypatch.setattr(runner, "parse_analyst_note_diagnostic", record_note_parser)
-    requests, note, failure = _parse_p36_analyst_response_with_failure(_transport_wrap(_ANALYST_NOTE, variant))
+    requests, note, failure, cause = _parse_p36_analyst_response_with_failure(_transport_wrap(_ANALYST_NOTE, variant))
+    assert cause is None
 
     assert requests == ()
     assert failure is None
@@ -87,7 +88,8 @@ def test_p36_pm_response_extracts_one_object_without_envelope_leakage(
 
 @pytest.mark.parametrize("variant", ("bare", "fenced", "fenced_preamble"))
 def test_p36_analyst_tool_requests_keep_the_tool_requests_branch(variant: str) -> None:
-    requests, note, failure = _parse_p36_analyst_response_with_failure(_transport_wrap(_TOOL_REQUESTS, variant))
+    requests, note, failure, cause = _parse_p36_analyst_response_with_failure(_transport_wrap(_TOOL_REQUESTS, variant))
+    assert cause is None
 
     assert requests == tuple(_TOOL_REQUESTS["tool_requests"])
     assert note is None
@@ -104,7 +106,7 @@ def test_p36_pm_tool_requests_keep_the_tool_requests_branch(variant: str) -> Non
 def test_p36_analyst_response_rejects_multiple_complete_objects() -> None:
     content = f"{json.dumps(_ANALYST_NOTE)}\n{json.dumps(_ANALYST_NOTE)}"
 
-    assert _parse_p36_analyst_response_with_failure(content) == ((), None, "note_unparseable")
+    assert _parse_p36_analyst_response_with_failure(content) == ((), None, "note_unparseable", None)
 
 
 def test_p36_pm_response_rejects_multiple_complete_objects() -> None:

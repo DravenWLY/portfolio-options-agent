@@ -14,6 +14,11 @@ import pytest
 
 from tests.services.agent_team import test_p36_calculation_foundation as foundation
 
+from app.services.agent_team.auditing.live_report_gates import (
+    p36_offerable_fact_rows,
+    prompt_fact_labels_for_tool_result,
+)
+from app.services.agent_team.llm_clients.contracts import find_forbidden_string_values
 from app.services.agent_team.orchestration import tool_mediated_runner as runner
 from app.services.agent_team.tools import ToolRequest, default_tool_registry, execute_tool_request
 from app.services.agent_team.tools.envelopes import (
@@ -50,7 +55,26 @@ def test_every_supported_version_uses_the_reviewed_calculation_envelope(version:
         # The reviewed calculation envelope is keyed by opaque calculation_id and
         # carries "values"; the generic envelope has neither.
         assert "calculation_id" in envelope, f"{result.tool_name} took the generic path at {version}"
-        assert envelope["values"], f"{result.tool_name} lost its values at {version}"
+        if envelope["values"]:
+            continue
+        # BEHAVIOURAL, and pinning a DELIBERATE BOUNDARY rather than a gap.
+        # Public market facts are offered to the model; private portfolio facts are
+        # composed deterministically and never leave. A v2 row is offered only with
+        # a backend-owned display label, and the label faces the same private-topic
+        # scanner as the value -- so calc_cash_impact, whose reviewed labels all
+        # carry "cash", offers nothing to an external provider and is rendered in
+        # full by the deterministic figures path instead.
+        #
+        # The emptiness is still only accepted when EVERY offerable row is blocked
+        # for that reason, so a different cause for an empty envelope fails loudly.
+        assert version == P36_CALC_TOOL_CONTRACT_VERSION_V2, f"{result.tool_name} lost its values at {version}"
+        rows = p36_offerable_fact_rows(prompt_fact_labels_for_tool_result(result))
+        assert rows, f"{result.tool_name} produced no offerable rows at all"
+        unsendable = [row for row in rows if find_forbidden_string_values(row["display_label"])]
+        assert len(unsendable) == len(rows), (
+            f"{result.tool_name} lost its values for some reason other than unsendable labels: "
+            f"{[row['display_label'] for row in rows if row not in unsendable]}"
+        )
 
 
 @pytest.mark.parametrize(

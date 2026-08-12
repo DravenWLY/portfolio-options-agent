@@ -985,16 +985,23 @@ def test_note_fact_contract_is_accepted_by_role_and_frozen_finding_schemas() -> 
         analyst_note_failure_code="note_fact_contract",
         warning_codes=(),
     )
+    # BEHAVIOURAL: the fact-reference contract requires every note_fact_contract
+    # freeze on a role finding set to carry an ATTRIBUTED closed cause. A code with
+    # no cause would record "something about facts failed", which is the
+    # uninformative audit entry per-cause attribution replaces. The reader-safe
+    # role summary is unchanged and still carries the code alone.
     finding_set = SavedToolMediatedRoleFindingSetRead(
         role_name="risk_management_agent",
         role_status="validation_failed",
         findings=(),
         warning_codes=(),
         analyst_note_failure_code="note_fact_contract",
+        fact_contract_failure_counts=({"cause": "unknown", "count": 1},),
     )
 
     assert role.analyst_note_failure_code == "note_fact_contract"
     assert finding_set.analyst_note_failure_code == "note_fact_contract"
+    assert finding_set.fact_contract_failure_counts[0].cause == "unknown"
 
 
 def test_note_fact_contract_survives_frozen_artifact_round_trip() -> None:

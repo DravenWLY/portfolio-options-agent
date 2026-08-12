@@ -277,6 +277,12 @@ def audit_findings(
                 analysis_status=finding_set.analysis_status,
                 analyst_note_failure_code=finding_set.analyst_note_failure_code,
                 analyst_atom_outcomes=finding_set.analyst_atom_outcomes,
+                # The auditor rebuilds field by field, so a new carrier is dropped
+                # here unless it is named. The failure CODE survived and its
+                # attributed cause did not, which is the audit record saying
+                # "something about facts failed" -- exactly what per-cause
+                # attribution exists to replace.
+                fact_contract_failure_counts=finding_set.fact_contract_failure_counts,
             )
         )
     contradictions = _detect_contradictions(tuple(audited))

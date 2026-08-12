@@ -67,6 +67,15 @@ AnalystNoteFailureCode = Literal[
     "length_below_window",
     "length_above_window",
 ]
+N4FactContractCause = Literal[
+    "malformed",
+    "unknown",
+    "unauthorized",
+    "duplicate_within_atom",
+    "multiply_resolved",
+    "unavailable_after_offer",
+    "unsubstituted",
+]
 N4AnalystAtomFunction = Literal[
     "scope_coverage",
     "input_vintage",
@@ -187,6 +196,61 @@ def _raise_normalized_event_carrier_error(message: str) -> None:
     )
 
 
+_REDACTED_EVENT_IDENTITY_TOKEN = "[redacted-event-identity]"
+
+
+def _redact_identity_text(text: str) -> str:
+    """Strip raw evcar_/evslot_ values from a message while keeping the message."""
+
+    return _NORMALIZED_EVENT_IDENTITY_RE.sub(_REDACTED_EVENT_IDENTITY_TOKEN, text)
+
+
+def _raise_identity_safe_validation_error(error: Exception, *, title: str) -> None:
+    """Re-raise the SURVIVING cause with its identities redacted (DFIG 3.1).
+
+    The previous behaviour replaced any failure in an alias-bearing payload with
+    the generic identity label and discarded the original. That is a state label
+    asserting something the system does not know: it reported an identity failure
+    for a cause that had nothing to do with identity, and destroyed the evidence
+    needed to find the real one. It survived scrutiny across three review rounds
+    and produced four wrong conclusions between two reviewers.
+
+    Message, location and category are preserved; only the identity VALUES are
+    redacted. `input` is dropped outright so str(), errors(include_input=True) and
+    json(include_input=True) are all alias-free. The generic label remains only
+    for the case it was always true of: no underlying cause survives.
+    """
+
+    details: list[dict[str, object]] = []
+    if isinstance(error, ValidationError):
+        for item in error.errors(include_input=False):
+            message = _redact_identity_text(str(item.get("msg", "")))
+            details.append(
+                {
+                    "type": "value_error",
+                    "loc": tuple(item.get("loc", ()) or ()),
+                    "msg": message,
+                    "input": None,
+                    "ctx": {"error": ValueError(message)},
+                }
+            )
+    else:
+        message = _redact_identity_text(str(error))
+        if message.strip():
+            details.append(
+                {
+                    "type": "value_error",
+                    "loc": (),
+                    "msg": message,
+                    "input": None,
+                    "ctx": {"error": ValueError(message)},
+                }
+            )
+    if not details:
+        _raise_normalized_event_carrier_error("normalized event identity validation failed")
+    raise ValidationError.from_exception_data(title, details)
+
+
 def _contains_normalized_event_carriers(value: object) -> bool:
     if isinstance(value, BaseModel):
         normalized_events = getattr(value, "normalized_events", ())
@@ -262,7 +326,9 @@ def _replace_carrier_validation_error(value: object, error: ValidationError, han
     if _contains_normalized_event_carriers(value) or _contains_normalized_event_identities(value):
         if handler is not None:
             _raise_redacted_event_identity_validation_error(value, handler)
-        _raise_normalized_event_carrier_error("normalized event identity validation failed")
+        # No handler to revalidate with, but the caught error IS the surviving
+        # cause. Carrying it redacted beats discarding it for a generic label.
+        _raise_identity_safe_validation_error(error, title="SavedNormalizedEventCarrierRead")
     raise error
 
 
@@ -839,7 +905,11 @@ class SavedToolMediatedToolResultRead(BaseModel):
                 ToolResult(**self.model_dump(mode="python"))
         except (ValidationError, ValueError) as error:
             if _contains_normalized_event_identities(self):
-                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+                # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
+                # generic identity label reported an identity failure for a cause
+                # that was not about identity, and destroyed the evidence needed to
+                # find the real one.
+                _raise_identity_safe_validation_error(error, title=type(self).__name__)
             raise error
         return self
 
@@ -873,6 +943,26 @@ class SavedN4AnalystAtomOutcomeRead(BaseModel):
         return self
 
 
+class SavedN4FactContractFailureCountRead(BaseModel):
+    """One closed fact-contract cause and how often it fired for this role.
+
+    Private frozen audit metadata. It carries a cause and a count and nothing
+    else: no rejected prose, submitted reference, display label, value, or
+    registry content, so the record can say which rule failed without preserving
+    what the model wrote when it failed.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    cause: N4FactContractCause
+    count: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def fact_contract_count_must_be_safe(self) -> "SavedN4FactContractFailureCountRead":
+        validate_saved_tool_freeze_payload(self.model_dump(mode="python"))
+        return self
+
+
 class SavedToolMediatedRoleFindingSetRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -887,9 +977,29 @@ class SavedToolMediatedRoleFindingSetRead(BaseModel):
     ] | None = None
     analyst_note_failure_code: AnalystNoteFailureCode | None = None
     analyst_atom_outcomes: tuple[SavedN4AnalystAtomOutcomeRead, ...] = ()
+    # Additive and historical-safe: an artifact frozen before this contract has no
+    # field and reads as an empty tuple, with no migration or backfill.
+    fact_contract_failure_counts: tuple[SavedN4FactContractFailureCountRead, ...] = ()
 
     @model_validator(mode="after")
     def role_finding_set_must_be_safe(self) -> "SavedToolMediatedRoleFindingSetRead":
+        # A cause is ATTRIBUTED, never inferred from the code, and a cause on
+        # another code would attribute a failure that did not happen.
+        #
+        # The "note_fact_contract implies at least one cause" half of 7.1 is NOT
+        # enforced here, on purpose. The v1 calculation-envelope precondition also
+        # freezes this code, and it fires before anything is offered or submitted,
+        # so no closed cause describes it. Enforcing the rule at this boundary
+        # would force a borrowed, false cause onto that path. It is enforced
+        # instead where it is actually true -- every response-path withhold is
+        # built by _n4_fact_contract_withheld, which cannot be called without a
+        # cause -- until the precondition gets its own code or the vocabulary
+        # gets an eighth cause. Deliberate; decided in review -- do not simplify.
+        if self.analyst_note_failure_code != "note_fact_contract" and self.fact_contract_failure_counts:
+            raise ValueError("fact-contract counts are only valid for note_fact_contract")
+        causes = [entry.cause for entry in self.fact_contract_failure_counts]
+        if len(set(causes)) != len(causes):
+            raise ValueError("each fact-contract cause appears at most once for one role")
         validate_saved_tool_freeze_payload(
             self.model_dump(mode="python"),
             allow_p36_live_markdown=True,
@@ -1025,9 +1135,30 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
             validate_frozen_artifact_gate_set(self)
         except (ValidationError, ValueError) as error:
             if _contains_normalized_event_identities(self):
-                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+                # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
+                # generic identity label reported an identity failure for a cause
+                # that was not about identity, and destroyed the evidence needed to
+                # find the real one.
+                _raise_identity_safe_validation_error(error, title=type(self).__name__)
             raise error
         return self
+
+
+class SavedDeterministicFiguresRead(BaseModel):
+    """Frozen Calculated figures carrier (DFIG contract section 4).
+
+    section_markdown and the counts are FROZEN VALUES, not a read-time view over
+    current labels or code. A label corrected after a report is saved applies to
+    future reports only: a reader returning to a saved review must see what they
+    saw, not what today's code would render.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    contract_version: Literal["p36_deterministic_figures_v1"] = "p36_deterministic_figures_v1"
+    section_markdown: str
+    figure_row_count: int = Field(ge=0)
+    contributing_tool_result_count: int = Field(ge=0)
 
 
 class SavedAgentTeamSummaryRead(BaseModel):
@@ -1044,6 +1175,9 @@ class SavedAgentTeamSummaryRead(BaseModel):
     evidence_schema_version: str | None = None
     evidence_references: tuple[str, ...] = ()
     tool_run_artifact: SavedToolMediatedRunArtifactRead | None = None
+    # Additive and historical-compatible: an artifact frozen before this contract
+    # has no carrier and reads as None, with no recompute and no backfill.
+    deterministic_figures: SavedDeterministicFiguresRead | None = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1060,6 +1194,43 @@ class SavedAgentTeamSummaryRead(BaseModel):
             raise error
 
     @model_validator(mode="after")
+    def deterministic_figures_must_match_frozen_provenance(self) -> "SavedAgentTeamSummaryRead":
+        """DFIG contract section 4 invariants. A failure prevents finalization.
+
+        It must NOT be repaired by dropping provenance, recomputing, or rendering a
+        partial table from whichever rows pass. A figures section whose provenance
+        does not check out is a table of numbers with nothing behind it, and the
+        reader cannot tell that from a correct one.
+        """
+
+        from app.services.agent_team.tools.envelopes import P36_CALC_TOOL_CONTRACT_VERSION_V2
+
+        figures = self.deterministic_figures
+        if figures is None:
+            return self
+        artifact = self.tool_run_artifact
+        if artifact is None:
+            raise ValueError("calculated figures require the internal frozen tool-run artifact")
+        contributing = tuple(
+            result
+            for result in artifact.tool_results
+            if result.tool_name.startswith("calc_")
+            and result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
+        )
+        if figures.contributing_tool_result_count > len(contributing):
+            raise ValueError("calculated figures claim more contributing results than the artifact holds")
+        if figures.contributing_tool_result_count > artifact.tool_result_count:
+            raise ValueError("calculated figures contributing count exceeds the frozen tool result count")
+        rendered_rows = sum(
+            1
+            for line in figures.section_markdown.splitlines()
+            if line.startswith("| ") and not line.startswith(("| Calculation |", "| --- |"))
+        )
+        if rendered_rows != figures.figure_row_count:
+            raise ValueError("calculated figures row count does not match the frozen table")
+        return self
+
+    @model_validator(mode="after")
     def agent_summary_must_be_safe(self) -> "SavedAgentTeamSummaryRead":
         try:
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
@@ -1068,7 +1239,11 @@ class SavedAgentTeamSummaryRead(BaseModel):
             validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team summary")
         except (ValidationError, ValueError) as error:
             if _contains_normalized_event_identities(self):
-                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+                # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
+                # generic identity label reported an identity failure for a cause
+                # that was not about identity, and destroyed the evidence needed to
+                # find the real one.
+                _raise_identity_safe_validation_error(error, title=type(self).__name__)
             raise error
         return self
 
@@ -1152,7 +1327,11 @@ class SavedReviewArtifactCreateRequest(BaseModel):
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         except (ValidationError, ValueError) as error:
             if _contains_normalized_event_identities(self):
-                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+                # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
+                # generic identity label reported an identity failure for a cause
+                # that was not about identity, and destroyed the evidence needed to
+                # find the real one.
+                _raise_identity_safe_validation_error(error, title=type(self).__name__)
             raise error
         return self
 
@@ -1214,7 +1393,11 @@ class SavedReviewArtifactRead(BaseModel):
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         except (ValidationError, ValueError) as error:
             if _contains_normalized_event_identities(self):
-                _raise_normalized_event_carrier_error("normalized event identity validation failed")
+                # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
+                # generic identity label reported an identity failure for a cause
+                # that was not about identity, and destroyed the evidence needed to
+                # find the real one.
+                _raise_identity_safe_validation_error(error, title=type(self).__name__)
             raise error
         return self
 
@@ -2319,6 +2502,21 @@ class AgentTeamReportSynthesisRead(BaseModel):
         return self
 
 
+class AgentTeamReportCalculatedFiguresRead(BaseModel):
+    """Lossy reader projection of the frozen figures carrier (DFIG section 6).
+
+    Exactly two fields. contract_version, tool results, tool counts, fact keys,
+    slots, invocation arguments, audit fields and provider internals are all
+    deliberately absent: the reader needs the section and how many rows it has,
+    and every additional field would be a channel the reader never asked for.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    section_markdown: str
+    figure_row_count: int = Field(ge=0)
+
+
 class AgentTeamReportRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -2336,6 +2534,10 @@ class AgentTeamReportRead(BaseModel):
     provider_mode: str
     warning_codes: tuple[str, ...] = ()
     safety_flags: tuple[str, ...] = ()
+    # Nullable and lossy. A historical report with no frozen carrier projects None
+    # rather than recomputing anything -- the section a reader sees is the one that
+    # was saved, or nothing.
+    calculated_figures: AgentTeamReportCalculatedFiguresRead | None = None
     generated_at: datetime
     report_generated_at: datetime | None = None
     report_built_at: datetime
@@ -2409,6 +2611,17 @@ class AgentTeamReportRead(BaseModel):
             provider_mode=summary.provider_mode,
             warning_codes=summary.warning_codes,
             safety_flags=("analysis_only", "deterministic_metrics_owned_by_backend"),
+            # Copied from the frozen carrier. Nothing is recomputed, no label is
+            # looked up, no row is reconstructed: if the carrier is absent the
+            # reader gets None rather than a section rebuilt from current code.
+            calculated_figures=(
+                AgentTeamReportCalculatedFiguresRead(
+                    section_markdown=summary.deterministic_figures.section_markdown,
+                    figure_row_count=summary.deterministic_figures.figure_row_count,
+                )
+                if summary.deterministic_figures is not None
+                else None
+            ),
             generated_at=artifact.generated_at,
             report_generated_at=summary.report_generated_at,
             report_built_at=built_at,

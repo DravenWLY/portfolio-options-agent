@@ -22,6 +22,7 @@ from app.services.agent_team.auditing.live_report_gates import (
 )
 from app.services.agent_team.auditing.evidence_auditor import _hard_block_flag
 from app.services.agent_team import tool_mediated_report as subject
+from app.services.agent_team.auditing.v3_value_gates import P36_ARTIFACT_SCHEMA_VERSION
 from app.services.agent_team.orchestration import tool_mediated_runner as runner_subject
 from app.services.agent_team.tool_mediated_report import (
     MAX_PLANNER_REPASSES,
@@ -837,13 +838,20 @@ def test_t4_tool_run_artifact_freezes_plan_results_auditor_and_citation_graph() 
     artifact = summary.tool_run_artifact
 
     assert artifact is not None
-    assert artifact.artifact_schema_version == "p33a_tool_run_freeze_v1"
+    # CONTRACT-SHAPE: DFIG section 4 freezes the v2 calculation prefix into this
+    # artifact, and v3_value_gates.py:428 requires the P36 schema version for any
+    # artifact carrying p36 calculation results. The old value encoded the
+    # pre-prefix shape, not a behaviour that regressed.
+    assert artifact.artifact_schema_version == P36_ARTIFACT_SCHEMA_VERSION
     assert artifact.provider_mode == PROVIDER_MODE
     assert artifact.plan_version == PLAN_VERSION
     assert artifact.audit_version == subject.AUDIT_VERSION
     assert artifact.locked_question == "what_would_be_ignored"
-    assert artifact.tool_result_count == 15
-    assert len(artifact.tool_results) == 15
+    # CONTRACT-SHAPE: DFIG section 4 -- "tool_result_count includes every newly
+    # frozen result. An increased count is expected because more tools genuinely
+    # ran." 15 non-calculation tools plus the 19-invocation deterministic prefix.
+    assert artifact.tool_result_count == 34
+    assert len(artifact.tool_results) == 34
     assert artifact.frozen_at == generated_at
     assert artifact.synthesis_evidence_references == summary.evidence_references
     assert artifact.warning_codes == summary.warning_codes
@@ -872,7 +880,8 @@ def test_t4_tool_run_artifact_round_trips_through_saved_summary_json() -> None:
 
     assert round_tripped.model_dump(mode="json") == summary.model_dump(mode="json")
     assert round_tripped.tool_run_artifact is not None
-    assert round_tripped.tool_run_artifact.tool_result_count == 15
+    # CONTRACT-SHAPE: same section 4 consequence, asserted after a JSON round trip.
+    assert round_tripped.tool_run_artifact.tool_result_count == 34
 
 
 def test_fmp_eod_market_context_freezes_values_and_round_trips_without_refetch() -> None:
@@ -918,10 +927,17 @@ def test_t4_legacy_summary_without_tool_run_artifact_remains_valid() -> None:
     )
     payload = summary.model_dump(mode="json")
     payload.pop("tool_run_artifact")
+    # CONTRACT-SHAPE: DFIG section 4 -- "When deterministic_figures is present the
+    # summary must carry an internal frozen tool-run artifact." A HISTORICAL legacy
+    # summary has neither; this test simulates one by stripping, so it must strip
+    # both. Keeping the carrier without its provenance would be a figures section
+    # with nothing behind it, which is the state the invariant exists to reject.
+    payload.pop("deterministic_figures")
 
     legacy = SavedAgentTeamSummaryRead.model_validate(payload)
 
     assert legacy.tool_run_artifact is None
+    assert legacy.deterministic_figures is None
     assert legacy.report_status == "full_agent_report"
 
 

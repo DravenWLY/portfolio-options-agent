@@ -24,7 +24,22 @@ ANALYST_NOTE_NO_FACTS_FLAG = "analyst_note_no_facts_blocked"
 
 _REQUIRED_KEYS = frozenset({"observation", "why_it_matters", "what_to_verify"})
 _ATOM_REQUIRED_KEYS = frozenset({"function", "claim_type", "text"})
+_ATOM_OPTIONAL_KEYS = frozenset({"fact_references"})
+_ATOM_ALLOWED_KEYS = _ATOM_REQUIRED_KEYS | _ATOM_OPTIONAL_KEYS
 _ATOM_CLAIM_TYPES = frozenset({"evidential", "connective"})
+# Closed fact-contract causes (response contract 7.1). Attribution is private
+# frozen audit metadata; it never reaches a reader, prompt, log, or error body.
+FACT_CONTRACT_CAUSES = (
+    "malformed",
+    "unknown",
+    "unauthorized",
+    "duplicate_within_atom",
+    "multiply_resolved",
+    "unavailable_after_offer",
+    "unsubstituted",
+)
+FACT_CONTRACT_CAUSE_CODES = frozenset(FACT_CONTRACT_CAUSES)
+NOTE_FACT_CONTRACT_CODE = "note_fact_contract"
 N4_ROLE_FUNCTIONS: dict[str, frozenset[str]] = {
     "risk_management_agent": frozenset(
         {"scope_coverage", "input_vintage", "dominant_limitation", "verification", "structure_shape", "concentration_context"}
@@ -106,6 +121,10 @@ class AnalystAtom:
     function: str
     claim_type: str
     text: str
+    # Immutable atom metadata, deliberately OUTSIDE text. References are never
+    # placed in, masked within, or substituted into model-authored prose, so the
+    # existing no-facts, advice and self-containment gates run on unchanged text.
+    fact_references: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,6 +140,10 @@ class AnalystAtomOutcome:
 class AnalystNoteParseResult:
     note: AnalystNote | None
     failure_code: str | None
+    # Set only when failure_code is note_fact_contract. The caller must not infer
+    # a cause from the code: 7.1 requires an ATTRIBUTED cause, and a guessed one
+    # would make the private audit record describe a failure that did not happen.
+    fact_contract_cause: str | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +237,37 @@ def extract_one_object(content: str) -> tuple[dict[str, object] | None, str | No
     return payload, None
 
 
+def _parse_atom_fact_references(raw_atom: dict[str, object]) -> tuple[tuple[str, ...], str | None]:
+    """Return this atom's declared references, or the closed cause that rejects it.
+
+    The key is OMITTED when unused -- absence is the only way to say "no offered
+    fact". Null, an empty array, a scalar, a nested object and a non-string member
+    are all malformed rather than empty, because each is a shape the contract
+    never permits and none of them means "none". A member repeated inside one atom
+    is duplicate_within_atom; the SAME reference on two different atoms is legal,
+    because N4 redundancy produces two independently validated statements that may
+    rest on one fact.
+
+    Shape only. Whether a well-formed reference was offered, is authorized for the
+    atom's function, or resolves to exactly one fact belongs to the resolution
+    stage, which owns the unknown/unauthorized/multiply_resolved causes.
+    """
+
+    if "fact_references" not in raw_atom:
+        return (), None
+    raw_references = raw_atom.get("fact_references")
+    if not isinstance(raw_references, list) or not raw_references:
+        return (), "malformed"
+    references: list[str] = []
+    for entry in raw_references:
+        if not isinstance(entry, str) or not entry.strip():
+            return (), "malformed"
+        references.append(entry.strip())
+    if len(set(references)) != len(references):
+        return (), "duplicate_within_atom"
+    return tuple(references), None
+
+
 def parse_analyst_note_diagnostic(content: str) -> AnalystNoteParseResult:
     """Parse recognized fields only; unknown keys are counted then discarded."""
 
@@ -226,7 +280,12 @@ def parse_analyst_note_diagnostic(content: str) -> AnalystNoteParseResult:
             return AnalystNoteParseResult(None, "note_field_empty")
         atoms: list[AnalystAtom] = []
         for raw_atom in atoms_raw:
-            if not isinstance(raw_atom, dict) or not _ATOM_REQUIRED_KEYS <= set(raw_atom):
+            # An unknown atom key is an atom-SHAPE violation, not a fact-contract
+            # failure: no reference was involved, and attributing a fact-contract
+            # cause to it would put a fabricated cause in the frozen audit record.
+            if not isinstance(raw_atom, dict) or set(raw_atom) - _ATOM_ALLOWED_KEYS:
+                return AnalystNoteParseResult(None, "note_field_empty")
+            if not _ATOM_REQUIRED_KEYS <= set(raw_atom):
                 return AnalystNoteParseResult(None, "note_field_empty")
             function = raw_atom.get("function")
             claim_type = raw_atom.get("claim_type")
@@ -235,7 +294,17 @@ def parse_analyst_note_diagnostic(content: str) -> AnalystNoteParseResult:
                 return AnalystNoteParseResult(None, "note_field_empty")
             if claim_type not in _ATOM_CLAIM_TYPES:
                 return AnalystNoteParseResult(None, "note_field_empty")
-            atoms.append(AnalystAtom(function=function, claim_type=claim_type, text=text.strip()))
+            references, reference_cause = _parse_atom_fact_references(raw_atom)
+            if reference_cause is not None:
+                return AnalystNoteParseResult(None, NOTE_FACT_CONTRACT_CODE, reference_cause)
+            atoms.append(
+                AnalystAtom(
+                    function=function,
+                    claim_type=claim_type,
+                    text=text.strip(),
+                    fact_references=references,
+                )
+            )
         return AnalystNoteParseResult(
             AnalystNote(
                 observation=(),

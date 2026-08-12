@@ -40,6 +40,7 @@ from app.services.agent_team.safety.report_output_safety import (
 )
 from app.services.agent_team.tool_mediated_report import MAX_PLANNER_REPASSES, usable_content_by_role
 from app.services.agent_team.tools import TOOL_GENERATED_METRIC_PATTERNS
+from app.services.agent_team.tools.envelopes import P36_CALC_TOOL_NAMES
 
 HARD_BLOCK_FLAGS = frozenset(
     {"private_leak_blocked", "advice_wording_blocked", "invented_metric_blocked"}
@@ -51,6 +52,132 @@ SAFE_FLOW_VALUE_PATH_SUFFIXES = frozenset(
     }
 )
 FINAL_SYNTHESIS_DISPLAY_VALUE_TOKENS = frozenset({"cash", "holdings", "positions", "threshold"})
+
+# Contract 3.2.2: an exemption needs BOTH an explicitly declared path AND a closed
+# backend-owned vocabulary the value must validate against. A field name, a trusted
+# object type, or "code produced it" is not enough.
+#
+# These fire because the deterministic prefix now freezes calc_cash_impact, whose
+# tool name and reviewed labels contain the literal substring "cash". Not one digit
+# is involved: on the flagged path that result is not_available with an EMPTY
+# value_labels. The description is safe vocabulary; the digit is a different
+# question and stays scanned.
+_CLOSED_VOCABULARY_VALUE_PATHS: dict[str, frozenset[str]] = {
+    ".tool_name": frozenset(P36_CALC_TOOL_NAMES),
+    ".summary_payload.calc_name": frozenset(P36_CALC_TOOL_NAMES),
+    ".summary_payload.method_label": frozenset(
+        {
+            "Frozen before-and-after exposure table parser",
+            "Frozen cash-row impact parser",
+            "Frozen end-of-day annualized volatility calculation",
+            "Frozen end-of-day drawdown calculation",
+            "Frozen end-of-day moving-average relationship calculation",
+            "Frozen end-of-day range-position calculation",
+            "Frozen end-of-day return-window calculation",
+            "Frozen event-date recency calculation",
+            "Frozen macro-series comparison",
+            "Frozen option assignment and call-away scenario prerequisites check",
+            "Frozen options structure prerequisites check",
+            "Frozen reported-statement period comparison",
+            "Frozen reported-statement ratio calculation",
+            "Frozen role-visible freshness inventory",
+            "Frozen single-name concentration parser",
+        }
+    ),
+}
+# Caveat vocabularies are closed elsewhere; membership is checked against the
+# reviewed sets rather than the path alone.
+#
+# NEGATIVE RESULT, recorded so nobody repeats the search: the display-label maps
+# are NOT a canonical source for these codes. Thirteen of the twenty-two appear in
+# no display-label map at all -- cash_impact_calculation_not_available,
+# exposure_calculation_not_available and options_not_applicable among them. It is
+# a different vocabulary, not a superset. The list stays literal, held honest by
+# test_dfig_t0b_allowlist_stability.py rather than by a source that does not exist.
+_CLOSED_VOCABULARY_LIST_PATHS: dict[str, frozenset[str]] = {
+    ".summary_payload.caveats": frozenset(
+        {
+            "assignment_callaway_scenarios_not_fully_modelled",
+            "available_covered_shares_not_reviewed",
+            "cash_impact_calculation_not_available",
+            "cash_impact_uses_saved_snapshot",
+            "concentration_calculation_not_available",
+            "eod_not_live_prices",
+            "exposure_calculation_not_available",
+            "fmp_reported_statement_facts_only",
+            "fred_macro_series_observations_only",
+            "freshness_inventory_contains_unavailable_section",
+            "macro_series_history_not_available",
+            "options_not_applicable",
+            "period_comparison_not_available",
+            "collateral_prerequisites_not_reviewed",
+            "event_window_not_available",
+            "frozen_eod_history_not_available",
+            "insufficient_history",
+            "option_structure_not_fully_modelled",
+            "pending_order_awareness_not_reviewed",
+            "required_statement_facts_not_available",
+            "sec_edgar_recent_filings_metadata",
+            "source_rights_not_approved",
+        }
+    ),
+}
+_CLOSED_VOCABULARY_LIST_PATHS[".caveat_codes"] = _CLOSED_VOCABULARY_LIST_PATHS[".summary_payload.caveats"]
+# NEVER exempt. value carries the calculated digit; value_label carries text that
+# is free-form from this check's point of view. Both stay fully scanned even
+# though the surrounding fields are closed.
+_NEVER_EXEMPT_PATH_FRAGMENTS = (".value_labels",)
+
+
+def _closed_vocabulary_exempt(path: str, payload: object) -> bool:
+    """True only when the declared path holds a value from its closed vocabulary.
+
+    TWO LOAD-BEARING PROPERTIES. Both look redundant and neither is.
+
+    1. _NEVER_EXEMPT_PATH_FRAGMENTS is checked FIRST, before any path or vocabulary
+       lookup. value_labels is rejected before the code can ask whether its value
+       happens to sit in a closed set, so no future allowlist entry can reach a
+       value carrier by accident. Reverse the order and that protection is gone
+       with nothing to show it.
+
+    2. The check needs a declared path AND membership in that path's allowlist.
+       The double lock is what catches a string that LOOKED constant but varies
+       with input: a varying value is not in the allowlist, so it is flagged rather
+       than exempted. Simplifying this to a path-only check would exempt the very
+       case the vocabulary requirement exists to catch.
+
+    Simplifying either one restores a hole that took a dedicated stability test to
+    find the first time.
+    """
+
+    if any(fragment in path for fragment in _NEVER_EXEMPT_PATH_FRAGMENTS):
+        return False
+    value = _value_at_path(payload, path)
+    for suffix, vocabulary in _CLOSED_VOCABULARY_VALUE_PATHS.items():
+        if path.endswith(suffix):
+            return isinstance(value, str) and value in vocabulary
+    for suffix, vocabulary in _CLOSED_VOCABULARY_LIST_PATHS.items():
+        if suffix in path:
+            return isinstance(value, str) and value in vocabulary
+    return False
+
+
+def _value_at_path(payload: object, path: str) -> object:
+    node: object = payload
+    for part in path.split("."):
+        if not part:
+            continue
+        if part.endswith("]") and "[" in part:
+            name, _, index = part.partition("[")
+            if name:
+                node = node.get(name) if isinstance(node, dict) else None
+            try:
+                node = node[int(index.rstrip("]"))] if isinstance(node, (list, tuple)) else None
+            except (ValueError, IndexError):
+                return None
+            continue
+        node = node.get(part) if isinstance(node, dict) else None
+    return node
 
 
 def _finding(check: str, *, ok: bool, detail: str) -> EvalFinding:
@@ -93,14 +220,52 @@ def _available_frozen_refs_by_role(summary: SavedAgentTeamSummaryRead) -> dict[s
     return {role: frozenset(values) for role, values in refs.items()}
 
 
+# Contract 3.2.1: evidence availability is a property of the reviewed PRODUCER,
+# not of every tool that consumes the reference. A closed backend-owned mapping,
+# never inferred from result order, source labels, calculation names, or the mere
+# presence of a reference in evidence_refs.
+#
+# Calculation results are CONSUMERS. calc_option_structure listing
+# trade_intent_summary means the calculation reads it, not that it supplies it --
+# and reading "an input of something that failed" as "this section is a gap" marks
+# an available, citable section unavailable. evidence_gap_inspector is likewise a
+# consumer: it inspects references, it does not produce them.
+_REVIEWED_EVIDENCE_PRODUCERS: dict[str, tuple[str, ...]] = {
+    "trade_intent_summary": ("trade_intent_summary",),
+    "portfolio_scope_context": ("scope_state",),
+    "broker_snapshot_freshness": ("freshness",),
+    "market_quote_freshness": ("market_quote_freshness",),
+    "deterministic_review_findings": (
+        "actionability",
+        "concentration_risk_drift",
+        "liquidity_collateral_caveats",
+        "options_exposure_summary",
+        "portfolio_impact_summary",
+    ),
+    "market_context_snapshot": ("public_market_context",),
+    "public_company_profile": ("public_company_profile",),
+    "sec_recent_filings_metadata": ("public_events_calendar",),
+    "economic_awareness_context": ("economic_awareness_snapshot",),
+}
+
+
 def _artifact_unavailable_refs(summary: SavedAgentTeamSummaryRead) -> frozenset[str]:
+    """References that are genuinely UNAVAILABLE, not merely unproduced.
+
+    A reference with no producing result in this artifact is `unproduced`, which is
+    a different state and deliberately not merged in here. One label for "this
+    calculation could not run" and "this evidence section is a gap" is how a
+    citable section gets reported as missing.
+    """
+
     unavailable: set[str] = set()
     artifact = summary.tool_run_artifact
     if artifact is None:
         return frozenset()
     for result in artifact.tool_results:
         if result.availability not in {"available", "limited"}:
-            unavailable.update(result.evidence_refs)
+            produced = _REVIEWED_EVIDENCE_PRODUCERS.get(result.tool_name, ())
+            unavailable.update(ref for ref in result.evidence_refs if ref in produced)
         gap_refs = result.summary_payload.get("unavailable_evidence_refs")
         if isinstance(gap_refs, (list, tuple)):
             unavailable.update(str(ref) for ref in gap_refs)
@@ -159,6 +324,8 @@ def _prompt_privacy_values_finding(payload: object) -> EvalFinding:
     forbidden_paths: set[str] = set()
     for path in find_forbidden_string_values(payload):
         if any(path.endswith(suffix) for suffix in SAFE_FLOW_VALUE_PATH_SUFFIXES):
+            continue
+        if _closed_vocabulary_exempt(path, payload):
             continue
         if path == "final_synthesis_markdown" and isinstance(payload, dict):
             final_text = str(payload.get("final_synthesis_markdown") or "").lower()

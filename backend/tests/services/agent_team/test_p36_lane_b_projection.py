@@ -238,23 +238,35 @@ def test_event_carrier_alias_is_never_model_facing() -> None:
     refs = runner.n4_model_facing_fact_refs(result)
 
     assert set(refs) == {f"event_date__{EVENT_ALIAS_A}", f"event_date__{EVENT_ALIAS_B}"}
-    for internal, model_facing in refs.items():
+    for model_facing in refs.values():
         assert P36_CALC_EVENT_SLOT_SUFFIX_RE.search(model_facing) is None
         assert "evslot_" not in model_facing
-    # Deterministic and content-derived, not emission order.
-    assert refs[f"event_date__{EVENT_ALIAS_A}"] == "event_date__e1"
-    assert refs[f"event_date__{EVENT_ALIAS_B}"] == "event_date__e2"
+        assert "event_date" not in model_facing
+    # Distinct events keep distinct references; the alias itself is opaque.
+    assert len(set(refs.values())) == 2
 
 
-def test_non_event_slots_keep_their_readable_reference() -> None:
+def test_no_slot_reference_carries_raw_fact_identity() -> None:
+    """Raw fact identity must stay out of the model payload, so a non-event slot
+    gets an opaque alias too -- not its readable slot id.
+    """
+
     result = _calc_result(
         tool_name="calc_macro_series_change",
         role_name="news_analyst",
-        rows=(_row("macro_series_label", "Consumer Price Index", "macro_series_label__cpi"),),
+        rows=(
+            _row("macro_series_label", "Consumer Price Index", "macro_series_label__cpi"),
+            _row("macro_current_value", "3.20 Percent", "macro_current_value__cpi"),
+        ),
         version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
     )
     refs = runner.n4_model_facing_fact_refs(result)
-    assert refs == {"macro_series_label__cpi": "macro_series_label__cpi"}
+
+    assert len(set(refs.values())) == 2
+    for internal, model_facing in refs.items():
+        assert model_facing != internal
+        assert "macro" not in model_facing
+        assert "cpi" not in model_facing
 
 
 def test_lane_b_consumes_the_authoritative_definitions() -> None:
@@ -268,3 +280,103 @@ def test_lane_b_consumes_the_authoritative_definitions() -> None:
         source = handle.read()
     assert "P36_CALC_SLOT_FACT_KEYS: dict" not in source
     assert "P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS: dict" not in source
+
+
+def _exposure(args: dict[str, str], label: str) -> ToolResult:
+    return _calc_result(
+        tool_name="calc_exposure_delta",
+        role_name="risk_management_agent",
+        rows=(_row("bucket_label", label, "bucket_label"), _row("before_value", "1.00 dollars", "before_value")),
+        version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+        invocation_args=args,
+    )
+
+
+def test_different_invocations_of_one_tool_receive_disjoint_aliases() -> None:
+    """The reproduced collision: allocating per ToolResult made industry and
+    sector exposure both start at F1 and share a reference.
+    """
+
+    industry = _exposure({"scope_category": "industry"}, "Industry bucket")
+    sector = _exposure({"scope_category": "sector"}, "Sector bucket")
+    registry = runner.n4_role_request_alias_registry((industry, sector))
+
+    assert len(set(registry.values())) == len(registry)
+    industry_aliases = {v for k, v in registry.items() if k[1] == (("scope_category", "industry"),)}
+    sector_aliases = {v for k, v in registry.items() if k[1] == (("scope_category", "sector"),)}
+    assert industry_aliases.isdisjoint(sector_aliases)
+
+
+def test_alias_assignment_survives_reordered_results() -> None:
+    industry = _exposure({"scope_category": "industry"}, "Industry bucket")
+    sector = _exposure({"scope_category": "sector"}, "Sector bucket")
+    assert runner.n4_role_request_alias_registry((industry, sector)) == runner.n4_role_request_alias_registry(
+        (sector, industry)
+    )
+
+
+def test_exact_duplicate_invocations_share_one_alias_namespace() -> None:
+    first = _exposure({"scope_category": "industry"}, "Industry bucket")
+    second = _exposure({"scope_category": "industry"}, "Industry bucket")
+    registry = runner.n4_role_request_alias_registry((first, second))
+    assert len(set(registry.values())) == 2
+
+
+def test_unknown_calculation_fails_closed_instead_of_collapsing_to_c0() -> None:
+    with pytest.raises(ValueError):
+        runner._p36_calculation_reference_id("calc_not_reviewed")
+
+
+def test_aliases_carry_no_internal_identity() -> None:
+    industry = _exposure({"scope_category": "industry"}, "Industry bucket")
+    events = _calc_result(
+        tool_name="calc_event_window",
+        role_name="news_analyst",
+        rows=(_row("event_date", "2026-05-29", f"event_date__{EVENT_ALIAS_A}"),),
+        version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+    for alias in runner.n4_role_request_alias_registry((industry, events)).values():
+        for forbidden in ("calc_", "scope_category", "industry", "bucket_label", "event_date", "evslot_"):
+            assert forbidden not in alias
+
+
+def test_conflicting_duplicate_invocations_fail_closed() -> None:
+    """Contract 3.2(4): interchangeable duplicates share a namespace, but
+    duplicates that DISAGREE must fail closed rather than one winning by
+    position.
+    """
+
+    first = _exposure({"scope_category": "industry"}, "Industry bucket")
+    conflicting = _calc_result(
+        tool_name="calc_exposure_delta",
+        role_name="risk_management_agent",
+        rows=(_row("bucket_label", "Industry bucket", "bucket_label"),),
+        version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+        invocation_args={"scope_category": "industry"},
+    )
+    with pytest.raises(ValueError):
+        runner.n4_role_request_alias_registry((first, conflicting))
+
+
+def test_every_alias_matches_the_ratified_grammar() -> None:
+    industry = _exposure({"scope_category": "industry"}, "Industry bucket")
+    sector = _exposure({"scope_category": "sector"}, "Sector bucket")
+    registry = runner.n4_role_request_alias_registry((industry, sector))
+    for alias in registry.values():
+        assert runner._N4_MODEL_FACT_REFERENCE_RE.fullmatch(alias), alias
+
+
+def test_references_resolve_exactly_once_through_the_offering_registry() -> None:
+    industry = _exposure({"scope_category": "industry"}, "Industry bucket")
+    sector = _exposure({"scope_category": "sector"}, "Sector bucket")
+    registry = runner.n4_role_request_alias_registry((industry, sector))
+    offered = sorted(registry.values())
+
+    resolved, code = runner.n4_resolve_model_fact_references(tuple(offered), registry)
+    assert code is None and resolved is not None and len(resolved) == len(offered)
+
+    for bad in (("C9I9F9",), ("not-a-reference",), (offered[0], offered[0]), ("C1I1F1x",)):
+        resolved, code = runner.n4_resolve_model_fact_references(bad, registry)
+        assert resolved is None
+        assert code == runner._N4_FACT_CONTRACT_WITHHELD_CODE
+        assert "absent" not in code and "unavailable" not in code

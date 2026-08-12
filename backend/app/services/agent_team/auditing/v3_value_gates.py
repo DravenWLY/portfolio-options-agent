@@ -28,8 +28,13 @@ from app.services.agent_team.tools import P36_CALC_TOOL_CONTRACT_VERSIONS, SEC_R
 from app.services.reports.source_snapshots import FRED_MACRO_SERIES
 
 
-P36_ROLE_PROMPT_VERSION = "p36-role-analysis-v2"
-_P36_ROLE_PROMPT_VERSIONS = frozenset({"p36-role-analysis-v1", P36_ROLE_PROMPT_VERSION})
+# v3 adds the optional per-atom fact_references key to the shared N4 response
+# contract. All four analyst roles share one version because they share one
+# contract; earlier versions stay readable for frozen artifacts.
+P36_ROLE_PROMPT_VERSION = "p36-role-analysis-v3"
+_P36_ROLE_PROMPT_VERSIONS = frozenset(
+    {"p36-role-analysis-v1", "p36-role-analysis-v2", P36_ROLE_PROMPT_VERSION}
+)
 P36_PM_PROMPT_VERSION = "p36-pm-synthesis-v1"
 P36_ARTIFACT_SCHEMA_VERSION = "p36_tool_run_freeze_v1"
 V2_ARTIFACT_SCHEMA_VERSION = "p33a_tool_run_freeze_v1"

@@ -269,6 +269,11 @@ class RoleFindingSet:
     deterministic_summary_markdown: str | None = None
     # N4 retains codes only: no model-authored atom text reaches the freeze.
     analyst_atom_outcomes: tuple[tuple[str, str, str], ...] = ()
+    # Private frozen fact-contract attribution: closed cause plus a count, and
+    # nothing else. Rejected prose, submitted references, labels, values and
+    # registry contents are deliberately absent -- the audit record needs to know
+    # WHICH RULE failed, never what the model wrote when it failed.
+    fact_contract_failure_counts: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True)

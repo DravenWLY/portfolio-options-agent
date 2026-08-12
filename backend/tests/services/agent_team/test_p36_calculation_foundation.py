@@ -36,6 +36,7 @@ from app.services.agent_team.auditing.v3_value_gates import (
     IDENTIFIER_PRIVACY_FLAG,
     NUMERIC_PROVENANCE_FLAG,
     P36_PM_PROMPT_VERSION,
+    P36_ROLE_PROMPT_VERSION,
     STRUCTURE_CONTRACT_FLAG,
     P36_RISK_TABLE_HEADER,
     V2_ARTIFACT_SCHEMA_VERSION,
@@ -1784,6 +1785,25 @@ def test_p36_freshness_adjacent_tier3_category_order_drives_selection(
 
 
 def test_p36_freshness_materiality_completeness_fails_closed(monkeypatch) -> None:
+    """BEHAVIOURAL: withhold the claim, not the report.
+
+    This asserted that an uncovered rankable section aborts the calculation. The
+    reviewed ruling replaced that: ranking over a set that quietly excludes an
+    unranked section can name the WRONG dominant limitation -- a label asserting
+    more than the system knows -- so silent degradation is not permitted; but
+    aborting the whole report to avoid one missing sentence fails the reader harder
+    than the missing sentence does. The dominant-limitation statement alone is
+    withheld and the rest of the inventory renders.
+
+    Fail-closed is unchanged in substance. It moved from "raise" to "make no claim
+    you cannot establish", which is the stricter half of it.
+
+    The config half is caught earlier: _validate_dominant_limitation_materiality_
+    coverage runs at import and requires every role's order to cover the CLOSED
+    public vocabulary, so this path can only be reached through an open private
+    section key. The monkeypatch below supplies exactly that.
+    """
+
     evidence = _public_calculation_evidence(include_macro_prior=True)
     monkeypatch.setitem(
         calculation_tools._PUBLIC_FRESHNESS_SECTION_BY_ROLE,
@@ -1791,12 +1811,21 @@ def test_p36_freshness_materiality_completeness_fails_closed(monkeypatch) -> Non
         calculation_tools._PUBLIC_FRESHNESS_SECTION_BY_ROLE["fundamentals_analyst"]
         + ("fred_macro_series_snapshot",),
     )
+    monkeypatch.setitem(
+        calculation_tools._DOMINANT_LIMITATION_MATERIALITY_BY_ROLE,
+        "fundamentals_analyst",
+        ("public_company_profile",),
+    )
 
-    with pytest.raises(ValueError, match="does not cover configured rankable sections"):
-        execute_tool_request(
-            ToolRequest(tool_name="calc_freshness_inventory", requesting_role="fundamentals_analyst"),
-            evidence=evidence,
-        )
+    result = execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role="fundamentals_analyst"),
+        evidence=evidence,
+    )
+
+    fact_keys = {row["fact_key"] for row in result.summary_payload.get("value_labels") or ()}
+    # The unestablishable claim is absent; every other inventory row still renders.
+    assert "dominant_limitation" not in fact_keys
+    assert fact_keys, "the whole inventory was withheld, not just the claim"
 
 
 def test_p36_c12_uses_structured_statement_periods_not_display_labels() -> None:
@@ -2156,7 +2185,12 @@ def test_p36_freeze_cannot_mix_v2_and_v3_contracts() -> None:
         report_generated_at=datetime(2026, 7, 12, tzinfo=UTC),
     )
     assert legacy_summary.tool_run_artifact is not None
-    assert frozen_artifact_gate_version(legacy_summary.tool_run_artifact) == "v2"
+    # CONTRACT-SHAPE: DFIG section 4 freezes the v2 calculation prefix into every
+    # non-legacy artifact, so this summary now carries p36 calculation results and
+    # v3_value_gates.py:428 classifies it v3. The variable name predates the
+    # prefix; what this test still proves is the assertion above -- a MIXED
+    # artifact (v2 schema version plus p36 calculations) is rejected outright.
+    assert frozen_artifact_gate_version(legacy_summary.tool_run_artifact) == "v3"
 
 
 def test_p36_v1_role_prompt_artifacts_remain_on_the_v3_gate_path() -> None:
@@ -3159,13 +3193,26 @@ def test_p36_n4_under_supplied_required_function_withholds_without_atom_processi
 
 
 def test_p36_n4_atomic_payload_discards_unknown_fields_and_persists_composed_markdown() -> None:
+    # BEHAVIOURAL: the fact-reference response contract closes the atom key set to
+    # function, claim_type, text and the optional fact_references. An unknown ATOM
+    # key is now rejected rather than discarded -- once an atom may carry metadata
+    # that authorizes a backend figure, silently dropping a key the model sent
+    # means composing from an atom nobody validated. Unknown OUTER keys are still
+    # discarded, which is the behaviour this test was written to protect.
+    atom_with_unknown_key = {
+        "function": "scope_coverage",
+        "claim_type": "evidential",
+        "text": "The saved review scope is recorded.",
+        "untrusted_extra": "rejected before composition",
+    }
+    assert parse_analyst_note(json.dumps({"atoms": [atom_with_unknown_key]})) is None
+
     payload = {
         "atoms": [
             {
                 "function": atom.function,
                 "claim_type": atom.claim_type,
                 "text": atom.text,
-                "untrusted_extra": "discarded before composition",
             }
             for atom in _n4_atoms_for_role("risk_management_agent", 13)
         ],
@@ -4774,8 +4821,11 @@ def test_p36_k3e_f1_five_role_dress_rehearsal_freezes_and_projects_without_rerun
     assert summary.tool_run_artifact.artifact_schema_version == "p36_tool_run_freeze_v1"
     assert summary.tool_run_artifact.pm_fallback_reason is None
     assert {item.role_name for item in summary.tool_run_artifact.provider_runs} == set(AGENT_TEAM_ROLES)
+    # PROMPT-TEXT-DRIVEN: the shared analyst prompt version bumps with the
+    # fact-reference response contract. Asserted against the constant so a future
+    # bump cannot silently pass while the roles disagree on their version.
     assert {item.prompt_version for item in summary.tool_run_artifact.provider_runs} <= {
-        "p36-role-analysis-v2",
+        P36_ROLE_PROMPT_VERSION,
         "p36-pm-synthesis-v1",
     }
     assert "numeric_consistency_blocked" not in repr(summary)
@@ -5680,8 +5730,9 @@ def test_p36_all_live_lanes_preflight_freezes_every_role_with_v3_prompts() -> No
     assert summary.tool_run_artifact is not None
     provider_runs = summary.tool_run_artifact.provider_runs
     assert {run.role_name for run in provider_runs} == set(AGENT_TEAM_ROLES)
+    # PROMPT-TEXT-DRIVEN: see the note on the K3E rehearsal above.
     assert {run.prompt_version for run in provider_runs} <= {
-        "p36-role-analysis-v2",
+        P36_ROLE_PROMPT_VERSION,
         "p36-pm-synthesis-v1",
     }
 

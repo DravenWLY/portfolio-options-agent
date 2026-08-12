@@ -239,16 +239,30 @@ never soften or invert an availability category."""
 # fact-free text; the backend owns headings, evidence rows, and references.
 P36_N4_ATOM_SHAPE = """Return exactly one strict JSON object and nothing else:
 {"atoms":[{"function":"<closed code>","claim_type":"evidential|connective","text":"<self-contained fact-free statement>"}]}
-Each atom has exactly the three shown keys. Return no observations, no
-why-it-matters field, no verification field, no evidence references, no
-citations, no labels, no values, no dates, no identifiers, and no markdown."""
+Optional atom key when an offered fact supports the atom:
+"fact_references":["<offered value_ref>"]
+Each atom has exactly the three base keys function, claim_type, and text, and
+may also have the optional fact_references key. Omit fact_references when the
+atom uses no offered fact. When present, fact_references must be a non-empty
+list containing only distinct value_ref strings offered in this request and
+authorized for that atom's function. Do not list the same reference twice
+within one atom. The same reference may support more than one atom. Do not
+invent, alter, or copy a reference into text. Return no observations, no
+why-it-matters field, no verification field, no citations, no model-authored
+labels, no values, no dates, no markdown, and no identifiers except opaque
+value_ref strings inside fact_references."""
 
-P36_N4_ANALYST_CORE = """Write only fact-free, self-contained statements for
-the atom text. The backend owns every fact, source, date, value, label,
-reference, heading, and table row. Do not name an issuer, symbol, source,
-filing, calculation, or evidence label. Do not give advice, a forecast, a
-rating, an action cue, a target, a horizon, or a sizing statement. A
-connective atom is still a claim and receives the same restrictions."""
+P36_N4_ANALYST_CORE = """Write only fact-free, self-contained statements for the
+atom text. The backend owns every fact, source, date, value, display label,
+reference, heading, and table row. A fact_references entry points to a
+backend-owned fact that supports that atom; it does not authorize copying the
+reference, display label, value, date, source, or identifier into text. Use only
+value_ref strings offered in this request and only for the atom function they
+are offered to support. Omit fact_references when no offered fact is needed. Do
+not name an issuer, symbol, source, filing, calculation, or evidence label. Do
+not give advice, a forecast, a rating, an action cue, a target, a horizon, or a
+sizing statement. A connective atom is still a claim and receives the same
+restrictions."""
 
 P36_N4_RISK_ROLE_BLOCK = """Return atom JSON for the risk and exposure
 section. Use these closed function codes: scope_coverage, input_vintage,

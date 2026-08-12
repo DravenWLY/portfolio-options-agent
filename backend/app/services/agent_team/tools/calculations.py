@@ -7,6 +7,8 @@ and frozen evidence references through the P36 calculation-envelope contract.
 
 from __future__ import annotations
 
+from typing import get_args
+
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
@@ -104,23 +106,87 @@ _DOMINANT_LIMITATION_MATERIALITY_BY_ROLE: dict[str, tuple[str, ...]] = {
         "public_market_context",
         "public_technical_context",
         "market_quote_freshness",
+        # Closed-vocabulary coverage, appended AFTER the reviewed order so no
+        # existing ranking priority moves. A position here is consulted only for
+        # a section this role can actually rank.
+        "fred_macro_series_snapshot",
+        "public_company_profile",
+        "public_events_calendar",
+        "public_fundamentals_snapshot",
+        "public_news_snapshot",
     ),
     "fundamentals_analyst": (
         "public_fundamentals_snapshot",
         "public_company_profile",
         "public_events_calendar",
+        # Closed-vocabulary coverage, appended AFTER the reviewed order so no
+        # existing ranking priority moves. A position here is consulted only for
+        # a section this role can actually rank.
+        "fred_macro_series_snapshot",
+        "public_market_context",
+        "public_news_snapshot",
+        "public_technical_context",
     ),
     "news_analyst": (
         "public_events_calendar",
         "fred_macro_series_snapshot",
         "economic_awareness_snapshot",
         "public_market_context",
+        # Closed-vocabulary coverage, appended AFTER the reviewed order so no
+        # existing ranking priority moves. A position here is consulted only for
+        # a section this role can actually rank.
+        "public_company_profile",
+        "public_fundamentals_snapshot",
+        "public_news_snapshot",
+        "public_technical_context",
     ),
     "risk_management_agent": (
         "public_market_context",
         "market_quote_freshness",
+        # Closed-vocabulary coverage, appended AFTER the reviewed order so no
+        # existing ranking priority moves. A position here is consulted only for
+        # a section this role can actually rank.
+        "fred_macro_series_snapshot",
+        "public_company_profile",
+        "public_events_calendar",
+        "public_fundamentals_snapshot",
+        "public_news_snapshot",
+        "public_technical_context",
     ),
 }
+
+
+def _validate_dominant_limitation_materiality_coverage() -> None:
+    """Every role's materiality order must cover the CLOSED public vocabulary.
+
+    The config half of this defect must not reach runtime. A gap
+    against a closed literal is a static omission, so it is caught at import rather
+    than discovered when a report is being frozen. Over-covering a key a role can
+    never rank is harmless -- it only ever contributes an ordering position that is
+    never consulted -- and it removes the judgement call entirely.
+
+    Runtime withholding then fires only for genuinely OPEN private section keys,
+    where section_key is a plain string and an unknown value is structurally
+    possible. Same shape as the N4 evidence-binding validator.
+    """
+
+    from app.schemas.reports import SavedPublicEvidenceSectionKey
+
+    closed_public_keys = frozenset(get_args(SavedPublicEvidenceSectionKey))
+    uncovered = {
+        role_name: sorted(closed_public_keys.difference(materiality))
+        for role_name, materiality in _DOMINANT_LIMITATION_MATERIALITY_BY_ROLE.items()
+        if closed_public_keys.difference(materiality)
+    }
+    if uncovered:
+        raise ValueError(
+            "dominant-limitation materiality order must cover the closed public evidence vocabulary: "
+            + "; ".join(f"{role}: {', '.join(keys)}" for role, keys in sorted(uncovered.items()))
+        )
+
+
+_validate_dominant_limitation_materiality_coverage()
+
 _FRESHNESS_SEVERITY_ORDER = {
     "error": 0,
     "unavailable": 1,
@@ -1149,17 +1215,16 @@ def _calc_freshness_inventory(
         )
     value_labels = tuple(results)
     if ranks_dominant_limitation:
-        value_labels = (
-            *value_labels,
-            _value(
-                "dominant_limitation",
-                _dominant_freshness_statement(
-                    requesting_role=request.requesting_role,
-                    sections=tuple(sections),
-                ),
-                "label",
-            ),
+        dominant_statement = _dominant_freshness_statement(
+            requesting_role=request.requesting_role,
+            sections=tuple(sections),
         )
+        # An empty statement means the ranking could not be established. The row is
+        # omitted rather than filled, so the report says the dominant limitation
+        # could not be determined -- which is true -- instead of naming one it
+        # cannot establish.
+        if dominant_statement:
+            value_labels = (*value_labels, _value("dominant_limitation", dominant_statement, "label"))
     return _available_result(
         request=request,
         entry=entry,
@@ -1226,10 +1291,16 @@ def _dominant_freshness_statement(
     rankable_section_keys = {section.section_key for *_rest, section, _observation_date in sections}
     uncovered_section_keys = rankable_section_keys.difference(materiality_index)
     if uncovered_section_keys:
-        raise ValueError(
-            "dominant-limitation materiality order does not cover configured rankable sections: "
-            + ", ".join(sorted(uncovered_section_keys))
-        )
+        # WITHHOLD THE CLAIM, NOT THE REPORT. Deliberate; decided in review --
+        # do not simplify. Ranking over a set that quietly excludes an unranked
+        # section can name the WRONG dominant
+        # limitation -- a label asserting more than the system knows -- so silent
+        # degradation is not an option. Aborting the whole report to avoid one
+        # missing sentence fails the reader harder than the missing sentence does.
+        # So the statement alone is withheld and the rest of the inventory renders.
+        # The closed public vocabulary is covered at import time, so this can only
+        # fire for a genuinely open private section key.
+        return ""
 
     def sort_key(item: tuple[int, int, str, SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead, date | None]) -> tuple[object, ...]:
         tier, tuple_index, freshness, _section, observation_date = item

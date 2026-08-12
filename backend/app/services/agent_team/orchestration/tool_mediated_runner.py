@@ -8,7 +8,7 @@ Evidence Auditor to ``auditing.evidence_auditor`` and shares dataclasses via
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 import json
 import re
@@ -85,8 +85,18 @@ from app.services.reports.public_evidence import build_public_role_evidence_proj
 
 from app.services.agent_team.orchestration.models import *  # noqa: F401,F403
 from app.services.agent_team.auditing.evidence_auditor import audit_findings
+from app.services.agent_team.orchestration.deterministic_figures import (
+    p36_contributing_calculation_results,
+    p36_deterministic_figures_markdown,
+)
+from app.services.agent_team.orchestration.calculation_prefix import (
+    build_p36_calculation_prefix,
+    p36_calculation_prefix_index,
+    p36_prefix_result_for,
+)
 from app.services.agent_team.auditing.live_report_gates import (
     freshness_category_from_label,
+    p36_offerable_fact_rows,
     prompt_fact_labels_for_tool_result,
 )
 from app.services.agent_team.auditing.v3_value_gates import (
@@ -365,21 +375,50 @@ def run_tool_mediated_agent_team(
     p36_pm_live_enabled: bool = False,
     market_context: MarketContextExecutionContext | None = None,
     report_generated_at: datetime | None = None,
+    calculation_prefix: tuple[ToolResult, ...] | None = None,
 ) -> ToolMediatedRunState:
     catalog = build_evidence_catalog(evidence, registry)
     plan = build_planner_plan(catalog)
     active_market_context = market_context or default_market_context_execution_context()
     tool_results: list[ToolResult] = []
     by_role: dict[str, tuple[ToolResult, ...]] = {}
+    # DFIG section 3.1: the write-once prefix satisfies every planned and baseline
+    # deterministic invocation. Running one again would produce a second answer to
+    # a question already frozen, and the reader would have no way to know which of
+    # the two the figures section showed them.
+    prefix_index = p36_calculation_prefix_index(calculation_prefix) if calculation_prefix is not None else None
+    if calculation_prefix is not None:
+        # Section 4: the frozen artifact is the source of calculation provenance,
+        # so every prefix result is frozen whether or not a role consumed it. The
+        # count rises because more tools genuinely ran.
+        tool_results.extend(calculation_prefix)
+    seeded = {id(result) for result in tool_results}
+
+    def _record(result: ToolResult) -> None:
+        # A reused prefix result is the SAME object, so recording it again would
+        # inflate tool_result_count with work that never happened twice.
+        if id(result) not in seeded:
+            seeded.add(id(result))
+            tool_results.append(result)
+
+    def _deterministic_or_execute(*, tool_name: str, role_name: str, args: dict | None = None) -> ToolResult:
+        if prefix_index is not None and tool_name.startswith("calc_"):
+            invocation_args = tuple(sorted((str(k), str(v)) for k, v in (args or {}).items()))
+            return p36_prefix_result_for(
+                prefix_index, role_name=role_name, tool_name=tool_name, invocation_args=invocation_args
+            )
+        return execute_tool_request(
+            ToolRequest(tool_name=tool_name, requesting_role=role_name, args=args or {}),
+            evidence=evidence,
+            registry=registry,
+            market_context=active_market_context,
+            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+        )
     for role_plan in plan.role_plan:
         role_results: list[ToolResult] = []
         for planned in role_plan.tool_requests:
-            result = execute_tool_request(
-                ToolRequest(tool_name=planned.tool_name, requesting_role=role_plan.role_name, args=planned.args),
-                evidence=evidence,
-                registry=registry,
-                market_context=active_market_context,
-                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+            result = _deterministic_or_execute(
+                tool_name=planned.tool_name, role_name=role_plan.role_name, args=planned.args
             )
             if role_plan.role_name in PUBLIC_ANALYST_ROLES and result.evidence_tier == "agent_safe":
                 result = execute_tool_request(
@@ -390,7 +429,7 @@ def run_tool_mediated_agent_team(
                     contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                 )
             role_results.append(result)
-            tool_results.append(result)
+            _record(result)
         by_role[role_plan.role_name] = tuple(role_results)
 
     if p36_risk_live_enabled:
@@ -402,15 +441,9 @@ def run_tool_mediated_agent_team(
         for tool_name in P36_RISK_BASELINE_TOOLS:
             if tool_name in present_tools:
                 continue
-            result = execute_tool_request(
-                ToolRequest(tool_name=tool_name, requesting_role="risk_management_agent"),
-                evidence=evidence,
-                registry=registry,
-                market_context=active_market_context,
-                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
-            )
+            result = _deterministic_or_execute(tool_name=tool_name, role_name="risk_management_agent")
             risk_results.append(result)
-            tool_results.append(result)
+            _record(result)
         by_role["risk_management_agent"] = tuple(risk_results)
 
     if p36_public_live_enabled:
@@ -420,15 +453,9 @@ def run_tool_mediated_agent_team(
             for tool_name in tool_names:
                 if tool_name in present_tools:
                     continue
-                result = execute_tool_request(
-                    ToolRequest(tool_name=tool_name, requesting_role=role_name),
-                    evidence=evidence,
-                    registry=registry,
-                    market_context=active_market_context,
-                    contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
-                )
+                result = _deterministic_or_execute(tool_name=tool_name, role_name=role_name)
                 role_results.append(result)
-                tool_results.append(result)
+                _record(result)
             by_role[role_name] = tuple(role_results)
 
     raw_findings = tuple(
@@ -728,6 +755,29 @@ def _run_p36_risk_loop(
 
     if deterministic.role_status == "skipped" or not deterministic.findings:
         return _k3_no_evidence(deterministic), (), ()
+    # Track 3 requires a v2 calculation envelope. Guard BEFORE request
+    # construction, not merely before complete(): a v1 result must cost zero
+    # provider calls, expose no fact references, and never render prose claiming
+    # the evidence was absent -- it may exist and merely lack slot identity.
+    fact_contract_code = n4_track3_v1_precondition(initial_results)
+    if fact_contract_code is not None:
+        # NO CAUSE IS ATTRIBUTED HERE. Deliberate; decided in review -- do not
+        # simplify. This fires BEFORE anything is offered or submitted, so
+        # nothing about the fact
+        # contract was violated -- the envelope was never eligible to participate.
+        # Borrowing unavailable_after_offer would assert a failure that did not
+        # occur, and an audit label is the one surface no reader can ever catch,
+        # which makes a wrong one stricter to avoid rather than more forgivable.
+        # The shape is owned elsewhere: an eighth cause, or its own precondition code.
+        return (
+            _k3_note_withheld(
+                deterministic,
+                ANALYST_NOTE_STRUCTURE_FLAG,
+                analyst_note_failure_code=fact_contract_code,
+            ),
+            (),
+            (),
+        )
     evidence_refs = _ordered_refs(_union_refs(deterministic.findings))
     if not evidence_refs:
         return _k3_no_evidence(deterministic), (), ()
@@ -766,7 +816,14 @@ def _run_p36_risk_loop(
             if response_payload.get("finish_reason") == "length":
                 return _k3_incomplete_response(deterministic), tuple(loop_results), tuple(provider_runs)
             content = str(response_payload.get("content_markdown") or "").strip()
-            tool_requests, note, parse_failure = _parse_p36_analyst_response_with_failure(content)
+            tool_requests, note, parse_failure, parse_cause = _parse_p36_analyst_response_with_failure(content)
+            if parse_failure == _N4_FACT_CONTRACT_WITHHELD_CODE and parse_cause is not None:
+                # Contract 7: no provider re-ask for a fact-contract failure. The
+                # model would be asked to retry against the same offered set with
+                # no new information, and a re-ask is exactly how an ungrounded
+                # second attempt gets accepted in place of a grounded first one.
+                withheld, _code = _n4_fact_contract_withheld(deterministic, parse_cause)
+                return withheld, tuple(loop_results), tuple(provider_runs)
             if parse_failure is not None:
                 build_analyst_note_diagnostic(
                     role_name=deterministic.role_name,
@@ -797,6 +854,13 @@ def _run_p36_risk_loop(
                     note,
                     role_results,
                 )
+                if recovery_code == _N4_FACT_CONTRACT_WITHHELD_CODE:
+                    # Contract 7: no provider re-ask for a fact-contract failure.
+                    # The model would retry against the same offered set with no
+                    # new information, and the retry is how an ungrounded second
+                    # attempt gets accepted in place of a grounded first one. The
+                    # completed result already carries its attributed cause.
+                    return completed, tuple(loop_results), tuple(provider_runs)
                 if recovery_code is not None and iteration < provider_call_cap:
                     recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[recovery_code]
                     continue
@@ -854,7 +918,8 @@ def _p36_risk_provider_request(
     iteration: int,
     recovery_instruction: str | None = None,
 ) -> LLMProviderRequest:
-    envelopes = tuple(_prompt_tool_result_envelope(result) for result in role_results)
+    alias_registry = n4_role_request_alias_registry(role_results)
+    envelopes = tuple(_prompt_tool_result_envelope(result, alias_registry) for result in role_results)
     messages = (
         LLMProviderMessage(role="system", content=P36_RISK_SYSTEM_PROMPT),
         LLMProviderMessage(
@@ -944,6 +1009,29 @@ def _run_p36_public_role_loop(
     role_name = deterministic.role_name
     if role_name not in P36_PUBLIC_ROLE_CALC_TOOL_IDS or deterministic.role_status == "skipped" or not deterministic.findings:
         return _k3_no_evidence(deterministic), (), ()
+    # Track 3 requires a v2 calculation envelope. Guard BEFORE request
+    # construction, not merely before complete(): a v1 result must cost zero
+    # provider calls, expose no fact references, and never render prose claiming
+    # the evidence was absent -- it may exist and merely lack slot identity.
+    fact_contract_code = n4_track3_v1_precondition(initial_results)
+    if fact_contract_code is not None:
+        # NO CAUSE IS ATTRIBUTED HERE. Deliberate; decided in review -- do not
+        # simplify. This fires BEFORE anything is offered or submitted, so
+        # nothing about the fact
+        # contract was violated -- the envelope was never eligible to participate.
+        # Borrowing unavailable_after_offer would assert a failure that did not
+        # occur, and an audit label is the one surface no reader can ever catch,
+        # which makes a wrong one stricter to avoid rather than more forgivable.
+        # The shape is owned elsewhere: an eighth cause, or its own precondition code.
+        return (
+            _k3_note_withheld(
+                deterministic,
+                ANALYST_NOTE_STRUCTURE_FLAG,
+                analyst_note_failure_code=fact_contract_code,
+            ),
+            (),
+            (),
+        )
     evidence_refs = _ordered_refs(_union_refs(deterministic.findings))
     if not evidence_refs:
         return _k3_no_evidence(deterministic), (), ()
@@ -979,9 +1067,13 @@ def _run_p36_public_role_loop(
                 return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
             if response_payload.get("finish_reason") == "length":
                 return _k3_incomplete_response(deterministic), tuple(loop_results), tuple(provider_runs)
-            tool_requests, note, parse_failure = _parse_p36_analyst_response_with_failure(
+            tool_requests, note, parse_failure, parse_cause = _parse_p36_analyst_response_with_failure(
                 str(response_payload.get("content_markdown") or "").strip()
             )
+            if parse_failure == _N4_FACT_CONTRACT_WITHHELD_CODE and parse_cause is not None:
+                # Contract 7: no provider re-ask for a fact-contract failure.
+                withheld, _code = _n4_fact_contract_withheld(deterministic, parse_cause)
+                return withheld, tuple(loop_results), tuple(provider_runs)
             if parse_failure is not None:
                 build_analyst_note_diagnostic(
                     role_name=role_name,
@@ -1012,6 +1104,13 @@ def _run_p36_public_role_loop(
                     note,
                     role_results,
                 )
+                if recovery_code == _N4_FACT_CONTRACT_WITHHELD_CODE:
+                    # Contract 7: no provider re-ask for a fact-contract failure.
+                    # The model would retry against the same offered set with no
+                    # new information, and the retry is how an ungrounded second
+                    # attempt gets accepted in place of a grounded first one. The
+                    # completed result already carries its attributed cause.
+                    return completed, tuple(loop_results), tuple(provider_runs)
                 if recovery_code is not None and iteration < P36_PUBLIC_MAX_PROVIDER_CALLS:
                     recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[recovery_code]
                     continue
@@ -1077,7 +1176,8 @@ def _p36_public_provider_request(
         calculation_ids = tuple(P36_PUBLIC_ROLE_CALC_TOOL_IDS[role_name])
     except KeyError as exc:
         raise ValueError(f"unmapped p36 public role: {role_name}") from exc
-    envelopes = tuple(_prompt_tool_result_envelope(result) for result in role_results)
+    alias_registry = n4_role_request_alias_registry(role_results)
+    envelopes = tuple(_prompt_tool_result_envelope(result, alias_registry) for result in role_results)
     messages = (
         LLMProviderMessage(role="system", content=system_prompt),
         LLMProviderMessage(
@@ -1122,27 +1222,33 @@ def _parse_p36_public_response(
 def _parse_p36_analyst_response(content: str) -> tuple[tuple[dict[str, object], ...], AnalystNote | None] | None:
     """Parse one mediated calc request or the exact K3 AnalystNote shape."""
 
-    tool_requests, note, failure = _parse_p36_analyst_response_with_failure(content)
+    tool_requests, note, failure, _cause = _parse_p36_analyst_response_with_failure(content)
     return None if failure is not None else (tool_requests, note)
 
 
 def _parse_p36_analyst_response_with_failure(
     content: str,
-) -> tuple[tuple[dict[str, object], ...], AnalystNote | None, str | None]:
-    """Return either mediated requests, a parsed note, or a closed note failure."""
+) -> tuple[tuple[dict[str, object], ...], AnalystNote | None, str | None, str | None]:
+    """Return mediated requests, a parsed note, a closed failure, and its cause.
+
+    The fourth element is set only for note_fact_contract. It is carried rather
+    than re-derived because 7.1 requires an ATTRIBUTED cause: the code alone
+    cannot say whether the reference list was malformed or carried a duplicate,
+    and guessing would put a fabricated cause in the frozen audit record.
+    """
 
     if not content:
-        return (), None, "note_unparseable"
+        return (), None, "note_unparseable", None
     parsed, failure_code = extract_one_object(content)
     if parsed is None:
-        return (), None, failure_code or "note_unparseable"
+        return (), None, failure_code or "note_unparseable", None
     if set(parsed) == {"tool_requests"}:
         requests = parsed.get("tool_requests")
         if isinstance(requests, list) and requests and all(isinstance(item, dict) for item in requests):
-            return tuple(requests), None, None
-        return (), None, "note_unparseable"
+            return tuple(requests), None, None, None
+        return (), None, "note_unparseable", None
     parsed_note = parse_analyst_note_diagnostic(json.dumps(parsed, separators=(",", ":")))
-    return (), parsed_note.note, parsed_note.failure_code
+    return (), parsed_note.note, parsed_note.failure_code, parsed_note.fact_contract_cause
 
 
 def _complete_k3_analyst_note(
@@ -1426,10 +1532,40 @@ def _validate_n4_evidence_bindings() -> None:
 _validate_n4_evidence_bindings()
 
 
+def _n4_fact_contract_withheld(
+    deterministic: RoleFindingSet,
+    cause: str,
+    frozen_atom_outcomes: tuple[tuple[str, str, str], ...] = (),
+) -> tuple[RoleFindingSet, str]:
+    """Withhold the COMPLETE note under note_fact_contract with its cause frozen.
+
+    The whole note goes, not the offending atom: a note that silently drops the
+    atom whose fact failed still reads as a complete analysis, and the reader has
+    no way to know a grounded claim was removed. There is no provider re-ask for
+    this cause and no fallback to ungrounded model text.
+
+    The reader receives the existing neutral unavailable treatment and must NOT be
+    told evidence was absent -- the evidence may exist and the reference contract
+    may have failed instead.
+    """
+
+    withheld = _k3_note_withheld(
+        deterministic,
+        ANALYST_NOTE_STRUCTURE_FLAG,
+        analyst_note_failure_code=_N4_FACT_CONTRACT_WITHHELD_CODE,
+        analyst_atom_outcomes=frozen_atom_outcomes,
+    )
+    return (
+        replace(withheld, fact_contract_failure_counts=({"cause": cause, "count": 1},)),
+        _N4_FACT_CONTRACT_WITHHELD_CODE,
+    )
+
+
 def _complete_n4_analyst_atoms(
     deterministic: RoleFindingSet,
     atoms: tuple[AnalystAtom, ...],
     role_results: tuple[ToolResult, ...],
+    offered_facts: dict[str, N4OfferedFact] | None = None,
 ) -> tuple[RoleFindingSet, str | None]:
     """Compose retained, same-role atoms without changing the downstream gates."""
 
@@ -1472,7 +1608,19 @@ def _complete_n4_analyst_atoms(
             ),
             failed_required,
         )
+    # Fact contract runs on the RETAINED atoms, after atom-local validation and
+    # before composition: an atom that failed its own gates never had its
+    # references honoured, so attributing a fact-contract cause to it would freeze
+    # a cause for a claim that was already gone.
+    resolved_by_atom, fact_cause = n4_validate_atom_fact_contract(
+        role_name, retained, role_results, offered_facts
+    )
+    if fact_cause is not None:
+        return _n4_fact_contract_withheld(deterministic, fact_cause, frozen_atom_outcomes)
     markdown = _compose_n4_analyst_section(role_name, retained, role_results)
+    consumption_cause = n4_fact_consumption_cause(role_name, retained, resolved_by_atom or {}, markdown)
+    if consumption_cause is not None:
+        return _n4_fact_contract_withheld(deterministic, consumption_cause, frozen_atom_outcomes)
     if not _k3_composed_length_is_valid(role_name, markdown):
         recovery_code = _k3_length_recovery_code(role_name, markdown)
         return (
@@ -1540,16 +1688,16 @@ _N4_FUNCTION_SECTION_INDEX: dict[tuple[str, str], int] = {
 }
 
 
-# Track 3a fact-reference primitives. Inert until the p36_calc_envelope_v2
-# contract lands: with a v1 envelope there is no slot identity, so the offered
-# fact namespace is empty and nothing can resolve. These are the parts that do
-# not touch slot identity, built and tested ahead of the contract.
+# Track 3a fact-reference primitives.
 #
-# The sentinel is matched by SHAPE ALONE, never by "contents that look like a
-# valid key". A span whose contents are not an authorized key is an UNAUTHORIZED
-# SENTINEL, not a non-sentinel -- it must take its atom down before masking. A
-# key-shaped matcher would let model-authored junk fall through to masking and be
-# laundered into validated prose, which is the injection-shaped failure.
+# The inline-sentinel design ({{...}} spans placed in model text, then masked
+# before validation and substituted after) is SUPERSEDED by the ratified response
+# contract. References are now immutable atom metadata in a separate
+# fact_references key, outside the text field entirely. That removes the
+# laundering surface rather than defending it: there is no span to mask, so the
+# no-facts family, the advice checks and the self-containment guard run on the
+# model's unchanged prose, and nothing the model writes can be rewritten by the
+# backend before validation sees it.
 _N4_MAX_SENTENCES_PER_FUNCTION = 2
 # Track 3 requires a v2 calculation envelope. Its own closed code, NOT an alias
 # of the structure flag: the audit trail has to distinguish "wrong envelope
@@ -1557,44 +1705,6 @@ _N4_MAX_SENTENCES_PER_FUNCTION = 2
 # It must never be rendered as prose claiming the evidence was absent -- the
 # evidence may exist and merely lack slot identity.
 _N4_FACT_CONTRACT_WITHHELD_CODE = "note_fact_contract"
-_N4_FACT_SENTINEL_RE = re.compile(r"\{\{[^{}]*\}\}")
-_N4_FACT_SENTINEL_DELIMITERS = ("{{", "}}")
-_N4_FACT_MASK_TOKEN = "value"
-
-
-def n4_extract_fact_sentinels(text: str) -> tuple[str, ...]:
-    """Every sentinel-shaped span's inner content, in order of appearance.
-
-    Shape-based: arbitrary contents are still sentinels. Callers must resolve
-    every returned entry against the atom's authorized namespace or drop the
-    atom; none may be silently kept.
-    """
-
-    return tuple(match.group(0)[2:-2].strip() for match in _N4_FACT_SENTINEL_RE.finditer(text))
-
-
-def n4_mask_fact_sentinels(text: str) -> str:
-    """Replace resolved sentinel spans with a neutral alphabetic token.
-
-    Runs before the existing atom-local validators so they see ordinary prose --
-    no braces, no digits, no external reference -- leaving the no-facts family,
-    F-4 and the self-containment guard byte-unchanged. Sentinel-free text is
-    returned unmodified.
-    """
-
-    return _N4_FACT_SENTINEL_RE.sub(_N4_FACT_MASK_TOKEN, text)
-
-
-def n4_contains_fact_sentinel_residue(markdown: str) -> bool:
-    """Totality post-condition: no sentinel delimiter may reach output.
-
-    Scans for the DELIMITER CHARACTERS rather than well-formed spans, so an
-    unclosed or malformed fragment that shape extraction never matched is still
-    caught. It does not reason about why something survived, only that nothing
-    may.
-    """
-
-    return any(delimiter in markdown for delimiter in _N4_FACT_SENTINEL_DELIMITERS)
 
 
 def n4_resolve_calculation_result(
@@ -1656,28 +1766,296 @@ def n4_model_facing_fact_refs(result: ToolResult) -> dict[str, str]:
     Event slots carry the frozen normalized carrier alias in their discriminator.
     That alias is never placed in a model payload, reader projection, API
     response, diagnostic, warning, or log, so events receive a separate
-    projection-local reference. Ordering is by slot_id, which is content-derived
-    rather than positional, and event identity is deliberately artifact-scoped so
-    a projection-local reference is exactly as stable as the identity it stands
-    for.
+    projection-local reference. Event aliases are RANDOM and artifact-local --
+    not content-derived -- so ordering by slot_id is stable only within one
+    artifact and its readback. That is exactly the scope of the identity it
+    stands for: an event deliberately receives a fresh carrier in each
+    independently constructed artifact so saved reviews cannot be correlated.
     """
 
-    refs: dict[str, str] = {}
-    event_slots: list[str] = []
-    for row in prompt_fact_labels_for_tool_result(result):
-        slot_id = row.get("slot_id")
-        if not isinstance(slot_id, str) or not slot_id:
+    slot_ids = sorted(
+        {
+            row["slot_id"]
+            for row in prompt_fact_labels_for_tool_result(result)
+            if isinstance(row.get("slot_id"), str) and row["slot_id"]
+        }
+    )
+    # An alias carries no fact key, no slot id, and no carrier value -- a reader
+    # of the model payload learns only that two references differ.
+    return {slot_id: f"F{index}" for index, slot_id in enumerate(slot_ids, start=1)}
+
+
+# Contract 3.2: the exact ratified grammar. Anything else is malformed.
+_N4_MODEL_FACT_REFERENCE_RE = re.compile(r"^C(?:[1-9]|1[0-5])I[1-9][0-9]*F[1-9][0-9]*$")
+# Same grammar, unanchored, for scanning rendered output. A reference that
+# survived substitution would sit inside a sentence, not alone in a field.
+_N4_MODEL_FACT_REFERENCE_RE_INLINE = re.compile(r"\bC(?:[1-9]|1[0-5])I[1-9][0-9]*F[1-9][0-9]*\b")
+
+
+def n4_resolve_model_fact_references(
+    references: tuple[str, ...],
+    alias_registry: dict[tuple[str, tuple[tuple[str, str], ...], str], str],
+) -> tuple[dict[str, tuple[str, tuple[tuple[str, str], ...], str]] | None, str | None]:
+    """Resolve every returned reference exactly once through the SAME registry.
+
+    Unknown, malformed, duplicate, unresolved, or multiply resolved references
+    all route to note_fact_contract. There is no v1 first-match fallback: a
+    reference resolves through the registry that offered it, or not at all.
+    """
+
+    reverse: dict[str, list[tuple[str, tuple[tuple[str, str], ...], str]]] = {}
+    for key, alias in alias_registry.items():
+        reverse.setdefault(alias, []).append(key)
+
+    resolved: dict[str, tuple[str, tuple[tuple[str, str], ...], str]] = {}
+    for reference in references:
+        if _N4_MODEL_FACT_REFERENCE_RE.fullmatch(reference) is None:
+            return None, _N4_FACT_CONTRACT_WITHHELD_CODE
+        if reference in resolved:
+            return None, _N4_FACT_CONTRACT_WITHHELD_CODE
+        matches = reverse.get(reference, ())
+        if len(matches) != 1:
+            return None, _N4_FACT_CONTRACT_WITHHELD_CODE
+        resolved[reference] = matches[0]
+    return resolved, None
+
+
+@dataclass(frozen=True)
+class N4OfferedFact:
+    """One backend-owned fact offered to the model under an opaque reference."""
+
+    value_ref: str
+    role_name: str
+    tool_name: str
+    invocation_key: tuple[tuple[str, str], ...]
+    slot_id: str
+    fact_key: str
+    display_label: str
+    value: str
+
+    def model_facing_row(self) -> dict[str, str]:
+        """Contract 4: exactly these three keys reach the model. Nothing else."""
+
+        return {"value_ref": self.value_ref, "display_label": self.display_label, "value": self.value}
+
+
+def _n4_role_authorized_fact_keys(role_name: str) -> frozenset[str]:
+    """Every fact key any function of this role may rest on."""
+
+    return frozenset(
+        fact_key
+        for (bound_role, _function), binding in _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.items()
+        if bound_role == role_name
+        for fact_key in binding.fact_keys
+    )
+
+
+def n4_offered_facts(
+    role_name: str,
+    role_results: tuple[ToolResult, ...],
+    alias_registry: dict[tuple[str, str, tuple[tuple[str, str], ...], str], str],
+) -> dict[str, N4OfferedFact]:
+    """The exact offered set for one role request, keyed by opaque reference.
+
+    Contract 4. A row survives only if it is a v2 calculation slot, holds an
+    allocated reference from the single complete role-request registry, rests on a
+    fact key some function of THIS role is bound to, and carries a backend-owned
+    display label and a validated value.
+
+    The label gate is the load-bearing one. A row whose description the backend
+    cannot stand behind is omitted entirely rather than offered unlabelled: the
+    reference protects the provenance of the digit, and the label is the only
+    thing protecting its description. Offering a real number with no description
+    invites the model to supply one, which is the mislabeling failure arriving
+    through the mechanism built to prevent it.
+    """
+
+    authorized_fact_keys = _n4_role_authorized_fact_keys(role_name)
+    offered: dict[str, N4OfferedFact] = {}
+    for result in role_results:
+        if result.role_name != role_name or result.contract_version != P36_CALC_TOOL_CONTRACT_VERSION_V2:
             continue
-        fact_key = row["fact_key"]
-        discriminator = slot_id.removeprefix(f"{fact_key}__") if slot_id != fact_key else ""
-        if discriminator and P36_CALC_EVENT_SLOT_SUFFIX_RE.fullmatch(discriminator) is not None:
-            event_slots.append(slot_id)
-            continue
-        refs[slot_id] = slot_id
-    for index, slot_id in enumerate(sorted(event_slots), start=1):
-        fact_key = slot_id.split("__", 1)[0]
-        refs[slot_id] = f"{fact_key}__e{index}"
-    return refs
+        invocation_key = _p36_canonical_invocation_key(result)
+        for row in p36_offerable_fact_rows(prompt_fact_labels_for_tool_result(result)):
+            fact_key = row["fact_key"]
+            if fact_key not in authorized_fact_keys:
+                continue
+            value_ref = alias_registry.get((role_name, result.tool_name, invocation_key, row["slot_id"]))
+            if value_ref is None:
+                continue
+            value = row["value_label"]
+            # THE OFFER BOUNDARY. Deliberate; decided in review -- do not
+            # simplify. PUBLIC MARKET FACTS ARE OFFERED TO THE MODEL; PRIVATE
+            # PORTFOLIO FACTS ARE COMPOSED DETERMINISTICALLY
+            # AND NEVER LEAVE. The label is new payload text, so it faces the same
+            # private-topic scanner the value already faced -- and when it trips,
+            # the scanner is not an obstacle, it is naming a fact that must not go
+            # to an external provider at all. {"cash before value", "12,340.00"}
+            # would teach an external model the user's cash position; the value
+            # alone was already the weaker link, not the safer one.
+            #
+            # So this is a deliberate, permanent boundary rather than a coverage
+            # gap awaiting a reworded label. calc_cash_impact offers nothing here
+            # and is rendered in full by the deterministic figures path, which
+            # already owns it (deterministic_standalone.py:33 and :62).
+            if find_forbidden_string_values(value) or find_forbidden_string_values(row["display_label"]):
+                continue
+            offered[value_ref] = N4OfferedFact(
+                value_ref=value_ref,
+                role_name=role_name,
+                tool_name=result.tool_name,
+                invocation_key=invocation_key,
+                slot_id=row["slot_id"],
+                fact_key=fact_key,
+                display_label=row["display_label"],
+                value=value,
+            )
+    return offered
+
+
+def n4_authorized_atom_facts(
+    role_name: str,
+    atom: AnalystAtom,
+    offered: dict[str, N4OfferedFact],
+) -> tuple[tuple[N4OfferedFact, ...] | None, str | None]:
+    """Validate one atom's references, returning its facts or the closed cause.
+
+    Contract 5, in order. Each stage owns a distinct cause because 7.1 requires an
+    ATTRIBUTED cause: a single generic code would make the frozen audit record say
+    only that something failed, which is exactly what per-cause attribution exists
+    to prevent.
+    """
+
+    if not atom.fact_references:
+        return (), None
+
+    seen: set[str] = set()
+    resolved: list[N4OfferedFact] = []
+    binding = _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS.get((role_name, atom.function))
+    for reference in atom.fact_references:
+        # 1. Shape.
+        if _N4_MODEL_FACT_REFERENCE_RE.fullmatch(reference) is None:
+            return None, "malformed"
+        # 2. Atom-local uniqueness. The parser already rejects this; repeated here
+        # because this function is the boundary any future caller reaches first.
+        if reference in seen:
+            return None, "duplicate_within_atom"
+        seen.add(reference)
+        # 3. Offer.
+        fact = offered.get(reference)
+        if fact is None:
+            return None, "unknown"
+        # 5. Same-role ownership. Resolution may never reach another role's result.
+        if fact.role_name != role_name:
+            return None, "unauthorized"
+        # 4. Authorization for THIS atom's function, not merely for the role.
+        if binding is None or fact.tool_name != binding.tool_name or fact.fact_key not in binding.fact_keys:
+            return None, "unauthorized"
+        if binding.pinned_args and fact.invocation_key != tuple(sorted(binding.pinned_args)):
+            return None, "unauthorized"
+        resolved.append(fact)
+    return tuple(resolved), None
+
+
+def n4_reference_availability_cause(
+    facts: tuple[N4OfferedFact, ...],
+    role_results: tuple[ToolResult, ...],
+) -> str | None:
+    """Contract 5.6/5.7: exactly one live instance, still carrying label and value.
+
+    Re-read from the frozen role results rather than trusting the offer, so a
+    result that changed between offering and resolution fails closed instead of
+    composing a value the request no longer supports.
+    """
+
+    for fact in facts:
+        matches = [
+            row
+            for result in role_results
+            if result.role_name == fact.role_name
+            and result.tool_name == fact.tool_name
+            and _p36_canonical_invocation_key(result) == fact.invocation_key
+            for row in p36_offerable_fact_rows(prompt_fact_labels_for_tool_result(result))
+            if row["slot_id"] == fact.slot_id
+        ]
+        if len(matches) > 1:
+            return "multiply_resolved"
+        if len(matches) != 1:
+            return "unavailable_after_offer"
+        row = matches[0]
+        if row["display_label"] != fact.display_label or row["value_label"] != fact.value:
+            return "unavailable_after_offer"
+    return None
+
+
+def n4_validate_atom_fact_contract(
+    role_name: str,
+    atoms: tuple[AnalystAtom, ...],
+    role_results: tuple[ToolResult, ...],
+    offered: dict[str, N4OfferedFact] | None = None,
+) -> tuple[dict[str, tuple[N4OfferedFact, ...]] | None, str | None]:
+    """Validate every atom's references against the offered set for this request.
+
+    Returns the per-atom resolved facts, or the first closed cause. The offered
+    set is passed in by the dispatch path so the SAME registry that built the
+    envelope resolves the response; rebuilding it here from the same frozen
+    results is deterministic and used only when no caller supplied one.
+    """
+
+    if offered is None:
+        offered = n4_offered_facts(role_name, role_results, n4_role_request_alias_registry(role_results))
+
+    resolved_by_atom: dict[str, tuple[N4OfferedFact, ...]] = {}
+    for index, atom in enumerate(atoms):
+        facts, cause = n4_authorized_atom_facts(role_name, atom, offered)
+        if cause is not None:
+            return None, cause
+        availability_cause = n4_reference_availability_cause(facts or (), role_results)
+        if availability_cause is not None:
+            return None, availability_cause
+        resolved_by_atom[f"{index}:{atom.function}"] = facts or ()
+    return resolved_by_atom, None
+
+
+def n4_fact_consumption_cause(
+    role_name: str,
+    atoms: tuple[AnalystAtom, ...],
+    resolved_by_atom: dict[str, tuple[N4OfferedFact, ...]],
+    markdown: str,
+) -> str | None:
+    """Contract 6 totality: every accepted reference is consumed exactly once.
+
+    Consumption is counted per DISTINCT (function label, value), not per
+    atom-reference occurrence, because N4 redundancy deliberately grounds two
+    validated statements in one fact and backend dedup collapses them to a single
+    reader-visible row. Counting occurrences would make correct redundancy look
+    like double consumption, and the fix for that would be to stop deduplicating,
+    which is the reader-visible defect the dedup exists to prevent.
+    """
+
+    if n4_markdown_reference_residue(markdown):
+        return "unsubstituted"
+    table_rows = tuple(line for line in markdown.splitlines() if line.startswith("|"))
+    expected: set[tuple[str, str]] = set()
+    for index, atom in enumerate(atoms):
+        for fact in resolved_by_atom.get(f"{index}:{atom.function}", ()):
+            if not fact.display_label or not fact.value:
+                return "unsubstituted"
+            expected.add((_N4_FUNCTION_DISPLAY_LABELS[atom.function], fact.value))
+    for label, value in expected:
+        if sum(1 for row in table_rows if row.startswith(f"| {label} | {value} |")) != 1:
+            return "unsubstituted"
+    return None
+
+
+def n4_markdown_reference_residue(markdown: str) -> bool:
+    """Totality post-condition: no opaque reference may reach rendered output.
+
+    Contract 6. Scans the ratified grammar as a substring rather than anchored,
+    because a reference embedded mid-sentence is exactly the leak this catches.
+    """
+
+    return _N4_MODEL_FACT_REFERENCE_RE_INLINE.search(markdown) is not None
 
 
 def _n4_atom_fact_signature(
@@ -2131,6 +2509,13 @@ def _run_p36_pm_loop(
 ) -> _PmLoopResult:
     """Run the PM last over audited, frozen analyst work only."""
 
+    # Track 3 requires a v2 calculation envelope. The PM receives calculation
+    # results directly, not composed sections only, so it guards before request
+    # construction exactly as the analyst loops do.
+    fact_contract_code = n4_track3_v1_precondition(initial_results)
+    if fact_contract_code is not None:
+        return _PmLoopResult(None, (), (), "unavailable", fact_contract_code)
+
     loop_results: list[ToolResult] = []
     provider_runs: list[ProviderRunMeta] = []
     consecutive_refusals = 0
@@ -2264,7 +2649,8 @@ def _p36_pm_provider_request(
         if finding_set.role_name != "portfolio_manager_agent"
         for finding in finding_set.findings
     )
-    envelopes = tuple(_prompt_tool_result_envelope(result) for result in role_results)
+    alias_registry = n4_role_request_alias_registry(role_results)
+    envelopes = tuple(_prompt_tool_result_envelope(result, alias_registry) for result in role_results)
     messages = (
         LLMProviderMessage(role="system", content=P36_PM_SYSTEM_PROMPT),
         LLMProviderMessage(
@@ -2521,14 +2907,14 @@ def _live_provider_request(
 )
 
 
-def _prompt_tool_result_envelope(result: ToolResult) -> dict[str, object]:
+def _prompt_tool_result_envelope(result: ToolResult, alias_registry: dict | None = None) -> dict[str, object]:
     if result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS:
         # Every supported calculation version uses the REVIEWED calculation
         # envelope, never the generic one. A literal v1 check sent v2 results
         # down the generic path with allow_p36_calculation_values False, so
         # validate_tool_payload rejected their values and the prompt lost its
         # entire evidence envelope.
-        return _p36_calculation_prompt_envelope(result)
+        return _p36_calculation_prompt_envelope(result, alias_registry)
     envelope = {
         "tool_name": result.tool_name,
         "status": result.status,
@@ -2551,23 +2937,122 @@ def _prompt_tool_result_envelope(result: ToolResult) -> dict[str, object]:
     return envelope
 
 
-def _p36_calculation_prompt_envelope(result: ToolResult) -> dict[str, object]:
+# ONE catalogue. Every entry is DERIVED from the reviewed per-role maps, never
+# retyped: a hand-copied C1-C15 table is a second source that can drift from the
+# catalogue the prompts and validators already use.
+_P36_CALC_REFERENCE_ID_BY_TOOL: dict[str, str] = {
+    **{tool_name: identifier for identifier, tool_name in P36_RISK_CALC_TOOL_IDS.items()},
+    **{
+        tool_name: identifier
+        for role_ids in P36_PUBLIC_ROLE_CALC_TOOL_IDS.values()
+        for identifier, tool_name in role_ids.items()
+    },
+}
+
+
+def _p36_calculation_reference_id(tool_name: str) -> str:
+    """Opaque id for an approved calculation; unknown calculations fail closed.
+
+    A shared "C0" fallback collapsed every unmapped calculation onto one id, so
+    references from different tools collided inside a single role request.
+    """
+
+    identifier = _P36_CALC_REFERENCE_ID_BY_TOOL.get(tool_name)
+    if identifier is None:
+        raise ValueError("p36 calculation has no reviewed reference id")
+    return identifier
+
+
+def _p36_canonical_invocation_key(result: ToolResult) -> tuple[tuple[str, str], ...]:
+    invocation_args = result.summary_payload.get("invocation_args")
+    if not isinstance(invocation_args, dict):
+        return ()
+    return tuple(sorted((str(key), str(value)) for key, value in invocation_args.items()))
+
+
+def n4_role_request_alias_registry(
+    role_results: tuple[ToolResult, ...],
+) -> dict[tuple[str, tuple[tuple[str, str], ...], str], str]:
+    """Allocate model-facing aliases ONCE across a complete role request.
+
+    Shape C{calculation}I{invocation}F{fact}. Allocating per ToolResult made two
+    invocations of one tool with different arguments both start at F1, so
+    industry and sector exposure collided on a single reference.
+
+    I distinguishes canonical (role, tool, invocation_args) identities; exact
+    duplicate invocations are interchangeable and share one namespace. Ordering
+    is over sorted identities and sorted slot ids, so reordering results or value
+    rows cannot change an assignment. No tool name, argument, fact key, slot id,
+    carrier ref, or event alias reaches the reference.
+    """
+
+    by_identity: dict[tuple[str, str, tuple[tuple[str, str], ...]], frozenset[tuple[str, str, str]]] = {}
+    for result in role_results:
+        if result.contract_version != P36_CALC_TOOL_CONTRACT_VERSION_V2:
+            continue
+        if result.tool_name not in _P36_CALC_REFERENCE_ID_BY_TOOL:
+            raise ValueError("p36 calculation has no reviewed reference id")
+        identity = (result.role_name, result.tool_name, _p36_canonical_invocation_key(result))
+        # Compare the COMPLETE prompt-relevant rows, not the slot set alone: two
+        # invocations can offer the same slots while disagreeing on their values,
+        # and that must fail closed rather than one winning by position.
+        rows = frozenset(
+            (row["slot_id"], row["fact_key"], row["value_label"])
+            for row in prompt_fact_labels_for_tool_result(result)
+            if isinstance(row.get("slot_id"), str) and row["slot_id"]
+        )
+        existing = by_identity.get(identity)
+        if existing is not None and existing != rows:
+            raise ValueError("p36 duplicate invocation disagrees on its validated rows")
+        by_identity[identity] = rows
+
+    registry: dict[tuple[str, str, tuple[tuple[str, str], ...], str], str] = {}
+    invocation_index: dict[str, int] = {}
+    for identity in sorted(by_identity):
+        role_name, tool_name, invocation_key = identity
+        calculation_id = _P36_CALC_REFERENCE_ID_BY_TOOL[tool_name]
+        invocation_index[tool_name] = invocation_index.get(tool_name, 0) + 1
+        index = invocation_index[tool_name]
+        for fact_index, (slot_id, _fact_key, _value) in enumerate(sorted(by_identity[identity]), start=1):
+            registry[(role_name, tool_name, invocation_key, slot_id)] = f"{calculation_id}I{index}F{fact_index}"
+    return registry
+
+
+def _p36_calculation_prompt_envelope(result: ToolResult, alias_registry: dict | None = None) -> dict[str, object]:
     """Project value-bearing calculations without legacy private-topic tokens.
 
     The Risk static prompt is the reviewed semantic catalogue. Its dynamic
-    envelope receives only opaque calculation/value references and the frozen
-    values themselves, so the legacy input scanner stays strict for every
-    runtime message. F-5 later admits report numerals from the original frozen
-    result, not from these aliases.
+    envelope receives only opaque calculation/value references, the frozen
+    values, and the backend-owned display label for each -- exactly the three
+    keys of contract 4 and nothing else. The legacy input scanner stays strict for
+    every runtime message. F-5 later admits report numerals from the original
+    frozen result, not from these aliases.
+
+    v2 rows are offered through n4_offered_facts, so a row the backend cannot
+    describe is absent rather than offered unlabelled. v1 keeps its historical
+    positional projection and offers no reference at all; the v1 precondition
+    withholds before dispatch, so a v1 envelope never reaches a model that could
+    cite one.
     """
 
-    calculation_id = next(
-        (identifier for identifier, tool_name in P36_RISK_CALC_TOOL_IDS.items() if tool_name == result.tool_name),
-        "C0",
-    )
+    calculation_id = _p36_calculation_reference_id(result.tool_name)
     values: list[dict[str, str]] = []
     payload_rows = result.summary_payload.get("value_labels")
-    if isinstance(payload_rows, (tuple, list)):
+    registry = alias_registry if alias_registry is not None else n4_role_request_alias_registry((result,))
+    if result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2:
+        offered = n4_offered_facts(result.role_name, (result,), registry)
+        by_slot = {fact.slot_id: fact for fact in offered.values() if fact.tool_name == result.tool_name}
+        if isinstance(payload_rows, (tuple, list)):
+            for row in payload_rows:
+                if not isinstance(row, dict):
+                    continue
+                fact = by_slot.get(row.get("slot_id")) if isinstance(row.get("slot_id"), str) else None
+                if fact is None:
+                    # Not offerable: no reviewed label, not bound to this role, or
+                    # a forbidden private-topic value. Omitted, never offered bare.
+                    continue
+                values.append(fact.model_facing_row())
+    elif isinstance(payload_rows, (tuple, list)):
         for index, row in enumerate(payload_rows, start=1):
             if not isinstance(row, dict):
                 continue
@@ -2763,6 +3248,24 @@ def _live_provider_warning_code(status: str) -> str:
     return "live_provider_unavailable"
 
 
+
+def _p36_deterministic_figures_carrier(calculation_prefix: tuple[ToolResult, ...]) -> dict[str, object]:
+    """Compose the frozen figures carrier once, from the same prefix tuple.
+
+    Composed BEFORE persistence and stored as a value. Nothing here is a
+    read-time view: a later label correction changes future reports and leaves
+    saved ones exactly as the reader saw them.
+    """
+
+    section_markdown, figure_row_count = p36_deterministic_figures_markdown(calculation_prefix)
+    contributing = p36_contributing_calculation_results(calculation_prefix)
+    return {
+        "contract_version": "p36_deterministic_figures_v1",
+        "section_markdown": section_markdown,
+        "figure_row_count": figure_row_count,
+        "contributing_tool_result_count": len(contributing),
+    }
+
 def build_tool_mediated_agent_team_summary(
     evidence: SavedEvidencePackageRead,
     *,
@@ -2781,6 +3284,33 @@ def build_tool_mediated_agent_team_summary(
         return _deterministic_draft_summary(evidence, report_generated_at=generated_at)
     active_registry = registry or default_tool_registry()
     try:
+        # DFIG section 3: built once, after the evidence package is frozen and
+        # before any provider request exists. The same tuple composes the figures
+        # section, seeds orchestration, and freezes provenance.
+        # A frozen artifact carrying p36 calculation results must be a pure v3-gate
+        # artifact (v3_value_gates.py:428). The legacy P33A/P34A live lane freezes
+        # legacy prompt versions, so seeding it with the prefix would force every
+        # legacy report onto the P36 contract -- a gate change, which this slice is
+        # not authorized to make. Legacy runs therefore carry no prefix and no
+        # figures carrier, and their behaviour is unchanged.
+        # Seed the prefix ONLY where the calculation baselines do
+        # not run. The prefix exists because the deterministic path executes no
+        # calc_* at all; on live paths the baselines already execute them, so
+        # seeding there is redundant and its only effect is coupling. Calculation
+        # AVAILABILITY is an input to STRUCTURE -- v3_value_gates.py:857 derives
+        # the expected heading set from it -- so making a previously-absent
+        # calculation available changes the section shape the model already wrote
+        # atoms for, and the structure gate rejects the run. The prefix is not
+        # additive; what reads as additive is load-bearing three modules away.
+        live_lane_enabled = (
+            live_provider_enabled
+            or p36_risk_live_enabled
+            or p36_public_live_enabled
+            or p36_pm_live_enabled
+        )
+        calculation_prefix = (
+            None if live_lane_enabled else build_p36_calculation_prefix(evidence, registry=active_registry)
+        )
         run_state = run_tool_mediated_agent_team(
             evidence,
             registry=active_registry,
@@ -2792,8 +3322,14 @@ def build_tool_mediated_agent_team_summary(
             p36_pm_live_enabled=p36_pm_live_enabled,
             market_context=market_context,
             report_generated_at=generated_at,
+            calculation_prefix=calculation_prefix,
         )
         payload = _summary_payload_from_run_state(run_state, evidence, report_generated_at=generated_at)
+        # Composed from whatever calculation results the run actually produced --
+        # seeded on the deterministic path, baseline-executed on live paths. The
+        # composer is a pure function of ToolResults, so both paths yield the same
+        # section without either one depending on how the results got there.
+        payload["deterministic_figures"] = _p36_deterministic_figures_carrier(tuple(run_state.tool_results))
         return _validate_or_fallback(payload, evidence, report_generated_at=generated_at)
     except (TypeError, ValueError):
         return _validate_or_fallback(
@@ -2980,6 +3516,9 @@ def _with_fundamentals_period_floor(
         analyst_note_failure_code=finding_set.analyst_note_failure_code,
         deterministic_summary_markdown=compose_fundamentals_period_floor(fundamentals, frozen_period_change=frozen_c12),
         analyst_atom_outcomes=finding_set.analyst_atom_outcomes,
+        # Named explicitly for the same reason as the auditor rebuild: a field-by-
+        # field copy silently drops any carrier it does not list.
+        fact_contract_failure_counts=finding_set.fact_contract_failure_counts,
     )
 
 
@@ -3360,6 +3899,13 @@ def _frozen_finding_set(finding_set: RoleFindingSet) -> dict:
                 "outcome_code": outcome_code,
             }
             for function, claim_type, outcome_code in finding_set.analyst_atom_outcomes
+        ),
+        # Private frozen audit metadata. This is the ONLY projection that carries
+        # it; the reader-safe role summary, report projections and progress reads
+        # deliberately do not.
+        "fact_contract_failure_counts": tuple(
+            {"cause": str(entry["cause"]), "count": int(entry["count"])}
+            for entry in finding_set.fact_contract_failure_counts
         ),
     }
 

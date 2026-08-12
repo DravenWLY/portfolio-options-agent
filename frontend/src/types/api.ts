@@ -242,10 +242,17 @@ export interface AgentTeamReportRoleSectionRead {
   section_markdown: string | null;
 }
 
+/** Frozen backend-composed deterministic figures for the Reports reader. */
+export interface AgentTeamReportCalculatedFiguresRead {
+  section_markdown: string;
+  figure_row_count: number;
+}
+
 /** Minimal frontend mirror of backend AgentTeamReportRead. The browser only
  * needs the frozen role-section projection for reader-facing analyst content. */
 export interface AgentTeamReportRead {
   role_sections: AgentTeamReportRoleSectionRead[];
+  calculated_figures: AgentTeamReportCalculatedFiguresRead | null;
 }
 
 /** Frozen reader-section coverage for the Reports library card.

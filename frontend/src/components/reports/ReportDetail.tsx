@@ -32,6 +32,7 @@ import type {
   ReportThreadRead,
 } from "../../types/api";
 import AgentRoleSection from "./AgentRoleSection";
+import CalculatedFiguresSection from "./CalculatedFiguresSection";
 import GenerateAgentTeamReport from "./GenerateAgentTeamReport";
 import ReportProvenance from "./ReportProvenance";
 import ReportTrustStrip from "./ReportTrustStrip";
@@ -180,6 +181,10 @@ function ReportBody({
             </div>
           )}
         </section>
+      )}
+
+      {detail.agent_team_report?.calculated_figures && (
+        <CalculatedFiguresSection figures={detail.agent_team_report.calculated_figures} />
       )}
 
       <ReportProvenance

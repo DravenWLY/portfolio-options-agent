@@ -5,9 +5,11 @@ and private failure-attribution addition. Approved for the dependency-ordered
 implementation in Section 9. This document authorizes no provider call or live
 generation.
 
-Amendment status 2026-08-11: the pre-dispatch namespace code and restored total
-schema-attribution invariant are proposed below for Claude G's narrow boundary
-call. No implementation of this amendment is authorized before that call.
+Amendment status 2026-08-11: **Claude G contract PASS** for the structural
+`fact_namespace_not_addressable` precondition, historical PM read vocabulary,
+new-emission exclusion, and restored total analyst schema-attribution invariant.
+Offline implementation is authorized. Shipping and live execution remain
+blocked on implementation review and Claude H's rendered-label review.
 
 Depends on:
 
@@ -282,6 +284,16 @@ new code, and regressions must prove no new PM run freezes the historical value.
 A future PM fact-reference response contract requires its own cause carrier and
 review before new emission of `note_fact_contract` can be authorized.
 
+Readable-but-not-emittable is pinned in both directions:
+
+1. `backend/tests/unit/test_report_agent_schemas.py:1062-1079` remains the
+   named **historical PM readback pin**. The test names/comments must identify
+   that purpose so it is not removed as redundant schema coverage.
+2. A runtime-boundary test must attempt the PM construction path with the
+   historical code and prove new emission rejects it. Testing only the normal
+   precondition return value is insufficient; the closed construction boundary
+   itself must reject `note_fact_contract` if any future caller supplies it.
+
 ### 7.2 Private Frozen Failure Attribution
 
 Every `note_fact_contract` failure is counted per analyst role and per closed
@@ -395,7 +407,10 @@ Tests must prove:
     attributed nonzero cause and every other failure code carries none; and
 33. historical PM artifacts carrying `note_fact_contract` remain readable,
     while the new PM emission boundary rejects that value and emits only
-    `fact_namespace_not_addressable` for this precondition.
+    `fact_namespace_not_addressable` for this precondition; and
+34. the historical readback test is explicitly labelled as the compatibility
+    pin, while a separate direct runtime-construction test proves the historical
+    PM code is not emittable by any new caller.
 
 ## 9. Ownership And Sequence
 

@@ -4,10 +4,11 @@ Status: **APPROVED FOR COORDINATED IMPLEMENTATION / Codex B contract decision
 recorded 2026-08-06; Claude G architecture/privacy PASS, including the
 `calculation_slot_ref` amendment, recorded 2026-08-08**
 
-Amendment status 2026-08-11: replacing the borrowed pre-dispatch
-`note_fact_contract` code with `fact_namespace_not_addressable` is proposed for
-Claude G's narrow boundary call. No implementation of this amendment is
-authorized before that call.
+Amendment status 2026-08-11: **Claude G contract PASS** for replacing the
+borrowed pre-dispatch `note_fact_contract` code with the structural
+`fact_namespace_not_addressable` code. Offline implementation is authorized;
+shipping and live execution remain blocked on implementation review and Claude
+H's rendered-label review.
 
 Owner: Codex B
 

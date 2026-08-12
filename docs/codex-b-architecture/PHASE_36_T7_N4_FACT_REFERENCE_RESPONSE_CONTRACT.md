@@ -254,11 +254,14 @@ diagnostic, or a retry signal.
 A v1 or otherwise non-slot-addressable calculation envelope fails before any
 offered set or provider request exists with the separate closed code:
 
-`fact_namespace_unavailable`
+`fact_namespace_not_addressable`
 
 This is not a fact-contract failure. No reference was offered or submitted and
-no response-path rule was violated. The code means only that the required v2
-fact namespace was unavailable before dispatch. It carries no
+no response-path rule was violated. The code means only that the calculation
+envelope version has no eligible slot-addressable namespace for this path. The
+precondition is structural: it checks only calculation-envelope addressability
+and never fires for provider, source, data, timeout, quota, or other transient
+conditions. It carries no
 `fact_contract_failure_counts`, causes zero provider calls, exposes no fact
 references, and must not produce evidence-absence prose.
 
@@ -268,12 +271,16 @@ private audit vocabulary and is excluded from reader-safe projections, prompts,
 warnings, logs, and error bodies. `unavailable_after_offer` is prohibited on
 this path because there was no offer.
 
-`note_fact_contract` is removed from `P36PmGateFailureCode`: PM has no approved
-fact-reference response contract or per-cause carrier, and its only use of that
-code was the borrowed precondition label. There is no committed generation path
-that froze the borrowed PM value, so this correction requires no artifact
-migration or backfill. A future PM fact-reference response contract requires its
-own cause carrier and review before the code can return to that vocabulary.
+`note_fact_contract` remains in the frozen-read `P36PmGateFailureCode`
+vocabulary for historical compatibility but is not emittable by new PM runs.
+Commit `21648d9` added a synthetic saved-artifact JSON round-trip carrying that
+value, so deleting it would invalidate a previously accepted frozen shape.
+New runtime emission uses a separate closed emittable vocabulary or an
+equivalent typed construction boundary that excludes `note_fact_contract` and
+includes `fact_namespace_not_addressable`. The PM precondition must return the
+new code, and regressions must prove no new PM run freezes the historical value.
+A future PM fact-reference response contract requires its own cause carrier and
+review before new emission of `note_fact_contract` can be authorized.
 
 ### 7.2 Private Frozen Failure Attribution
 
@@ -314,7 +321,7 @@ construction helper. The invariant is biconditional and total:
 
 - `analyst_note_failure_code == "note_fact_contract"` requires at least one
   attributed nonzero cause; and
-- every other code, including `fact_namespace_unavailable`, requires an empty
+- every other analyst code, including `fact_namespace_not_addressable`, requires an empty
   fact-contract count tuple.
 
 The interim construction-site-only pin is retired. Any direct constructor,
@@ -366,7 +373,7 @@ Tests must prove:
 22. prompt fixture changes are individually classified;
 23. v1 calculation results fail before provider request construction with zero
     provider calls and no offered references under
-    `fact_namespace_unavailable`, with no fact-contract cause count, for both
+    `fact_namespace_not_addressable`, with no fact-contract cause count, for both
     analyst and PM preconditions;
 24. each fact-contract failure increments the correct closed cause for the
     correct analyst role without freezing rejected text or references;
@@ -386,8 +393,9 @@ Tests must prove:
     value)` pair, while repeated use across redundant atoms remains valid; and
 32. every schema-valid `note_fact_contract` instance carries at least one
     attributed nonzero cause and every other failure code carries none; and
-33. the PM frozen failure vocabulary rejects `note_fact_contract` and accepts
-    `fact_namespace_unavailable` with no cause carrier.
+33. historical PM artifacts carrying `note_fact_contract` remain readable,
+    while the new PM emission boundary rejects that value and emits only
+    `fact_namespace_not_addressable` for this precondition.
 
 ## 9. Ownership And Sequence
 

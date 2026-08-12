@@ -17,14 +17,16 @@ from app.services.agent_team.orchestration.deterministic_figures import (
     P36_DETERMINISTIC_FIGURES_HEADING,
     P36_DETERMINISTIC_FIGURES_TABLE_HEADER,
     P36_DETERMINISTIC_FIGURE_TOOL_ORDER,
+    p36_contributing_calculation_results,
     p36_deterministic_figure_rows,
     p36_deterministic_figures_section,
 )
+from app.services.agent_team.orchestration.calculation_prefix import build_p36_calculation_prefix
 from app.services.agent_team.orchestration.deterministic_standalone import (
     _CALC_DISPLAY_LABELS,
     _CALC_REQUESTING_ROLE,
 )
-from app.services.agent_team.tools import ToolRequest, default_tool_registry, execute_tool_request
+from app.services.agent_team.tools import ToolRequest, ToolResult, default_tool_registry, execute_tool_request
 from app.services.agent_team.tools.envelopes import (
     P36_CALC_TOOL_CONTRACT_VERSION_V1,
     P36_CALC_TOOL_CONTRACT_VERSION_V2,
@@ -47,6 +49,66 @@ def _all_calc_results(version: str = P36_CALC_TOOL_CONTRACT_VERSION_V2) -> tuple
     )
 
 
+def _full_calc_prefix() -> tuple[ToolResult, ...]:
+    evidence = foundation._public_calculation_evidence(
+        include_eod=True, include_statement_prior=True, include_macro_prior=True
+    )
+    return build_p36_calculation_prefix(evidence, registry=default_tool_registry())
+
+
+def _synthetic_v2_result(
+    *,
+    tool_name: str,
+    value_labels: tuple[dict[str, str], ...],
+    role_name: str = "risk_management_agent",
+    invocation_args: dict[str, str] | None = None,
+) -> ToolResult:
+    public = tool_name in {"calc_return_windows", "calc_macro_series_change"}
+    return ToolResult(
+        tool_name=tool_name,
+        role_name=role_name,
+        status="ok",
+        evidence_tier="public" if public else "agent_safe",
+        data_mode="public" if public else "agent_safe",
+        source_key="frozen_saved_evidence_calculations",
+        source_label="Frozen saved-evidence calculations",
+        evidence_refs=("public_market_context",) if public else ("before_after_portfolio_impact",),
+        summary_payload={
+            "calc_name": tool_name,
+            "inputs_used": ("public_market_context",) if public else ("before_after_portfolio_impact",),
+            "value_labels": value_labels,
+            "method_label": "Synthetic frozen calculation",
+            "as_of_labels": ("saved review time",),
+            "caveats": (),
+            "outcome": "available",
+            "invocation_args": invocation_args or {},
+        },
+        provenance="frozen_saved_evidence",
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+
+
+def _identical_macro_instance(*, discriminator: str, role_name: str = "technical_analyst") -> ToolResult:
+    return _synthetic_v2_result(
+        tool_name="calc_macro_series_change",
+        role_name=role_name,
+        value_labels=(
+            {
+                "fact_key": "macro_series_label",
+                "slot_id": f"macro_series_label__{discriminator}",
+                "value_label": "Consumer Price Index",
+                "unit_label": "label",
+            },
+            {
+                "fact_key": "macro_current_value",
+                "slot_id": f"macro_current_value__{discriminator}",
+                "value_label": "5 percent",
+                "unit_label": "percent",
+            },
+        ),
+    )
+
+
 def test_the_section_renders_real_backend_owned_figures() -> None:
     section = p36_deterministic_figures_section(_all_calc_results())
     rows = [line for line in section if line.startswith("| ") and line != P36_DETERMINISTIC_FIGURES_TABLE_HEADER]
@@ -55,6 +117,136 @@ def test_the_section_renders_real_backend_owned_figures() -> None:
     assert P36_DETERMINISTIC_FIGURES_TABLE_HEADER in section
     assert len(rows) > 50, f"only {len(rows)} figures; the fixture no longer exercises the calculations"
     assert any(character.isdigit() for line in rows for character in line)
+
+
+def test_full_calculation_prefix_observes_reviewed_figure_counts() -> None:
+    results = _full_calc_prefix()
+    rows = p36_deterministic_figure_rows(results)
+
+    assert len(results) == 19
+    assert len(rows) == 95
+    assert len(p36_contributing_calculation_results(results)) == 17
+    assert any(row.startswith("| Event-window recency |") for row in rows)
+    assert any(row.startswith("| Cash impact |") for row in rows)
+
+
+def test_distinct_frozen_instances_with_identical_rendered_rows_both_survive() -> None:
+    first = _identical_macro_instance(discriminator="cpi_a")
+    second = _identical_macro_instance(discriminator="cpi_b")
+
+    rows = p36_deterministic_figure_rows((first, second))
+
+    assert rows.count("| Macro-series change | Latest reading (Consumer Price Index) | 5 percent |") == 2
+
+
+def test_exact_duplicate_frozen_instance_renders_once() -> None:
+    instance = _identical_macro_instance(discriminator="cpi_a")
+
+    rows = p36_deterministic_figure_rows((instance, instance))
+
+    assert rows.count("| Macro-series change | Latest reading (Consumer Price Index) | 5 percent |") == 1
+    assert p36_contributing_calculation_results((instance, instance)) == (instance,)
+
+
+def test_conflicting_frozen_instance_is_suppressed_regardless_of_input_order() -> None:
+    first = _synthetic_v2_result(
+        tool_name="calc_macro_series_change",
+        role_name="technical_analyst",
+        value_labels=(
+            {
+                "fact_key": "macro_current_value",
+                "slot_id": "macro_current_value__cpi_a",
+                "value_label": "5 percent",
+                "unit_label": "percent",
+            },
+        ),
+    )
+    conflict = _synthetic_v2_result(
+        tool_name="calc_macro_series_change",
+        role_name="technical_analyst",
+        value_labels=(
+            {
+                "fact_key": "macro_current_value",
+                "slot_id": "macro_current_value__cpi_a",
+                "value_label": "6 percent",
+                "unit_label": "percent",
+            },
+        ),
+    )
+
+    expected = ()
+    assert p36_deterministic_figure_rows((first, conflict)) == expected
+    assert p36_deterministic_figure_rows((conflict, first)) == expected
+    assert p36_contributing_calculation_results((first, conflict)) == ()
+    assert p36_contributing_calculation_results((conflict, first)) == ()
+
+
+def test_canonical_invocation_args_keep_identical_rows_distinct() -> None:
+    value_labels = (
+        {
+            "fact_key": "bucket_label",
+            "slot_id": "bucket_label",
+            "value_label": "Stock / ETF",
+            "unit_label": "label",
+        },
+    )
+    industry = _synthetic_v2_result(
+        tool_name="calc_exposure_delta",
+        value_labels=value_labels,
+        invocation_args={"scope_category": "industry"},
+    )
+    sector = _synthetic_v2_result(
+        tool_name="calc_exposure_delta",
+        value_labels=value_labels,
+        invocation_args={"scope_category": "sector"},
+    )
+
+    rows = p36_deterministic_figure_rows((industry, sector))
+
+    assert rows.count("| Exposure change | exposure bucket | Stock / ETF |") == 2
+
+
+def test_role_is_part_of_frozen_instance_identity() -> None:
+    technical = _identical_macro_instance(discriminator="cpi_a", role_name="technical_analyst")
+    risk = _identical_macro_instance(discriminator="cpi_a", role_name="risk_management_agent")
+
+    rows = p36_deterministic_figure_rows((technical, risk))
+
+    assert rows.count("| Macro-series change | Latest reading (Consumer Price Index) | 5 percent |") == 2
+
+
+def test_frozen_instance_identity_never_reaches_markdown() -> None:
+    rows = p36_deterministic_figure_rows(
+        (
+            _identical_macro_instance(discriminator="cpi_a"),
+            _synthetic_v2_result(
+                tool_name="calc_exposure_delta",
+                value_labels=(
+                    {
+                        "fact_key": "bucket_label",
+                        "slot_id": "bucket_label",
+                        "value_label": "Stock / ETF",
+                        "unit_label": "label",
+                    },
+                ),
+                invocation_args={"scope_category": "sector"},
+            ),
+        )
+    )
+    markdown = "\n".join(rows)
+
+    for token in (
+        "technical_analyst",
+        "risk_management_agent",
+        "calc_macro_series_change",
+        "calc_exposure_delta",
+        "slot_id",
+        "macro_current_value__cpi_a",
+        "invocation_args",
+        "scope_category",
+        "sector",
+    ):
+        assert token not in markdown
 
 
 def test_cash_impact_appears_here_because_it_can_appear_nowhere_else() -> None:

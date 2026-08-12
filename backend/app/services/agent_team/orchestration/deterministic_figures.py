@@ -26,6 +26,7 @@ from app.services.agent_team.orchestration.deterministic_standalone import (
 )
 from app.services.agent_team.tools import ToolResult
 from app.services.agent_team.tools.envelopes import P36_CALC_TOOL_CONTRACT_VERSION_V2
+from app.services.agent_team.orchestration.calculation_prefix import p36_canonical_invocation_args
 from app.services.reports.display_labels import p36_instance_display_labels
 
 P36_DETERMINISTIC_FIGURES_HEADING = "## Calculated figures"
@@ -48,27 +49,29 @@ P36_DETERMINISTIC_FIGURES_EMPTY = (
 P36_DETERMINISTIC_FIGURE_TOOL_ORDER = (*_CALC_TOOL_NAMES, "calc_freshness_inventory")
 
 
-def p36_deterministic_figure_rows(results: tuple[ToolResult, ...]) -> tuple[str, ...]:
-    """Render one table row per reviewed figure, in reviewed calculation order.
+def _resolve_p36_figure_rows(
+    results: tuple[ToolResult, ...],
+) -> tuple[tuple[str, ...], tuple[ToolResult, ...]]:
+    """Resolve rows and contributors together from one complete result tuple.
 
-    A v1 result contributes nothing: without slot_id there is no instance identity,
-    so a multi-instance fact cannot be told from its siblings and a row would be
-    printed under a description that might belong to a different instance. Silence
-    is correct there; a mislabelled figure is not.
+    The complete tuple is required because an identity conflict must suppress a
+    row that may have been seen earlier, and a result contributes only when at
+    least one of its rows survives that resolution.
     """
 
-    by_tool: dict[str, list[ToolResult]] = {}
-    for result in results:
+    by_tool: dict[str, list[tuple[int, ToolResult]]] = {}
+    for result_index, result in enumerate(results):
         if result.tool_name.startswith("calc_") and result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2:
-            by_tool.setdefault(result.tool_name, []).append(result)
+            by_tool.setdefault(result.tool_name, []).append((result_index, result))
 
-    rows: list[str] = []
-    seen: set[str] = set()
+    rows: list[tuple[tuple[str, str, tuple[tuple[str, str], ...], str], str, int]] = []
+    rendered_by_instance: dict[tuple[str, str, tuple[tuple[str, str], ...], str], str] = {}
+    conflicted_instances: set[tuple[str, str, tuple[tuple[str, str], ...], str]] = set()
     for tool_name in P36_DETERMINISTIC_FIGURE_TOOL_ORDER:
         calculation_label = _CALC_DISPLAY_LABELS.get(tool_name)
         if calculation_label is None:
             continue
-        for result in by_tool.get(tool_name, ()):
+        for result_index, result in by_tool.get(tool_name, ()):
             payload_rows = result.summary_payload.get("value_labels")
             if not isinstance(payload_rows, (tuple, list)):
                 continue
@@ -86,12 +89,38 @@ def p36_deterministic_figure_rows(results: tuple[ToolResult, ...]) -> tuple[str,
                 # is omitted rather than described by guess.
                 if not label:
                     continue
-                rendered = f"| {calculation_label} | {label} | {value} |"
-                if rendered in seen:
+                instance_identity = (
+                    result.role_name,
+                    result.tool_name,
+                    p36_canonical_invocation_args(result),
+                    slot_id,
+                )
+                if instance_identity in conflicted_instances:
                     continue
-                seen.add(rendered)
-                rows.append(rendered)
-    return tuple(rows)
+                rendered = f"| {calculation_label} | {label} | {value} |"
+                previous = rendered_by_instance.get(instance_identity)
+                if previous is None:
+                    rendered_by_instance[instance_identity] = rendered
+                    rows.append((instance_identity, rendered, result_index))
+                elif previous != rendered:
+                    conflicted_instances.add(instance_identity)
+    surviving_rows = tuple(row for row in rows if row[0] not in conflicted_instances)
+    contributing_indices = {result_index for _, _, result_index in surviving_rows}
+    contributing = tuple(result for index, result in enumerate(results) if index in contributing_indices)
+    return tuple(rendered for _, rendered, _ in surviving_rows), contributing
+
+
+def p36_deterministic_figure_rows(results: tuple[ToolResult, ...]) -> tuple[str, ...]:
+    """Render one table row per reviewed figure, in reviewed calculation order.
+
+    A v1 result contributes nothing: without slot_id there is no instance identity,
+    so a multi-instance fact cannot be told from its siblings and a row would be
+    printed under a description that might belong to a different instance. Silence
+    is correct there; a mislabelled figure is not.
+    """
+
+    rows, _ = _resolve_p36_figure_rows(results)
+    return rows
 
 
 def p36_deterministic_figures_section(results: tuple[ToolResult, ...]) -> tuple[str, ...]:
@@ -134,9 +163,5 @@ def p36_deterministic_figures_markdown(results: tuple[ToolResult, ...]) -> tuple
 def p36_contributing_calculation_results(results: tuple[ToolResult, ...]) -> tuple[ToolResult, ...]:
     """The v2 calculation results that actually contributed at least one row."""
 
-    contributing: list[ToolResult] = []
-    for result in results:
-        if result.tool_name.startswith("calc_") and result.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2:
-            if p36_deterministic_figure_rows((result,)):
-                contributing.append(result)
-    return tuple(contributing)
+    _, contributing = _resolve_p36_figure_rows(results)
+    return contributing

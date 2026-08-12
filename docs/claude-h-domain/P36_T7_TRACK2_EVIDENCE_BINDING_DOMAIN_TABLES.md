@@ -707,6 +707,174 @@ never surface a buying-power value or imply one is known.
 **Live-run gate: (b) plus the scope-caveat coverage check.** The rest of §10
 lands in the same slice but does not gate.
 
+### 10.8 R6 — cross-calculation uniqueness beats R1
+
+Reviewing the rendered table (19 calculation results, 95 figure rows, 17
+contributing calculations — a fixture observation, not a maximum or a per-report
+promise) forced a sixth rule:
+
+> **R6.** Where two calculations would otherwise render an identical **Figure**
+> label, R1 yields. The reader scans the Figure column independently of the
+> heading, so identical labels on distinct facts is the defect — whatever
+> produces it.
+
+Approved by Claude G on the same principle as the instance-qualifier ruling
+(§10.4). This is why the cash and exposure rows below reintroduce their noun
+despite R1.
+
+### 10.9 Replacement map (table context)
+
+State at the reviewed commit: the §10.2–§10.5 labels landed; the remainder of the
+vocabulary was untouched, so the table mixed two registers — `| Cash impact |
+Before this trade | 100.00 dollars |` beside `| Exposure change | before value |
+35000.00 dollars |`. That mixture reads worse than either register alone.
+
+Keyed by calculation heading (`_CALC_DISPLAY_LABELS`,
+`orchestration/deterministic_standalone.py:59-75`) and current Figure label.
+
+**Exposure change** — exposure bucket → **Exposure bucket** · before value →
+**Exposure before this trade** · before percentage → **Share of portfolio
+before** · trade value change → **Change from this trade** · after value →
+**Exposure after this trade** · after percentage → **Share of portfolio after**
+
+**Concentration metrics** — largest single-name value → **Largest single
+company** · largest single-name percentage → **Largest company share of
+portfolio** · top-three percentage → **Top three share of portfolio** · position
+count → **Companies counted**
+
+**Cash impact** — Before this trade → **Cash before this trade** (R6) · After
+this trade → **Cash after this trade** (R6) · Cash used by this trade →
+**Change in cash from this trade** (B1, §10.10) · Share of cash used *(unchanged)*
+
+**Price range and position** — range latest close → **Latest close** · range high
+→ **Fifty-two-week high** · range low → **Fifty-two-week low** · range position →
+**Position in fifty-two-week range** · range window start date → **Window
+starts** · range window end date → **Window ends**
+
+**Moving-average relationships** — SMA fifty → **Fifty-day average** · SMA two
+hundred → **Two-hundred-day average** · close versus SMA fifty → **Close versus
+fifty-day average** · close versus SMA two hundred → **Close versus
+two-hundred-day average** · frozen quote versus latest completed close *(if
+present)* → **Quote versus last completed close**
+
+**Drawdown statistics** — maximum drawdown → **Largest peak-to-trough decline** ·
+drawdown peak date → **Decline began** · drawdown trough date → **Decline
+bottomed**
+
+**Volatility statistics** — Realized volatility (annual basis) *(unchanged —
+already correct)* · volatility return count → **Daily returns used**
+
+**Return windows** — unchanged; capitalise initials only. "one-month return" …
+"one-year return" are already fact-named and unambiguous.
+
+**Financial ratios** — Ratios available → **Ratios available (of 5)** *(the
+denominator moves to the label so the value cell stays bare; no digits are added
+to a value)* · margins and current ratio unchanged, capitalise initials.
+
+**Statement-period change** — statement metric → **Reported item** · statement
+current value → **Latest reported** · statement prior value → **Prior reported**
+· statement absolute change → **Change from prior period** · statement percentage
+change → **Change from prior period, share** · statement change direction →
+**Direction versus prior period** · statement current period → **Latest period
+covers** · statement prior period → **Prior period covers**
+
+Deliberately parallel to the macro set (§10.3): the same reader question gets the
+same shape, and "…covers" again forces a period into the value so the pair cannot
+be swapped.
+
+**Macro-series change** — unchanged. The seven §10.3 labels are correct in table
+context.
+
+**Event-window recency** — Date → **Event date** (R6: four other date rows exist
+in the table) · Event, Age at snapshot, Falls after snapshot *(unchanged)*
+
+**Freshness inventory** — Lane freshness, Observed *(unchanged)* · dominant
+limitation → **Dominant limitation** (R3)
+
+Repetition of the freshness rows across roles is real but is a **binding**
+problem, not a wording one — §9.7 drops the enumeration from news and
+fundamentals `dominant_limitation`, which removes most of it. Deliberately not
+masked with wording here; that would hide the binding issue.
+
+### 10.10 Units, and one known overclaim
+
+Two defects confirmed at source by Claude G:
+
+**B1 — signed value under a magnitude label.** `calculations.py:354` passes the
+**signed** delta: `_value("trade_cash_delta_value", _dollars(cash.trade_delta),
+"dollars")`. A purchase renders "Cash used by this trade | -7000.00 dollars" — a
+double negative, and a reader skimming the minus sign takes it for a gain. My own
+§10.5 label was wrong: it presumed a magnitude. Corrected to **"Change in cash
+from this trade"**; the value is untouched.
+
+**B2 — "price units" is not a unit.** `_price()` (`calculations.py:934-935`)
+emits `175.00 price units` on every price row.
+
+| formatter | current suffix | replacement | rows affected |
+| --- | --- | --- | --- |
+| `_price` (`:934-935`) | `price units` | **`per share`** | latest close, 52-week high/low, both averages |
+| `_ratio` (`:1544-1545`) | `ratio` | *(none — bare numeral)* | current ratio |
+| `_dollars`, `_percent` | `dollars`, `percent` | *(unchanged in this slice — see below)* | — |
+
+In every case the numeral is byte-identical; only the suffix token changes.
+
+**KNOWN OVERCLAIM, owner required — `_dollars()` asserts a currency the system
+does not record.** `_price()` reached for honesty (we hold no currency field) and
+produced something unreadable; `_dollars()` (`:1536-1537`) resolves the same
+absence by *asserting* "dollars". Under our doctrine `_dollars` is the wrong
+half, not `_price`. Taking "per share" now and leaving `_dollars` unexamined
+would fix the ugly half and bury the overclaiming half behind a cosmetic win.
+
+Recorded as a standing defect tied to the **C5 currency gap** on the
+current-quote freeze contract (currency is not a frozen field on either the quote
+fact or `EodBar`). It needs an owner and a slice; it is **not** fixed here,
+because correcting it changes existing reader-facing labels and belongs with the
+currency-field work, not with a wording pass.
+
+**Source-provided "Percent" stays.** The capitalised unit in macro rows is not
+our formatting: `_fact_unit()` (`:1019-1023`) takes the *second token of the
+source fact's own `value_label`*, so FRED's "Percent" arrives capitalised while
+`_percent()` emits our lowercase "percent". Rewriting a source-provided string
+for cosmetics risks meaning. If consistency is ever wanted, the only safe form is
+case-folding a **closed allowlist** of exact tokens (`Percent`, `Index`,
+`Dollars`), leaving everything else untouched — and that does not belong in this
+slice.
+
+### 10.11 Label-collision coverage test (required)
+
+**B3 is forward-looking, not a current defect.** At the reviewed commit
+`before_value` still rendered "before value", so only the cash side had moved and
+no collision was live. The collision described in §10.9 is one **this map would
+create** without R6. Stated this way so nobody hunts for it in today's output.
+
+**A latent fifth exists and is verified.** `FACT_DISPLAY_LABELS` already contains
+four duplicate display labels:
+
+| Display label | Fact keys | Declared in a calculation tool? |
+| --- | --- | --- |
+| SMA fifty | `sma50_usd`, `sma_fifty` | only `sma_fifty` |
+| SMA two hundred | `sma200_usd`, `sma_two_hundred` | only `sma_two_hundred` |
+| close versus SMA fifty | `close_vs_sma50`, `close_vs_sma_fifty` | only `close_vs_sma_fifty` |
+| close versus SMA two hundred | `close_vs_sma200`, `close_vs_sma_two_hundred` | only `close_vs_sma_two_hundred` |
+
+In each pair only one variant appears in `P36_CALC_SLOT_FACT_KEYS`, so the other
+cannot reach the figures table — **latent, not live**, exactly as Claude G
+assessed. The §10.9 map incidentally resolves all four, because it moves each
+*declared* variant to a new string and leaves the `_usd` variants alone.
+
+**Required:** a coverage test asserting that **no two declared calculation fact
+keys share a display label**. That makes R6 enforced rather than observed and
+catches the next collision at import rather than in a reader's report.
+
+### 10.12 Implementation slice
+
+Codex C implements §10 as one slice: the §10.9 map, the §10.10 unit
+replacements, the §10.11 coverage test, the §10.4 descriptor rule, the §10.6
+ordinal map entry, the §10.7 fail-closed caller fix, and the four unlabeled
+scope-caveat codes from §10.7. No formula, value, row identity, ordering,
+privacy rule, architecture, or advice boundary changes — display strings, two
+suffix tokens, one map entry, one guard, one test.
+
 ## 11. Scope
 
 No code, no calc-service change, no new field, no plan entry, no task, no

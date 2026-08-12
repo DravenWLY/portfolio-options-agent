@@ -3668,14 +3668,16 @@ def _risk_role_findings(role_results: tuple[ToolResult, ...], evidence: SavedEvi
             )
         )
     if "scope_state" in available:
-        findings.append(
-            RoleFinding(
-                finding_type="missing_context",
-                claim_text=_scope_specificity_claim(evidence.scope_state.scope_caveat_codes),
-                evidence_refs=("scope_state",),
-                caveat_codes=evidence.scope_state.scope_caveat_codes,
+        scope_claim = _scope_specificity_claim(evidence.scope_state.scope_caveat_codes)
+        if scope_claim is not None:
+            findings.append(
+                RoleFinding(
+                    finding_type="missing_context",
+                    claim_text=scope_claim,
+                    evidence_refs=("scope_state",),
+                    caveat_codes=evidence.scope_state.scope_caveat_codes,
+                )
             )
-        )
     if "options_exposure_summary" in available:
         findings.append(
             RoleFinding(
@@ -3742,15 +3744,20 @@ def _technical_market_context_claim(role_results: tuple[ToolResult, ...]) -> str
     return " ".join(clauses)
 
 
-def _scope_specificity_claim(scope_caveat_codes: tuple[str, ...]) -> str:
+def _scope_specificity_claim(scope_caveat_codes: tuple[str, ...]) -> str | None:
     clauses = _readable_scope_caveats(scope_caveat_codes)
+    if clauses is None:
+        return None
     if not clauses:
         return "Saved scope and account-feasibility caveats remain important manual-review context."
     return f"Saved scope caveats: {render_display_list(clauses)}."
 
 
-def _readable_scope_caveats(scope_caveat_codes: tuple[str, ...]) -> tuple[str, ...]:
-    return display_labels_for_codes(code for code in scope_caveat_codes if code.strip()).labels
+def _readable_scope_caveats(scope_caveat_codes: tuple[str, ...]) -> tuple[str, ...] | None:
+    labeled = display_labels_for_codes(code for code in scope_caveat_codes if code.strip())
+    if labeled.unknown_tokens:
+        return None
+    return labeled.labels
 
 
 def _gap_specificity_claim(gap_refs: tuple[str, ...]) -> str:
@@ -4305,7 +4312,7 @@ def _risk_scope_lines(
     *,
     cited_refs: tuple[str, ...],
 ) -> tuple[str, ...]:
-    scope_labels = display_labels_for_codes(evidence.scope_state.scope_caveat_codes).labels
+    scope_labels = display_labels_for_codes(evidence.scope_state.scope_caveat_codes)
     account_line = (
         "Account-level feasibility was evaluated in the saved scope."
         if evidence.scope_state.account_level_feasibility_evaluated
@@ -4313,8 +4320,9 @@ def _risk_scope_lines(
     )
     lines = [
         account_line,
-        f"Scope caveats: {render_display_list(scope_labels) if scope_labels else 'none'}.",
     ]
+    if not scope_labels.unknown_tokens:
+        lines.append(f"Scope caveats: {render_display_list(scope_labels.labels) if scope_labels.labels else 'none'}.")
     if evidence.freshness.broker_snapshot_freshness_label:
         lines.append(_sentence(evidence.freshness.broker_snapshot_freshness_label))
     if evidence.freshness.market_quote_freshness_label:

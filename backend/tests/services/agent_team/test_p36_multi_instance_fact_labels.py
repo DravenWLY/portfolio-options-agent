@@ -78,8 +78,8 @@ def test_two_series_never_share_a_display_label() -> None:
 
     current_value_labels = [labels[row["slot_id"]] for row in rows if row["fact_key"] == "macro_current_value"]
     assert len(set(current_value_labels)) == 2, f"instances collapsed to one label: {current_value_labels}"
-    assert labels["macro_current_value__cpi"] == "macro current value (CPI)"
-    assert labels["macro_current_value__unrate"] == "macro current value (Unemployment rate)"
+    assert labels["macro_current_value__cpi"] == "Latest reading (CPI)"
+    assert labels["macro_current_value__unrate"] == "Latest reading (Unemployment rate)"
 
 
 def test_identical_descriptor_values_get_a_stable_ordinal() -> None:
@@ -95,10 +95,12 @@ def test_identical_descriptor_values_get_a_stable_ordinal() -> None:
 
     date_labels = [labels[row["slot_id"]] for row in rows if row["fact_key"] == "event_date"]
     assert len(set(date_labels)) == 2, f"same-named instances collapsed: {date_labels}"
-    # Ordinal follows sorted discriminator order, so it is stable for one result
-    # rather than dependent on emission order.
-    assert labels["event_date__evslot_" + "a" * 32] == "event date (8-K #1)"
-    assert labels["event_date__evslot_" + "b" * 32] == "event date (8-K #2)"
+    # Ordinal follows the reviewed event-date order, so it is stable and
+    # meaningful rather than dependent on emission order.
+    assert labels["event_date__evslot_" + "b" * 32] == "Date (8-K #1)"
+    assert labels["event_date__evslot_" + "a" * 32] == "Date (8-K #2)"
+    assert labels["event_name__evslot_" + "a" * 32] == "Event"
+    assert labels["event_name__evslot_" + "b" * 32] == "Event"
 
 
 def test_a_group_without_its_descriptor_fails_closed() -> None:
@@ -123,9 +125,7 @@ def test_single_instance_rows_keep_their_plain_label() -> None:
     ]
     labels = p36_instance_display_labels("calc_freshness_inventory", rows)
     assert labels["dominant_limitation"] == "dominant limitation"
-    assert labels["freshness_inventory_item__public_market_context"] == (
-        "freshness inventory item (Public market context)"
-    )
+    assert labels["freshness_inventory_item__public_market_context"] == "Lane freshness"
 
 
 @pytest.mark.parametrize(
@@ -140,7 +140,11 @@ def test_live_emission_labels_every_instance_distinctly(role_name: str, tool: st
 
     by_fact_key: dict[str, list[str]] = {}
     for row in fact_labels:
-        if not row.get("slot_id") or row["fact_key"] not in multi_instance:
+        if (
+            not row.get("slot_id")
+            or row["fact_key"] not in multi_instance
+            or row["fact_key"] == P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS[tool]
+        ):
             continue
         assert "display_label" in row, f"{row['fact_key']} lost its label on the live path"
         by_fact_key.setdefault(row["fact_key"], []).append(row["display_label"])
@@ -211,17 +215,10 @@ def test_offerable_rows_are_declared_slots_carrying_a_description(role_name: str
     assert not excluded & set(P36_CALC_SLOT_FACT_KEYS[tool])
 
 
-def test_the_ordinal_asserts_distinctness_and_not_order() -> None:
-    """Sorted-discriminator order is arbitrary BY DESIGN so nothing can build
-    chronology or rank on "#1"/"#2". Naming an order fact key is the documented
-    opt-in to reader-meaningful order, and it is Claude H's call, not the
-    renderer's -- so the map ships empty.
-    """
+def test_the_event_ordinal_follows_the_reviewed_date_order() -> None:
+    """Event ordinals follow ascending ISO dates; other tools remain unordered."""
 
-    assert P36_CALC_INSTANCE_ORDER_FACT_KEYS == {}, (
-        "an order source was populated; the ordinal now asserts order and the "
-        "contract wording must say so"
-    )
+    assert P36_CALC_INSTANCE_ORDER_FACT_KEYS == {"calc_event_window": "event_date"}
 
     early, late = "evslot_" + "f" * 32, "evslot_" + "a" * 32
     rows = [
@@ -232,11 +229,8 @@ def test_the_ordinal_asserts_distinctness_and_not_order() -> None:
     ]
     labels = p36_instance_display_labels("calc_event_window", rows)
 
-    # The EARLIER date sorts second here. That is the point: the ordinal follows
-    # slot identity, not the calendar, so a reader who infers chronology is wrong
-    # and the contract must not let them.
-    assert labels[f"event_date__{late}"] == "event date (8-K #1)"
-    assert labels[f"event_date__{early}"] == "event date (8-K #2)"
+    assert labels[f"event_date__{early}"] == "Date (8-K #1)"
+    assert labels[f"event_date__{late}"] == "Date (8-K #2)"
 
 
 def test_v2_never_carries_the_unknown_placeholder_and_v1_still_does() -> None:

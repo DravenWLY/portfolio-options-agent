@@ -2269,6 +2269,24 @@ def test_p34a_t18_category_gate_allows_mandated_scope_caveat_restatement() -> No
     )
 
 
+def test_scope_caveat_rendering_fails_closed_for_unknown_display_tokens() -> None:
+    evidence = _evidence_package()
+    unknown_scope = evidence.scope_state.model_copy(update={"scope_caveat_codes": ("unknown_scope_code",)})
+    evidence = evidence.model_copy(update={"scope_state": unknown_scope})
+
+    assert runner_subject._readable_scope_caveats(("unknown_scope_code",)) is None
+    assert runner_subject._scope_specificity_claim(("unknown_scope_code",)) is None
+    assert not any(
+        line.startswith("Scope caveats:")
+        for line in runner_subject._risk_scope_lines(evidence, cited_refs=())
+    )
+    finding_set = runner_subject._risk_role_findings(
+        (_result(role_name="risk_management_agent", evidence_refs=("scope_state",)),),
+        evidence,
+    )
+    assert not any(finding.evidence_refs == ("scope_state",) for finding in finding_set.findings)
+
+
 def test_p34a_t18_category_gate_allows_freshness_item_availability_statement() -> None:
     # "X freshness: available" describes the freshness item's availability
     # (a truthful envelope fact), not a freshness category; membership is

@@ -164,6 +164,53 @@ CAVEAT_WARNING_DISPLAY_LABELS: dict[str, str] = {
     "money_market_core_role_unconfirmed": "the broker data did not confirm the account's automatic core position",
 }
 
+# Scope caveat codes are assembled by the Trade Review read projection. Keep
+# this vocabulary explicit so a new scope state cannot reach a reader as the
+# generic unknown-label placeholder.
+SCOPE_NOTE_LABELS: dict[str, str] = {
+    "portfolio_scope_unavailable": "portfolio scope was unavailable",
+    "review_account_unresolved": "the review account was unresolved",
+    "review_account_not_selected": "no review account was selected",
+    "buying_power_display_only": "buying power is display-only",
+    "account_level_feasibility_not_evaluated": "account-level feasibility was not evaluated",
+    "account_snapshot_unavailable": "the selected account's synced snapshot was unavailable, so exposure impact was not computed",
+    "cash_collateral_not_fully_modeled": "cash and collateral were not fully modeled",
+    "cash_collateral_policy_not_reviewed": "cash collateral policy was not reviewed",
+    "current_position_truth_unstable": "current-position truth was not treated as deterministic",
+    "review_account_scope_membership_unknown": "review account scope membership was unknown",
+    "selected_context_scope": "scope is limited to the selected portfolio context",
+    "policy_scope_not_reviewed": "Public news and Market Mood are not sourced for this report.",
+}
+
+INTENTIONALLY_SUPPRESSED_DISPLAY_CODES = frozenset({"options_not_applicable"})
+
+# Calculation-envelope caveats that may be rendered beside a deterministic
+# result. `options_not_applicable` is intentionally absent: a lane that does
+# not apply is suppressed rather than presented as a limitation.
+CALCULATION_CAVEAT_LABELS: dict[str, str] = {
+    "exposure_calculation_not_available": "exposure calculation was not available",
+    "requested_exposure_bucket_not_available": "requested exposure bucket was not available",
+    "concentration_calculation_not_available": "concentration calculation was not available",
+    "cash_impact_calculation_not_available": "cash impact calculation was not available",
+    "cash_impact_uses_saved_snapshot": "cash impact uses the saved snapshot",
+    "pending_order_awareness_not_reviewed": "pending orders were not reviewed",
+    "available_covered_shares_not_reviewed": "available covered shares were not reviewed",
+    "collateral_prerequisites_not_reviewed": "collateral prerequisites were not reviewed",
+    "option_structure_not_fully_modelled": "option structure was not fully modeled",
+    "assignment_callaway_scenarios_not_fully_modelled": "assignment and call-away scenarios were not fully modeled",
+    "insufficient_history": "history was insufficient for some indicators",
+    "required_statement_facts_not_available": "the required reported statement facts were not available",
+    "source_rights_not_approved": "the approved source snapshot was not attached to this saved report",
+    "period_comparison_not_available": "a labeled statement-period comparison was not available",
+    "macro_series_history_not_available": "a labeled macro-series comparison was not available",
+    "frozen_eod_history_not_available": "frozen end-of-day history was not available",
+    "event_slot_identity_not_available": "the event identity was not available",
+    "event_window_not_available": "a labeled event date was not available",
+    "event_after_saved_snapshot": "an event date falls after the saved snapshot",
+    "freshness_inventory_contains_unavailable_section": "some role-visible source sections were unavailable",
+    "freshness_inventory_not_available": "a role-visible freshness inventory was not available",
+}
+
 FINDING_TYPE_DISPLAY_LABELS: dict[str, str] = {
     "contradiction": "contradiction",
     "ignored_risk": "ignored risk",
@@ -196,27 +243,27 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "bollinger_middle_usd": "Bollinger middle band",
     "bollinger_upper_usd": "Bollinger upper band",
     "bucket_label": "exposure bucket",
-    "cash_after_value": "cash after value",
-    "cash_before_value": "cash before value",
-    "cash_consumption_percent": "cash consumption percentage",
-    "classified_coverage_percent": "classified exposure coverage percentage",
+    "cash_after_value": "After this trade",
+    "cash_before_value": "Before this trade",
+    "cash_consumption_percent": "Share of cash used",
+    "classified_coverage_percent": "Holdings with sector classification",
     "close_vs_sma50": "close versus SMA fifty",
     "close_vs_sma200": "close versus SMA two hundred",
     "distance_to_sma50_pct": "distance to SMA fifty",
     "distance_to_sma200_pct": "distance to SMA two hundred",
     "ema10_usd": "EMA ten",
-    "event_date": "event date",
-    "event_recency_label": "event recency",
-    "event_timing_label": "event timing",
-    "event_name": "event name",
+    "event_date": "Date",
+    "event_recency_label": "Age at snapshot",
+    "event_timing_label": "Falls after snapshot",
+    "event_name": "Event",
     "filing_date": "filing date",
     "first_window_date": "first window date",
     "form_type": "form type",
     "freshness_category": "freshness category",
-    "freshness_inventory_item": "freshness inventory item",
+    "freshness_inventory_item": "Lane freshness",
     "free_cash_flow_margin_percent": "free-cash-flow margin",
     "gross_margin_percent": "gross margin",
-    "humanized_recency_label": "recency",
+    "humanized_recency_label": "Observed",
     "high_52_week_usd": "fifty-two-week high",
     "last_window_date": "last window date",
     "latest_close_usd": "latest close",
@@ -241,22 +288,22 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "sma50_usd": "SMA fifty",
     "sma200_usd": "SMA two hundred",
     "top_three_percent": "top-three percentage",
-    "trade_cash_delta_value": "trade cash change",
+    "trade_cash_delta_value": "Cash used by this trade",
     "trade_delta_value": "trade value change",
     "position_count": "position count",
     "current_ratio": "current ratio",
-    "computed_ratio_count": "computed ratio count",
+    "computed_ratio_count": "Ratios available",
     "annualized_volatility_percent": "Realized volatility (annual basis)",
     "drawdown_peak_date": "drawdown peak date",
     "drawdown_trough_date": "drawdown trough date",
     "dominant_limitation": "dominant limitation",
-    "macro_absolute_change": "macro absolute change",
-    "macro_change_direction": "macro change direction",
-    "macro_current_observation": "macro current observation",
-    "macro_current_value": "macro current value",
-    "macro_prior_observation": "macro prior observation",
-    "macro_prior_value": "macro prior value",
-    "macro_series_label": "macro series",
+    "macro_absolute_change": "Change from prior reading",
+    "macro_change_direction": "Direction versus prior reading",
+    "macro_current_observation": "Latest reading covers",
+    "macro_current_value": "Latest reading",
+    "macro_prior_observation": "Prior reading covers",
+    "macro_prior_value": "Prior reading",
+    "macro_series_label": "Series",
     "maximum_drawdown_percent": "maximum drawdown",
     "range_high": "range high",
     "range_latest_close": "range latest close",
@@ -273,7 +320,7 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "sma_two_hundred": "SMA two hundred",
     "close_vs_sma_fifty": "close versus SMA fifty",
     "close_vs_sma_two_hundred": "close versus SMA two hundred",
-    "quote_vs_latest_completed_close": "frozen quote versus latest completed close",
+    "quote_vs_latest_completed_close": "Quote versus last completed close",
     "statement_absolute_change": "statement absolute change",
     "statement_change_direction": "statement change direction",
     "statement_current_period": "statement current period",
@@ -309,6 +356,8 @@ def reviewed_display_tokens() -> frozenset[str]:
             *AVAILABILITY_DISPLAY_LABELS,
             *FRESHNESS_DISPLAY_LABELS,
             *STATUS_DISPLAY_LABELS,
+            *SCOPE_NOTE_LABELS,
+            *CALCULATION_CAVEAT_LABELS,
             *CAVEAT_WARNING_DISPLAY_LABELS,
             *FINDING_TYPE_DISPLAY_LABELS,
             *SOURCE_DISPLAY_LABELS,
@@ -338,6 +387,8 @@ def display_label_for_code(code: object) -> str:
         AVAILABILITY_DISPLAY_LABELS,
         FRESHNESS_DISPLAY_LABELS,
         STATUS_DISPLAY_LABELS,
+        SCOPE_NOTE_LABELS,
+        CALCULATION_CAVEAT_LABELS,
         CAVEAT_WARNING_DISPLAY_LABELS,
         FINDING_TYPE_DISPLAY_LABELS,
         SOURCE_DISPLAY_LABELS,
@@ -363,9 +414,9 @@ P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS: dict[str, str] = {
 # weaker claim: "#1" and "#2" assert DISTINCTNESS and nothing else -- not
 # chronology, not rank. Naming a fact key here orders the ordinal by that fact's
 # value instead, which is reader-meaningful and changes what the marker asserts.
-# calc_event_window is the cheap candidate: its instances carry their own
-# event_date. Populating this is Claude H's call, not the renderer's.
-P36_CALC_INSTANCE_ORDER_FACT_KEYS: dict[str, str] = {}
+# Event dates are the reviewed ordering fact for event instances. Macro and
+# freshness descriptors intentionally retain arbitrary distinctness ordering.
+P36_CALC_INSTANCE_ORDER_FACT_KEYS: dict[str, str] = {"calc_event_window": "event_date"}
 
 
 def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, object]]) -> dict[str, str]:
@@ -439,6 +490,9 @@ def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, obje
         if fact_key not in multi_instance:
             labels[slot_id] = base
             continue
+        if fact_key == descriptor_key:
+            labels[slot_id] = base
+            continue
         qualifier = qualifiers.get(slot_id.removeprefix(f"{fact_key}__"))
         if qualifier is None:
             continue
@@ -453,9 +507,12 @@ def display_labels_for_codes(codes: Iterable[object]) -> DisplayLabelResult:
         token = str(raw_code or "").strip()
         if not token:
             continue
+        if token in INTENTIONALLY_SUPPRESSED_DISPLAY_CODES:
+            continue
         label = display_label_for_code(token)
         if label == UNKNOWN_DISPLAY_LABEL and _looks_like_internal_token(token):
             unknown.append(token)
+            continue
         labels.append(label)
     return DisplayLabelResult(labels=tuple(dict.fromkeys(labels)), unknown_tokens=tuple(dict.fromkeys(unknown)))
 

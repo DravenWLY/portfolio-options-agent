@@ -8,9 +8,13 @@ from app.services.agent_team.safety.report_output_safety import CANONICAL_EVIDEN
 from app.services.agent_team.tool_mediated_report import build_tool_mediated_agent_team_summary
 from app.services.agent_team.tools.envelopes import TOOL_AVAILABILITIES, TOOL_DATA_MODES, TOOL_STATUSES
 from app.services.reports.agent_team_report import build_validation_failed_summary_for_test
+from app.services.trade_review.frontend_read import P36_SCOPE_CAVEAT_CODES, _with_public_scope_disclosure
 from app.services.reports.display_labels import (
+    CALCULATION_CAVEAT_LABELS,
     FRESHNESS_DISPLAY_LABELS,
+    SCOPE_NOTE_LABELS,
     display_label_for_code,
+    display_labels_for_codes,
     find_internal_display_tokens,
     missing_display_labels_for_tokens,
     reviewed_display_tokens,
@@ -55,6 +59,57 @@ def test_freshness_display_labels_cover_manual_and_market_context_statuses() -> 
 
     assert expected.issubset(FRESHNESS_DISPLAY_LABELS)
     assert display_label_for_code("manual") == "manually entered"
+
+
+def test_scope_caveat_vocabulary_has_no_unmapped_reader_labels() -> None:
+    assert set(SCOPE_NOTE_LABELS) == P36_SCOPE_CAVEAT_CODES
+    assert all(display_label_for_code(code) != "Unlabeled review detail." for code in P36_SCOPE_CAVEAT_CODES)
+    assert display_label_for_code("buying_power_display_only") == "buying power is display-only"
+
+    with pytest.raises(ValueError, match="scope caveat vocabulary"):
+        _with_public_scope_disclosure(("future_scope_caveat",))
+
+
+def test_calculation_caveat_vocabulary_is_labeled_except_not_applicable() -> None:
+    calculation_codes = frozenset(
+        {
+            "exposure_calculation_not_available",
+            "requested_exposure_bucket_not_available",
+            "concentration_calculation_not_available",
+            "cash_impact_calculation_not_available",
+            "cash_impact_uses_saved_snapshot",
+            "pending_order_awareness_not_reviewed",
+            "available_covered_shares_not_reviewed",
+            "collateral_prerequisites_not_reviewed",
+            "option_structure_not_fully_modelled",
+            "assignment_callaway_scenarios_not_fully_modelled",
+            "insufficient_history",
+            "required_statement_facts_not_available",
+            "source_rights_not_approved",
+            "period_comparison_not_available",
+            "macro_series_history_not_available",
+            "frozen_eod_history_not_available",
+            "event_slot_identity_not_available",
+            "event_window_not_available",
+            "event_after_saved_snapshot",
+            "freshness_inventory_contains_unavailable_section",
+            "freshness_inventory_not_available",
+            "options_not_applicable",
+        }
+    )
+
+    assert calculation_codes - {"options_not_applicable"} == frozenset(CALCULATION_CAVEAT_LABELS)
+    result = display_labels_for_codes(calculation_codes)
+    assert result.unknown_tokens == ()
+    assert "Unlabeled review detail." not in result.labels
+    assert display_labels_for_codes(("options_not_applicable",)).labels == ()
+
+
+def test_unknown_internal_code_is_omitted_from_display_label_result() -> None:
+    result = display_labels_for_codes(("selected_context_scope", "unknown_scope_code"))
+
+    assert result.labels == ("scope is limited to the selected portfolio context",)
+    assert result.unknown_tokens == ("unknown_scope_code",)
 
 
 def test_tool_mediated_mock_summary_visible_prose_has_no_internal_display_tokens() -> None:

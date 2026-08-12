@@ -545,7 +545,7 @@ def test_p36_standalone_summary_and_v3_freeze_never_rerun_calculations(monkeypat
     assert "Broker snapshot freshness:" in check.summary_markdown
     assert "Source: frozen saved evidence." in check.summary_markdown
     assert "Gap: option structure could not be verified" not in check.summary_markdown
-    assert "cash before value" in check.summary_markdown
+    assert "Before this trade" in check.summary_markdown
     assert not find_internal_display_tokens(check.summary_markdown)
     assert frozen_artifact_gate_version(frozen) == "v3"
 

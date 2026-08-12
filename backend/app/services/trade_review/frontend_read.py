@@ -3014,9 +3014,36 @@ def _report_scope_metadata_for_workspace(
     return read
 
 
+# Closed vocabulary for newly constructed report-scope projections. Historical
+# saved artifacts remain readable as-is; this boundary only prevents a new
+# constructor branch from silently minting an unlabeled scope code.
+P36_SCOPE_CAVEAT_CODES = frozenset(
+    {
+        "portfolio_scope_unavailable",
+        "selected_context_scope",
+        "account_snapshot_unavailable",
+        "account_level_feasibility_not_evaluated",
+        "review_account_unresolved",
+        "cash_collateral_policy_not_reviewed",
+        "cash_collateral_not_fully_modeled",
+        "current_position_truth_unstable",
+        "buying_power_display_only",
+        "review_account_scope_membership_unknown",
+        "review_account_not_selected",
+        POLICY_SCOPE_NOT_REVIEWED_CAVEAT,
+    }
+)
+
+
 def _with_public_scope_disclosure(caveat_codes: tuple[str, ...]) -> tuple[str, ...]:
     """Keep the current policy-excluded public lanes visible on report scope."""
 
+    unknown_codes = tuple(sorted(set(caveat_codes).difference(P36_SCOPE_CAVEAT_CODES)))
+    if unknown_codes:
+        raise ValueError(
+            "new-generation scope caveat vocabulary is incomplete: "
+            + ", ".join(unknown_codes)
+        )
     return tuple(dict.fromkeys((*caveat_codes, POLICY_SCOPE_NOT_REVIEWED_CAVEAT)))
 
 

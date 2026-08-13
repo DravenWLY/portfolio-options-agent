@@ -3995,9 +3995,61 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   fails closed on basis/currency mismatch, prevents same-date quote/EOD
   reconciliation, limits quote-versus-EOD use to relationship statements, pins
   completed-bar requirements for every current indicator family, records
-  reader terminology, and expands the synthetic matrix to 18 cases. The
-  existing EOD `unknown`-versus-known-old freshness defect remains a separate
-  reviewed slice because changing it would alter historical labels.
+  reader terminology, defaults undeclared calculations to excluding partial
+  bars, and expands the synthetic matrix to 20 cases. Claude G's F3 rights gate
+  is binding: a frozen quote may reach the reader only when its frozen rights
+  classification explicitly permits end-user display; forbidden, absent, or
+  unknown rights expose neither the value nor derived comparisons.
+- **`P36-T7-EOD-FRESHNESS-1` queued follow-up.** The legacy EOD helper's
+  `unknown`-versus-known-old behavior intentionally differs from the new quote
+  fact temporarily; it is not a frontend defect. After the current-quote slice
+  lands, Codex B defines the compatibility contract, Claude H reviews market
+  semantics, Claude G reviews the read/privacy boundary, Codex C implements the
+  backend correction, and Claude B checks any affected reader copy. Required
+  coverage includes historical readback and the distinction between known-old
+  `outdated` data and genuinely unestablished `unknown` age.
+- **Current-quote freshness correction closed; two implementation obligations
+  remain.** The main frozen-quote slice landed
+  at `bbc7cb5`; corrective commit `4e5194a` removes `delayed` from the quote
+  freshness vocabulary while retaining it as transport/data-mode metadata.
+  Freshness is now age-based (`fresh` or `outdated`) or `unknown` when the
+  observation time is absent. Codex B narrow review PASS; focused quote tests
+  independently reproduced at 20 passed. The reader/display boundary still
+  needs the contract's fail-closed rights gate, and the calculation boundary
+  still needs a regression proving that no partial bar enters when a
+  calculation has no explicit partial-bar declaration. These are not closed by
+  the freshness commit.
+- **P36-T7 normalized event carrier contract started 2026-08-05.** Codex B
+  drafted
+  `docs/codex-b-architecture/PHASE_36_T7_NORMALIZED_EVENT_CARRIER_CONTRACT.md`
+  for Claude G review. It defines an additive, artifact-scoped, non-model-facing
+  normalized carrier for SEC and economic events. Track 3a event-slot work
+  remains blocked until this contract passes and Codex C implements it. Claude
+  G review PASS: validation errors must never echo a carrier value; test 14 must
+  prove no counter, ordering, timestamp, event-volume, or cross-artifact
+  correlation is recoverable; and the contract records why cross-artifact
+  instability is deliberate. Implementation is sequenced after Codex C closes
+  REQUEST-1 and REQUEST-3, not in parallel.
+  **Closed:** the normalized carrier implementation and privacy corrections
+  landed at `ccb2ab0`, `5e1d981`, and `1dded3a`; the nested economic consumer
+  landed at `dc4d40a`. This dependency no longer blocks Track 3a identity.
+- **P36-T7 REQUEST-1 carrier decision recorded 2026-08-05.** The smallest
+  approved frozen carrier is nullable
+  `SavedEvidenceSectionRead.classified_coverage_percent`, restricted to the
+  `before_after_portfolio_impact` section and populated directly from the
+  deterministic exposure result. Historical and unavailable sections retain
+  `None`; calculations must never recover the value from display labels.
+  Contract:
+  `docs/codex-b-architecture/PHASE_36_T7_CLASSIFIED_COVERAGE_CARRIER_CONTRACT.md`.
+  REQUEST-3 is independent and proceeds first as an isolated calculation-only
+  commit; REQUEST-1 follows as a separate schema-bearing commit. Codex C owns
+  both implementations and returns them to Codex B for review before the event
+  carrier begins.
+  **Closed:** production commits `b5ccfbf` and `566c2b8`, schema validation
+  test correction `6617543`, and protected Track 2 integration correction
+  `b9b267d` PASS Codex B review. Full offline backend verification: 2075 passed,
+  174 skipped, 6 deselected. The normalized event carrier is now unblocked as
+  the next sequenced backend slice.
 - **Ownership conflict resolved by charter amendment.** Claude G and Claude H
   now have active review/domain entries. Codex G remains docs-only research:
   it may analyze sanitized aggregate measurement results but does not execute
@@ -4005,6 +4057,190 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   measurement execution; Codex A/founder owns acceptance with Claude H domain
   review and optional Claude B readability review. The sealed holdout remains
   stopped until that protocol is explicitly opened.
+- **Codex direct-task routing recorded 2026-08-05.** Named Codex-role work now
+  goes to that role's existing desktop task after the coordinator checks its
+  latest state. Do not create duplicate role tasks or use spawned sub-agents as
+  role substitutes. Claude handoffs remain founder-relayed copyable prompts.
+  Parallel P36 work is limited to a small set of independent slices with
+  disjoint write ownership and one coordinator.
+
+### Phase 36 Unified Pre-Trade Check Workflow - Contract Gate
+
+- **`P36-UPTC-T0` - Unified orchestration contract.** Owner: Codex B. Status:
+  **DONE / PASS 2026-08-05**. Codex A product gate and Claude G architecture,
+  evidence, retry, safety, privacy, persistence, and disclosure gate are PASS.
+  The contract
+  now records the accepted limited retry-affordance disclosure and prevents a
+  new idempotency key from bypassing an equivalent non-retryable content-
+  withheld result. Section 9.5 is the single accepted residual-disclosure
+  register; future differential behavior must be added and reviewed
+  cumulatively. Contract:
+  `docs/codex-b-architecture/PHASE_36_UNIFIED_PRE_TRADE_CHECK_ORCHESTRATION_CONTRACT.md`.
+- **`P36-UPTC-T1` - Persistence and command admission.** Owner: Codex C.
+  Status: **DONE / T1 closed 2026-08-13**. The persistence and command-admission
+  foundation remains committed at `8f8e711`, and the restore-trigger regression
+  now pins the complete PreTradeCheckCommand field set against both the parked
+  suppression projection and the historical canonical-command fallback. T2
+  planning is unblocked, but any additive PreTradeCheckCommand field requires
+  restoring the held suppression-command projection and migration 0026 first.
+  The checkpoint adds opaque run/thread/report references, keyed idempotency and
+  active-command constraints, content-withhold suppression, report-shell/work-
+  item persistence, worker leases, strict schemas, terminal library visibility,
+  and disposable-PostgreSQL coverage. Account removal later added the private
+  selected-account digest at `7da6827`. The HTTP router remains deliberately
+  unregistered because no reviewed acting-user resolver exists, and
+  `selected_context` remains rejected at admission. The model-independent
+  suppression projection and migration 0026 remain uncommitted and intentionally
+  held while customer model selection is parked; T1 is closed without restoring
+  that slice.
+- **`P36-UPTC-T2` - Deterministic construction and evidence freeze.** Owner:
+  Codex C. Status: **planning unblocked / implementation not_started**. Plan the
+  composition of existing portfolio-backed Trade Review, safe-source, artifact,
+  and evidence-freeze services behind the command without changing calculation,
+  privacy, source-rights, or historical-readback contracts. Before adding any
+  field to PreTradeCheckCommand, restore the held suppression-command projection
+  and migration 0026; do not proceed by changing the historical digest shape.
+- **`P36-UPTC-T3` - Specialist checkpoint orchestration.** Owner: Claude E,
+  with Codex C owning the API/DB seam. Status: **not_started / blocked by T2**.
+  Add durable provider-attempt start, validated-or-neutral role terminals,
+  partial completion, synthesis, and no-duplicate-spend recovery around the
+  reviewed app-owned runner. Do not expose generic run/step state.
+- **`P36-UPTC-T4` - Progress/read/retry projection.** Owner: Codex C. Status:
+  **not_started / blocked by T3**. Add polling over the three whole-run
+  phases, the lossy report projection, atomic save state, frozen-evidence digest
+  enforcement, and strict provider-only retry on the same run/report.
+- **`P36-UPTC-T5` - Unified Pre-Trade Check workspace.** Owner: Claude A;
+  Codex F is the documented backup only if Claude A is unavailable. Status:
+  **not_started / blocked by T4**. One command, polling, report-first
+  reading, secondary deterministic-evidence rail/drawer, neutral terminal
+  sections, and strict backend retry consumption. No frontend calculations.
+- **`P36-UPTC-T6` - Reports and navigation cleanup.** Owner: the active
+  frontend owner from T5. Status: **not_started / blocked by T5**. Make
+  Reports history/readback only, remove the normal Generate action, and hide or
+  redirect Agent Console while its composer remains disabled.
+- **`P36-UPTC-T7` - Compatibility and endpoint deprecation.** Owner: Codex C
+  plus the active frontend owner. Status: **not_started / blocked by T6**.
+  Preserve preview and explicit-generation endpoints only for staged
+  regression/internal compatibility, migrate callers, and retain frozen
+  historical readback without recomputation.
+- **`P36-UPTC-T8` - Architecture/privacy acceptance.** Owners: Codex B and
+  Claude G. Status: **not_started / blocked by T1-T7 implementation**. Recheck
+  command isolation, evidence freeze, retry, persistence recovery, safe polling,
+  and disclosure boundaries before product acceptance.
+- **`P36-UPTC-T9` - Visual/accessibility review.** Owner: Claude B. Status:
+  **not_started / blocked by T5-T6**. Review only the visible workspace and
+  Reports surfaces for hierarchy, responsive behavior, accessibility, neutral
+  failures, and non-advice language.
+- **`P36-UPTC-T10` - Founder acceptance.** Owner: Codex A/founder. Status:
+  **not_started / blocked by all prior slices**. Confirm the one-action flow,
+  specialist-report usefulness, evidence-as-supporting-reference posture,
+  neutral failures, and Reports-library behavior.
+
+- **`P36-T7-REQUEST-4` - Single dominant freshness limitation.** Owner: Codex
+  C. Status: **DONE / committed at `487a7d5`**. The implementation emits one
+  backend-owned dominant limitation for each reviewed analyst role, pins the
+  full reviewed severity/materiality order, and excludes policy-scoped lanes
+  only through the positive marker. The saved scope projection now renders the
+  exact reader disclosure, "Public news and Market Mood are not sourced for
+  this report," while hiding the raw marker. `REQUEST-5` remains held.
+
+- **`P36-T7-TRACK3A-R2` - Fact-slot identity design.** Owner: Claude E. Status:
+  **dependency closed by the activated v2/N4 checkpoint `99d5c4e`**. The active
+  path fails a non-addressable namespace closed before provider dispatch, keeps
+  event identity in normalized frozen evidence, uses opaque request-scoped model
+  references, and preserves historical readback. Broader `REQUEST-5` work
+  remains held.
+
+- **`P36-T7-CALC-ENVELOPE-V2` - Slot and invocation identity.** Owners: Codex B
+  contract; Codex C emission; Claude E projection/resolution. Status: **DONE /
+  activated at `99d5c4e` after Lane A `655d90a` and Lane B hardening
+  `a982e5e`, `4ba0780`, and `5190ab9`**. New calculations can emit exact v2
+  invocation/slot identity; request-scoped opaque
+  `C{calculation}I{invocation}F{fact}` references are allocated and resolved
+  without placing fact keys, tool names, slots, carriers, or argument values in
+  model payloads. Structural
+  v1/non-addressable input fails closed before provider dispatch under
+  `fact_namespace_not_addressable`; response-path reference failures retain the
+  distinct `note_fact_contract` outcome with attributed causes. Historical PM
+  `note_fact_contract` remains readable but is blocked at new-emission and
+  freeze boundaries. The coordinated checkpoint passed the reported full
+  offline backend suite at 2441 passed, 220 skipped, 6 deselected before commit.
+  Contract:
+  `docs/codex-b-architecture/PHASE_36_T7_CALC_ENVELOPE_V2_CONTRACT.md`. Lane A
+  owns exact v1/v2 validation, structured invocation arguments, and deterministic
+  slot emission; Lane B owns slot-preserving projection, structured invocation
+  resolution, and v1 precondition withholding.
+
+- **`P36-T7-DFIG` - Frozen deterministic Calculated Figures.** Owners: Claude E
+  composer, Codex C backend corrections, Codex F reader. Status: **DONE through
+  `ce4de30`, `d2ebdfe`, and `7f1c8d0`**. Calculations run once from frozen
+  evidence, persist their provenance and exact reader Markdown, and are copied
+  on readback without recomputation. The reader performs no calculation,
+  rounding, relabelling, or unit conversion and fails malformed/count-mismatched
+  projections closed. Fact-instance-preserving deduplication keeps role/tool/
+  invocation/slot-distinct rows, collapses exact duplicates, and suppresses
+  conflicts. The current production-shaped synthetic fixture observes 95 rows
+  from 19 results and 17 contributing calculations; this is not a ceiling or
+  model-yield measure. Responsive visual smoke passed at 390, 1024, and 1440px
+  in light/dark themes with no repository changes. Claude H's exact label review
+  remains the gate before a live acceptance run.
+
+- **`P36-T7-LIVE-PREFLIGHT-1` - Offline route-backed acceptance regression.**
+  Owner: Codex C. Status: **DONE / `206e0b9`**. A fake in-process provider and
+  disposable PostgreSQL run proved one bounded generation attempt, terminal
+  role outcomes, frozen v2 provenance, 35 calculated rows from 9 contributing
+  calculations, exact lossy readback, and calculation/provider/evidence/source
+  tripwires. `test_reports.py` passed 56 tests. This authorizes no provider
+  spend; live Gemini still requires Claude H's label gate and explicit founder
+  authorization.
+
+- **`P36-T7-LIVE-MEAS-CARRIER` - Private live-run measurement carrier.** Owner:
+  Codex B contract; future implementation owner unassigned. Status: **DRAFT /
+  blocked on Claude G privacy review; no implementation or live run
+  authorized**. The proposed v1 internal frozen carrier separates deterministic
+  finalization invariants from model-reference yield, preserves per-attempt
+  first-pass/eventual attribution, defines omission as eligible-but-not-selected,
+  and keeps invalid/safety outcomes outside model-yield and omission aggregates.
+  Version 1 intentionally records no role/calculation floor breakdown or
+  thirteen-family histogram. The family aggregate and any metric-name sidecar
+  remain separately held. Contract:
+  `docs/codex-b-architecture/PHASE_36_T7_PRIVATE_LIVE_RUN_MEASUREMENT_CARRIER_CONTRACT.md`.
+
+Independent work remains unaffected: Phase 36 Track 2 evidence content,
+normalized event carriers, REQUEST-4/5, Track 3a event-slot work, current quote
+and EOD freshness, and cost-per-report measurement design. Do not bundle those
+paths or their acceptance gates into P36-UPTC.
+
+## Core Cash Classification Correction
+
+- **`CORE-CASH-1` - Fidelity core-position investigation.** Owners: Codex A
+  product semantics; Codex C code/provider trace; Codex B contract. Status:
+  **DONE 2026-08-10**. Account role, not ticker, determines core cash. The
+  investigation found no reviewed account-specific core marker and traced the
+  original overstatement to treating every `StockPosition` as Stock/ETF; 2A
+  and 2C below record the shipped correction.
+- **`CORE-CASH-2A` - Safe classification and exposure correction.** Owner:
+  Codex C. Status: **DONE / `c0d8eef` plus trust-boundary correction
+  `aa6e28f`**. Historical-compatible carriers and one shared classifier keep
+  confirmed money-market cash equivalents exact-once, exclude them from
+  Stock/ETF exposure, retain true-flagged non-money-market rows in their
+  ordinary bucket, and withhold dependent totals when the relationship is
+  ambiguous. No ticker alone establishes core role. Contract:
+  `docs/codex-b-architecture/CORE_CASH_CLASSIFICATION_CONTRACT.md`.
+- **`CORE-CASH-2B` - Confirmed provider core lane.** Owner: Codex C. Status:
+  **BLOCKED** until a reviewed provider/account field establishes both core role
+  and cash-balance inclusion semantics.
+- **`CORE-CASH-2C` - Account Details reader companion.** Owner: Codex F. Status:
+  **DONE / `dc6203e`**. Nullable totals and backend-owned Other Holdings render
+  without frontend arithmetic, raw status codes, or `NaN`; confirmed core cash
+  is not relabelled as Other Holdings.
+
+- **Account Details selector and imported-account removal.** Status: **DONE**.
+  Commits `520ec32`, `3f3bbdb`, and `8fc41e6` reduce healthy selector cards to
+  backend-owned name/kind with at most one prioritized health state. Removal is
+  intentionally absent from Account Details and lives on the Broker connection
+  page through `7da6827`, `8b1f997`, and `aece2ff`, using only opaque account
+  references and preserving frozen report readback.
 
 ## Coordination Checkpoint
 
@@ -4028,8 +4264,10 @@ Resolved maintenance debt:
 - Economic Awareness frontend expansion: paused unless PM reactivates.
 - Account group/scope management: deferred until Codex A product decision.
 - Runtime public-data tools, private/public MCP, live public web search,
-  report export/share/version comparison, auto-generation after save, and any
-  broker action or execution workflow are deferred.
+  report export/share/version comparison, auto-generation after a standalone
+  save action, and any broker action or execution workflow are deferred. The
+  reviewed P36-UPTC command is a separate one-action orchestration target, not
+  an automatic follow-on to a user-facing save step.
 - Full tax-lot/history reconstruction from transactions: deferred; do not infer
   tax lots from activity/order data without a new reviewed contract.
 

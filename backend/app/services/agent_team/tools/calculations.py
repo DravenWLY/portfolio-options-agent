@@ -932,7 +932,7 @@ def _relationship(value: Decimal, average: Decimal) -> str:
 
 
 def _price(value: Decimal) -> str:
-    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN):f} price units"
+    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN):f} per share"
 
 
 def _latest_facts_by_key(
@@ -1542,7 +1542,7 @@ def _percent(value: Decimal) -> str:
 
 
 def _ratio(value: Decimal) -> str:
-    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN):f} ratio"
+    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN):f}"
 
 
 def _public_section(

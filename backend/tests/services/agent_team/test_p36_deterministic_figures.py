@@ -203,7 +203,7 @@ def test_canonical_invocation_args_keep_identical_rows_distinct() -> None:
 
     rows = p36_deterministic_figure_rows((industry, sector))
 
-    assert rows.count("| Exposure change | exposure bucket | Stock / ETF |") == 2
+    assert rows.count("| Exposure change | Exposure bucket | Stock / ETF |") == 2
 
 
 def test_role_is_part_of_frozen_instance_identity() -> None:

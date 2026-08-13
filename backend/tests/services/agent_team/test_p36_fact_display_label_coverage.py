@@ -21,9 +21,13 @@ computed_ratio_count and quote_vs_latest_completed_close stayed invisible: all
 three are declared and offerable, none of them is bound.
 """
 
+from decimal import Decimal
+
 from tests.services.agent_team import test_p36_calculation_foundation as foundation
 
 from app.services.agent_team.orchestration import tool_mediated_runner as runner
+from app.services.agent_team.orchestration.deterministic_standalone import _CALC_DISPLAY_LABELS
+from app.services.agent_team.tools.calculations import _price, _ratio
 from app.services.agent_team.tools import ToolRequest, default_tool_registry, execute_tool_request
 from app.services.agent_team.tools.envelopes import (
     P36_CALC_SLOT_FACT_KEYS,
@@ -31,9 +35,11 @@ from app.services.agent_team.tools.envelopes import (
 )
 from app.services.reports.display_labels import (
     FACT_DISPLAY_LABELS,
+    P36_CALCULATION_TABLE_LABEL_REPLACEMENTS,
     UNKNOWN_DISPLAY_LABEL,
     _looks_like_internal_token,
     display_label_for_code,
+    p36_instance_display_labels,
 )
 
 
@@ -64,6 +70,41 @@ def test_every_offerable_calculation_fact_key_has_a_reviewed_label() -> None:
 
     unlabeled = sorted(key for key in _declared_slot_fact_keys() if key not in FACT_DISPLAY_LABELS)
     assert not unlabeled, f"declared calculation fact keys with no reviewed display label: {unlabeled}"
+
+
+def test_declared_calculation_fact_keys_have_unique_table_labels() -> None:
+    labels: dict[str, tuple[str, str]] = {}
+    collisions: dict[str, list[tuple[str, str]]] = {}
+    for tool_name, fact_keys in P36_CALC_SLOT_FACT_KEYS.items():
+        heading = _CALC_DISPLAY_LABELS.get(tool_name)
+        replacements = P36_CALCULATION_TABLE_LABEL_REPLACEMENTS.get(heading, {})
+        for fact_key in fact_keys:
+            current = FACT_DISPLAY_LABELS[fact_key]
+            label = replacements.get(current, current)
+            previous = labels.get(label)
+            if previous is not None:
+                collisions.setdefault(label, [previous]).append((tool_name, fact_key))
+            else:
+                labels[label] = (tool_name, fact_key)
+    assert not collisions, f"declared calculation fact keys share table labels: {collisions}"
+
+
+def test_table_context_replacements_keep_calculation_nouns_and_register_distinct() -> None:
+    rows = (
+        {"slot_id": "trade_cash_delta_value", "fact_key": "trade_cash_delta_value", "value_label": "-7000.00 dollars"},
+        {"slot_id": "before_value", "fact_key": "before_value", "value_label": "100.00 dollars"},
+    )
+
+    cash_labels = p36_instance_display_labels("calc_cash_impact", rows, calculation_heading="Cash impact")
+    exposure_labels = p36_instance_display_labels("calc_exposure_delta", rows, calculation_heading="Exposure change")
+
+    assert cash_labels["trade_cash_delta_value"] == "Change in cash from this trade"
+    assert exposure_labels["before_value"] == "Exposure before this trade"
+
+
+def test_price_and_ratio_formatters_change_only_the_reviewed_suffix() -> None:
+    assert _price(Decimal("175")) == "175.00 per share"
+    assert _ratio(Decimal("1.2")) == "1.20"
 
 
 def test_every_track2_bound_fact_key_has_a_reviewed_label() -> None:

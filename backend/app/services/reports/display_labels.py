@@ -332,6 +332,86 @@ FACT_DISPLAY_LABELS: dict[str, str] = {
     "volatility_return_count": "volatility return count",
 }
 
+# Calculated-figures labels are keyed by the table's calculation heading and
+# current Figure text.  The same fact key can appear in another reader context,
+# so these replacements stay on the table path rather than changing the global
+# fact vocabulary.
+P36_CALCULATION_TABLE_LABEL_REPLACEMENTS: dict[str, dict[str, str]] = {
+    "Exposure change": {
+        "exposure bucket": "Exposure bucket",
+        "before value": "Exposure before this trade",
+        "before percentage": "Share of portfolio before",
+        "trade value change": "Change from this trade",
+        "after value": "Exposure after this trade",
+        "after percentage": "Share of portfolio after",
+    },
+    "Concentration metrics": {
+        "largest single-name value": "Largest single company",
+        "largest single-name percentage": "Largest company share of portfolio",
+        "top-three percentage": "Top three share of portfolio",
+        "position count": "Companies counted",
+    },
+    "Cash impact": {
+        "Before this trade": "Cash before this trade",
+        "After this trade": "Cash after this trade",
+        "Cash used by this trade": "Change in cash from this trade",
+    },
+    "Price range and position": {
+        "range latest close": "Latest close",
+        "range high": "Fifty-two-week high",
+        "range low": "Fifty-two-week low",
+        "range position": "Position in fifty-two-week range",
+        "range window start date": "Window starts",
+        "range window end date": "Window ends",
+    },
+    "Moving-average relationships": {
+        "SMA fifty": "Fifty-day average",
+        "SMA two hundred": "Two-hundred-day average",
+        "close versus SMA fifty": "Close versus fifty-day average",
+        "close versus SMA two hundred": "Close versus two-hundred-day average",
+        "Quote versus last completed close": "Quote versus last completed close",
+    },
+    "Drawdown statistics": {
+        "maximum drawdown": "Largest peak-to-trough decline",
+        "drawdown peak date": "Decline began",
+        "drawdown trough date": "Decline bottomed",
+    },
+    "Volatility statistics": {
+        "volatility return count": "Daily returns used",
+    },
+    "Return windows": {
+        "one-week return": "One-week return",
+        "one-month return": "One-month return",
+        "three-month return": "Three-month return",
+        "six-month return": "Six-month return",
+        "one-year return": "One-year return",
+    },
+    "Financial ratios": {
+        "Ratios available": "Ratios available (of 5)",
+        "gross margin": "Gross margin",
+        "operating margin": "Operating margin",
+        "net margin": "Net margin",
+        "free-cash-flow margin": "Free-cash-flow margin",
+        "current ratio": "Current ratio",
+    },
+    "Statement-period change": {
+        "statement metric": "Reported item",
+        "statement current value": "Latest reported",
+        "statement prior value": "Prior reported",
+        "statement absolute change": "Change from prior period",
+        "statement percentage change": "Change from prior period, share",
+        "statement change direction": "Direction versus prior period",
+        "statement current period": "Latest period covers",
+        "statement prior period": "Prior period covers",
+    },
+    "Event-window recency": {
+        "Date": "Event date",
+    },
+    "Freshness inventory": {
+        "dominant limitation": "Dominant limitation",
+    },
+}
+
 DATA_MODE_DISPLAY_LABELS = {mode: mode.replace("_", " ") for mode in TOOL_DATA_MODES}
 EVIDENCE_TIER_DISPLAY_LABELS = {tier: tier.replace("_", " ") for tier in TOOL_EVIDENCE_TIERS}
 TOOL_STATUS_DISPLAY_LABELS = {status: status.replace("_", " ") for status in TOOL_STATUSES}
@@ -419,7 +499,12 @@ P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS: dict[str, str] = {
 P36_CALC_INSTANCE_ORDER_FACT_KEYS: dict[str, str] = {"calc_event_window": "event_date"}
 
 
-def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, object]]) -> dict[str, str]:
+def p36_instance_display_labels(
+    tool_name: str,
+    rows: Iterable[Mapping[str, object]],
+    *,
+    calculation_heading: str | None = None,
+) -> dict[str, str]:
     """Map each v2 calculation slot to a display label qualified by its instance.
 
     display_label_for_code keys on fact_key alone, so a tool that emits the same
@@ -441,6 +526,7 @@ def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, obje
 
     multi_instance = P36_CALC_MULTI_INSTANCE_SLOT_FACT_KEYS.get(tool_name, frozenset())
     descriptor_key = P36_CALC_INSTANCE_DESCRIPTOR_FACT_KEYS.get(tool_name)
+    table_replacements = P36_CALCULATION_TABLE_LABEL_REPLACEMENTS.get(calculation_heading, {})
 
     materialized: list[tuple[str, str, str]] = []
     for row in rows:
@@ -487,6 +573,7 @@ def p36_instance_display_labels(tool_name: str, rows: Iterable[Mapping[str, obje
         base = FACT_DISPLAY_LABELS.get(fact_key)
         if base is None:
             continue
+        base = table_replacements.get(base, base)
         if fact_key not in multi_instance:
             labels[slot_id] = base
             continue

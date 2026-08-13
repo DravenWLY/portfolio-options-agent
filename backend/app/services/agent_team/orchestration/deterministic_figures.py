@@ -75,7 +75,11 @@ def _resolve_p36_figure_rows(
             payload_rows = result.summary_payload.get("value_labels")
             if not isinstance(payload_rows, (tuple, list)):
                 continue
-            labels = p36_instance_display_labels(tool_name, payload_rows)
+            labels = p36_instance_display_labels(
+                tool_name,
+                payload_rows,
+                calculation_heading=calculation_label,
+            )
             for row in payload_rows:
                 if not isinstance(row, dict):
                     continue

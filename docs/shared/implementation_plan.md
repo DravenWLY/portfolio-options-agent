@@ -4182,8 +4182,10 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   conflicts. The current production-shaped synthetic fixture observes 95 rows
   from 19 results and 17 contributing calculations; this is not a ceiling or
   model-yield measure. Responsive visual smoke passed at 390, 1024, and 1440px
-  in light/dark themes with no repository changes. Claude H's exact label review
-  remains the gate before a live acceptance run.
+  in light/dark themes with no repository changes. The DFIG-LABELS table-context
+  label/unit and collision slice is DONE with Claude G PASS; both label gates are
+  clear, and the live-run measurement plan is the last prerequisite before a
+  provider acceptance run.
 
 - **`P36-T7-LIVE-PREFLIGHT-1` - Offline route-backed acceptance regression.**
   Owner: Codex C. Status: **DONE / `206e0b9`**. A fake in-process provider and

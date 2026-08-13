@@ -3571,6 +3571,33 @@ def test_p36_track2_binding_map_is_role_scoped_and_anchor_safe() -> None:
     assert runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[("risk_management_agent", "dominant_limitation")].tool_name != runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[("technical_analyst", "dominant_limitation")].tool_name
 
 
+@pytest.mark.parametrize("role_name", ("fundamentals_analyst", "news_analyst"))
+def test_p36_request4_dominant_limitation_bindings_render_summary_key_alone(role_name: str) -> None:
+    binding = runner._N4_ROLE_FUNCTION_EVIDENCE_BINDINGS[(role_name, "dominant_limitation")]
+    assert binding.tool_name == "calc_freshness_inventory"
+    assert binding.fact_keys == ("dominant_limitation",)
+
+    evidence = _public_calculation_evidence(
+        include_eod=True,
+        include_statement_prior=True,
+        include_macro_prior=True,
+    )
+    result = execute_tool_request(
+        ToolRequest(tool_name=binding.tool_name, requesting_role=role_name),
+        evidence=evidence,
+    )
+    assert any(row["fact_key"] == "dominant_limitation" for row in result.summary_payload["value_labels"])
+    rows = runner._n4_function_table_rows(
+        role_name,
+        (AnalystAtom(function="dominant_limitation", claim_type="evidential", text=_k3_clause(25)),),
+        (result,),
+    )
+    assert len(rows) == 1
+    assert "Primary limitation" in rows[0]
+    assert "Lane freshness" not in rows[0]
+    assert "Input freshness" not in rows[0]
+
+
 def test_p36_track2_renderer_emits_every_available_fact_key_in_reviewed_order() -> None:
     atoms = (AnalystAtom(function="scope_coverage", claim_type="evidential", text=_k3_clause(25)),)
     result = next(item for item in _p36_risk_gate_results() if item.tool_name == "calc_exposure_delta")

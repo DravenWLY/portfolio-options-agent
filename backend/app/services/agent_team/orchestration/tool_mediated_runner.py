@@ -1402,7 +1402,7 @@ _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS: dict[tuple[str, str], _N4EvidenceBinding] =
         "calc_period_change", ("statement_current_period", "statement_prior_period")
     ),
     ("fundamentals_analyst", "dominant_limitation"): _N4EvidenceBinding(
-        "calc_freshness_inventory", ("freshness_inventory_item", "humanized_recency_label")
+        "calc_freshness_inventory", ("dominant_limitation",)
     ),
     ("fundamentals_analyst", "verification"): _N4EvidenceBinding(
         "calc_period_change", ("statement_absolute_change", "statement_percent_change", "statement_change_direction")
@@ -1417,7 +1417,7 @@ _N4_ROLE_FUNCTION_EVIDENCE_BINDINGS: dict[tuple[str, str], _N4EvidenceBinding] =
         "calc_macro_series_change", ("macro_series_label", "macro_current_value", "macro_change_direction", "macro_prior_value")
     ),
     ("news_analyst", "dominant_limitation"): _N4EvidenceBinding(
-        "calc_freshness_inventory", ("freshness_inventory_item", "humanized_recency_label")
+        "calc_freshness_inventory", ("dominant_limitation",)
     ),
     ("news_analyst", "verification"): _N4EvidenceBinding(
         "calc_event_window", ("event_date",)
@@ -1441,7 +1441,9 @@ _N4_TOOL_VALUE_FACT_KEYS: dict[str, frozenset[str]] = {
     "calc_period_change": frozenset({"statement_metric_label", "statement_current_value", "statement_prior_value", "statement_absolute_change", "statement_percent_change", "statement_change_direction", "statement_current_period", "statement_prior_period"}),
     "calc_macro_series_change": frozenset({"macro_series_label", "macro_current_value", "macro_prior_value", "macro_absolute_change", "macro_change_direction", "macro_current_observation", "macro_prior_observation"}),
     "calc_event_window": frozenset({"event_date", "event_name", "event_recency_label", "event_timing_label"}),
-    "calc_freshness_inventory": frozenset({"freshness_inventory_item", "humanized_recency_label"}),
+    "calc_freshness_inventory": frozenset(
+        {"freshness_inventory_item", "humanized_recency_label", "dominant_limitation"}
+    ),
 }
 _N4_CALC_EXEMPTIONS = frozenset({"calc_option_structure", "calc_scenario_exposure"})
 # Presence classes. A key is CONDITIONAL when its emission depends on the data

@@ -15,12 +15,18 @@ from app.schemas.reports import (
     ReportMessageCreate,
     ReportThreadCreate,
     SavedAgentTeamSummaryRead,
+    SavedCurrentQuoteRead,
     SavedDeterministicReviewSummaryRead,
     SavedReviewArtifactCreateRequest,
     SavedReviewArtifactRead,
     SavedReviewReportMetadataRead,
 )
 from app.schemas.trade_review_workspace import ReportScopeMetadataRead
+from app.services.market_data.quote_freeze import (
+    FrozenReviewQuoteInputs,
+    frozen_current_quote_payload,
+    select_review_quote_for_evidence,
+)
 from app.services.pre_trade_checks.admission import REPORT_LIBRARY_TERMINAL_OUTCOMES
 
 
@@ -122,6 +128,8 @@ def record_saved_review_source(
     db: Session,
     user_id: UUID,
     payload: SavedReviewArtifactCreateRequest,
+    *,
+    quote_inputs: FrozenReviewQuoteInputs | None = None,
 ) -> SavedReviewSource | None:
     """Persist a reviewed, sanitized source snapshot for later saved-artifact creation.
 
@@ -135,13 +143,29 @@ def record_saved_review_source(
     if payload.scope_metadata is None or payload.deterministic_summary is None:
         return None
 
+    deterministic_summary = payload.deterministic_summary
+    if quote_inputs is not None:
+        selected_quote = select_review_quote_for_evidence(
+            quote_inputs,
+            expected_symbol=payload.deterministic_summary.symbol_or_underlying,
+        )
+        deterministic_summary = deterministic_summary.model_copy(
+            update={
+                "current_quote": (
+                    SavedCurrentQuoteRead.model_validate(frozen_current_quote_payload(selected_quote))
+                    if selected_quote is not None
+                    else None
+                )
+            }
+        )
+
     generated_at = payload.generated_at or datetime.now(UTC)
     source = SavedReviewSource(
         user_id=user_id,
         source_kind=payload.source_kind,
         source_reference=payload.source_reference,
         scope_metadata_json=payload.scope_metadata.model_dump(mode="json"),
-        deterministic_summary_json=payload.deterministic_summary.model_dump(mode="json"),
+        deterministic_summary_json=deterministic_summary.model_dump(mode="json"),
         agent_summary_json=payload.agent_summary.model_dump(mode="json") if payload.agent_summary is not None else None,
         generated_at=generated_at,
         review_pipeline_label=payload.review_pipeline_label,

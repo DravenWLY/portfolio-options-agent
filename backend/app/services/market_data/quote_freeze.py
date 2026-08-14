@@ -84,6 +84,14 @@ class FrozenCurrentQuote:
     display_rights_classification: DisplayRightsClassification
 
 
+@dataclass(frozen=True)
+class FrozenReviewQuoteInputs:
+    """The separately frozen facts supplied to one review quote selection."""
+
+    live_quote: FrozenCurrentQuote | None
+    previous_completed_close: FrozenCurrentQuote | None
+
+
 def normalize_frozen_current_quote(
     quote: StockQuoteSnapshot,
     *,
@@ -184,6 +192,52 @@ def select_review_quote(
     if live_quote is not None and live_quote.session_state == "open_session":
         return live_quote
     return previous_completed_close
+
+
+def select_review_quote_for_evidence(
+    inputs: FrozenReviewQuoteInputs,
+    *,
+    expected_symbol: str | None,
+) -> FrozenCurrentQuote | None:
+    """Select one frozen review quote only for the validated review instrument."""
+
+    try:
+        normalized_expected_symbol = (expected_symbol or "").strip().upper()
+        if not normalized_expected_symbol:
+            return None
+        for candidate in (inputs.live_quote, inputs.previous_completed_close):
+            if candidate is not None and (
+                not isinstance(candidate.symbol, str)
+                or candidate.symbol.strip().upper() != normalized_expected_symbol
+            ):
+                return None
+        return select_review_quote(
+            live_quote=inputs.live_quote,
+            previous_completed_close=inputs.previous_completed_close,
+        )
+    except ValueError:
+        return None
+
+
+def frozen_current_quote_payload(quote: FrozenCurrentQuote) -> dict[str, object]:
+    """Return the normalized saved shape without exposing provider-only fields."""
+
+    return {
+        "symbol": quote.symbol,
+        "price": format(quote.price, "f"),
+        "currency": quote.currency,
+        "price_basis": quote.price_basis,
+        "observed_at": quote.observed_at,
+        "collected_at": quote.collected_at,
+        "source_label": quote.source_label,
+        "data_mode": quote.data_mode,
+        "provider_status": quote.provider_status,
+        "freshness_status": quote.freshness_status,
+        "session_state": quote.session_state,
+        "session_complete": quote.session_complete,
+        "retention_classification": quote.retention_classification,
+        "display_rights_classification": quote.display_rights_classification,
+    }
 
 
 def frozen_quote_tool_payload(quote: FrozenCurrentQuote) -> dict[str, str | bool]:

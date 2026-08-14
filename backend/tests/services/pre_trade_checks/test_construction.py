@@ -1,5 +1,7 @@
+from dataclasses import replace
 from datetime import UTC, datetime
-from uuid import uuid4
+from decimal import Decimal
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select
@@ -10,6 +12,8 @@ from app.models.report_thread import ReportThread
 from app.models.saved_review_source import SavedReviewSource
 from app.models.user import User
 from app.schemas.pre_trade_checks import PreTradeCheckCommand
+from app.schemas.reports import SavedEvidencePackageRead, SavedReviewArtifactCreateRequest
+from app.services.market_data.quote_freeze import FrozenCurrentQuote, FrozenReviewQuoteInputs
 from app.services.pre_trade_checks import construction
 from app.services.pre_trade_checks.admission import (
     PreTradeCheckPersistenceError,
@@ -17,10 +21,47 @@ from app.services.pre_trade_checks.admission import (
     claim_next_pre_trade_check,
 )
 from app.services.reports.crud import list_report_threads
+from app.services.reports.crud import create_saved_review_artifact, record_saved_review_source
 
 
 _DIGEST_KEY = b"test-only-key"
 _FROZEN_AT = datetime(2026, 8, 14, 12, 0, tzinfo=UTC)
+
+
+def _quote_inputs(*, live_session_state: str = "open_session") -> FrozenReviewQuoteInputs:
+    live = FrozenCurrentQuote(
+        symbol="XYZ",
+        price=Decimal("392.00"),
+        currency="USD",
+        price_basis="as_traded",
+        observed_at=datetime(2026, 8, 14, 15, 30, tzinfo=UTC),
+        collected_at=_FROZEN_AT,
+        source_label="Synthetic frozen quote",
+        data_mode="synthetic",
+        provider_status="available",
+        freshness_status="fresh",
+        session_state=live_session_state,
+        session_complete=False,
+        retention_classification="frozen_review_evidence",
+        display_rights_classification="display_cleared",
+    )
+    previous_close = FrozenCurrentQuote(
+        symbol="XYZ",
+        price=Decimal("388.00"),
+        currency="USD",
+        price_basis="as_traded",
+        observed_at=datetime(2026, 8, 13, 20, 0, tzinfo=UTC),
+        collected_at=_FROZEN_AT,
+        source_label="Synthetic frozen close",
+        data_mode="eod",
+        provider_status="available",
+        freshness_status="fresh",
+        session_state="completed_session",
+        session_complete=True,
+        retention_classification="frozen_review_evidence",
+        display_rights_classification="display_cleared",
+    )
+    return FrozenReviewQuoteInputs(live_quote=live, previous_completed_close=previous_close)
 
 
 def _command() -> PreTradeCheckCommand:
@@ -52,12 +93,19 @@ def _admit(db: Session, suffix: str):
     return user, admission.record
 
 
-def _construct(db: Session, user: User, record: PreTradeCheckRun):
+def _construct(
+    db: Session,
+    user: User,
+    record: PreTradeCheckRun,
+    *,
+    quote_resolver: construction.FrozenReviewQuoteResolver | None = None,
+):
     return construction.construct_next_pre_trade_check(
         db,
         f"t2-worker-{uuid4().hex}",
         now=_FROZEN_AT,
         digest_key=_DIGEST_KEY,
+        quote_resolver=quote_resolver,
     )
 
 
@@ -104,6 +152,82 @@ def test_deterministic_preparation_builds_safe_evidence_without_provider_entry_p
     )
 
 
+@pytest.mark.parametrize(
+    ("quote_inputs", "expected_price"),
+    (
+        (_quote_inputs(live_session_state="open_session"), "392.00"),
+        (_quote_inputs(live_session_state="after_hours"), "388.00"),
+        (_quote_inputs(live_session_state="pre_market"), "388.00"),
+        (FrozenReviewQuoteInputs(live_quote=None, previous_completed_close=None), None),
+        (None, None),
+    ),
+)
+def test_quote_selection_is_frozen_before_uptc_artifact_and_evidence_version(
+    quote_inputs: FrozenReviewQuoteInputs | None,
+    expected_price: str | None,
+) -> None:
+    prepared = construction._prepare(
+        None,
+        uuid4(),
+        _command(),
+        report_reference="svrev_0123456789abcdef0123456789abcdef",
+        thread_title="Synthetic pre-trade review",
+        report_type="pre_trade_check",
+        generated_at=_FROZEN_AT,
+        digest_key=_DIGEST_KEY,
+        quote_inputs=quote_inputs,
+    )
+
+    selected = prepared.artifact.deterministic_summary.current_quote
+    assert (selected.price if selected is not None else None) == expected_price
+    assert prepared.evidence.current_quote == selected
+    assert prepared.version_bundle.evidence_snapshot_version == construction._evidence_snapshot_version(
+        prepared.artifact.scope_metadata,
+        prepared.artifact.deterministic_summary,
+        prepared.artifact.public_evidence,
+        digest_key=_DIGEST_KEY,
+    )
+    artifact_json = prepared.artifact.model_dump(mode="json")
+    assert "live_quote" not in artifact_json
+    assert "previous_completed_close" not in artifact_json
+
+
+def test_distinct_selected_quote_changes_evidence_snapshot_version() -> None:
+    first_inputs = _quote_inputs(live_session_state="open_session")
+    second_inputs = FrozenReviewQuoteInputs(
+        live_quote=replace(first_inputs.live_quote, price=Decimal("393.00")),
+        previous_completed_close=first_inputs.previous_completed_close,
+    )
+    first = construction._prepare(
+        None,
+        uuid4(),
+        _command(),
+        report_reference="svrev_0123456789abcdef0123456789abcdef",
+        thread_title="Synthetic pre-trade review",
+        report_type="pre_trade_check",
+        generated_at=_FROZEN_AT,
+        digest_key=_DIGEST_KEY,
+        quote_inputs=first_inputs,
+    )
+    second = construction._prepare(
+        None,
+        uuid4(),
+        _command(),
+        report_reference="svrev_0123456789abcdef0123456789abcdef",
+        thread_title="Synthetic pre-trade review",
+        report_type="pre_trade_check",
+        generated_at=_FROZEN_AT,
+        digest_key=_DIGEST_KEY,
+        quote_inputs=second_inputs,
+    )
+
+    assert first.artifact.deterministic_summary.current_quote is not None
+    assert second.artifact.deterministic_summary.current_quote is not None
+    assert first.artifact.deterministic_summary.current_quote.price == "392.00"
+    assert second.artifact.deterministic_summary.current_quote.price == "393.00"
+    assert first.version_bundle.evidence_snapshot_version != second.version_bundle.evidence_snapshot_version
+
+
 def test_latest_available_construction_freezes_basis_and_keeps_report_out_of_library(db_session: Session) -> None:
     user, record = _admit(db_session, "success")
 
@@ -134,6 +258,123 @@ def test_latest_available_construction_freezes_basis_and_keeps_report_out_of_lib
     assert thread.saved_artifact_json == result.artifact.model_dump(mode="json")
     assert "price_assumption" not in thread.saved_artifact_json
     assert list_report_threads(db_session, user.id) == []
+
+
+def test_source_freeze_persists_only_selected_quote_and_readback_does_not_select(
+    monkeypatch,
+    db_session: Session,
+) -> None:
+    user = User(display_name="T2 Quote Source", email="t2-quote-source@example.com")
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    prepared = construction._prepare(
+        None,
+        user.id,
+        _command(),
+        report_reference="svrev_abcdef0123456789abcdef0123456789",
+        thread_title="Synthetic quote source",
+        report_type="pre_trade_check",
+        generated_at=_FROZEN_AT,
+        digest_key=_DIGEST_KEY,
+    )
+    payload = SavedReviewArtifactCreateRequest(
+        source_kind="trade_review_workspace",
+        source_reference="trrev_abcdef0123456789abcdef0123456789",
+        title="Synthetic quote source",
+        report_type="pre_trade_check",
+        scope_metadata=prepared.artifact.scope_metadata,
+        deterministic_summary=prepared.artifact.deterministic_summary,
+        generated_at=prepared.artifact.generated_at,
+        limitations=prepared.artifact.limitations,
+        caveat_codes=prepared.artifact.caveat_codes,
+    )
+
+    source = record_saved_review_source(
+        db_session,
+        user.id,
+        payload,
+        quote_inputs=_quote_inputs(live_session_state="after_hours"),
+    )
+
+    assert source is not None
+    assert source.deterministic_summary_json["current_quote"]["price"] == "388.00"
+    assert "live_quote" not in source.deterministic_summary_json
+    assert "previous_completed_close" not in source.deterministic_summary_json
+    artifact = create_saved_review_artifact(db_session, user.id, payload)
+    assert artifact is not None
+    frozen_json = artifact.model_dump(mode="json")
+
+    def fail_if_selection_is_attempted(*args, **kwargs):
+        raise AssertionError("frozen quote selection was attempted during readback")
+
+    monkeypatch.setattr(
+        "app.services.market_data.quote_freeze.select_review_quote_for_evidence",
+        fail_if_selection_is_attempted,
+    )
+    evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
+
+    assert evidence.current_quote is not None
+    assert evidence.current_quote.price == "388.00"
+    assert artifact.model_dump(mode="json") == frozen_json
+
+
+def test_claimed_quote_pair_freezes_source_artifact_and_version_once(
+    monkeypatch,
+    db_session: Session,
+) -> None:
+    user, record = _admit(db_session, "bound-quote")
+    resolver_calls: list[tuple[UUID, str, str]] = []
+
+    def resolve_quote(user_id: UUID, run_reference: str, command: PreTradeCheckCommand):
+        resolver_calls.append((user_id, run_reference, command.symbol or ""))
+        assert command.symbol == "XYZ"
+        return _quote_inputs(live_session_state="after_hours")
+
+    first = _construct(db_session, user, record, quote_resolver=resolve_quote)
+
+    assert first is not None and first.artifact is not None and first.evidence is not None
+    assert resolver_calls == [(user.id, record.run_reference, "XYZ")]
+    assert first.artifact.deterministic_summary.current_quote is not None
+    assert first.artifact.deterministic_summary.current_quote.price == "388.00"
+    assert first.evidence.current_quote == first.artifact.deterministic_summary.current_quote
+    stored = db_session.get(PreTradeCheckRun, record.id)
+    thread = db_session.get(ReportThread, record.report_thread_id)
+    source = db_session.scalar(
+        select(SavedReviewSource).where(
+            SavedReviewSource.user_id == user.id,
+            SavedReviewSource.source_reference == first.artifact.source_reference,
+            SavedReviewSource.deleted_at.is_(None),
+        )
+    )
+    assert stored is not None and thread is not None and source is not None
+    assert source.deterministic_summary_json == first.artifact.deterministic_summary.model_dump(mode="json")
+    assert thread.saved_artifact_json == first.artifact.model_dump(mode="json")
+    expected_version = construction._evidence_snapshot_version(
+        first.artifact.scope_metadata,
+        first.artifact.deterministic_summary,
+        first.artifact.public_evidence,
+        digest_key=_DIGEST_KEY,
+    )
+    assert stored.review_basis_version_bundle_json["evidence_snapshot_version"] == expected_version
+    assert "live_quote" not in first.artifact.model_dump(mode="json")
+    assert "previous_completed_close" not in first.artifact.model_dump(mode="json")
+
+    def fail_if_readback_reconstructs(*args, **kwargs):
+        raise AssertionError("frozen quote construction was attempted during readback")
+
+    monkeypatch.setattr(construction, "build_trade_review_workspace_portfolio_preview", fail_if_readback_reconstructs)
+    monkeypatch.setattr(construction, "select_review_quote_for_evidence", fail_if_readback_reconstructs)
+    second = _construct(
+        db_session,
+        user,
+        record,
+        quote_resolver=lambda *_args: (_ for _ in ()).throw(AssertionError("resolver ran during readback")),
+    )
+
+    assert second is not None and second.artifact is not None and second.evidence is not None
+    assert second.artifact.model_dump(mode="json") == first.artifact.model_dump(mode="json")
+    assert second.evidence.current_quote == first.evidence.current_quote
 
 
 def test_repeated_claim_returns_frozen_basis_without_reconstruction(monkeypatch, db_session: Session) -> None:

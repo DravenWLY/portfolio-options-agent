@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -11,12 +12,15 @@ from app.schemas.reports import (
 from app.services.market_data.eod_history import EodBar, build_market_context_snapshot, normalize_eod_history_rows
 from app.services.market_data.models import StockQuoteSnapshot
 from app.services.market_data.quote_freeze import (
+    FrozenReviewQuoteInputs,
     NyseSessionCalendar,
     classify_bar_completion,
     compare_frozen_quote_to_eod,
     freeze_current_quote_once,
+    frozen_current_quote_payload,
     normalize_frozen_current_quote,
     select_review_quote,
+    select_review_quote_for_evidence,
 )
 from tests.unit.test_report_agent_schemas import _saved_review_artifact
 
@@ -149,6 +153,61 @@ def test_saved_quote_fields_round_trip_and_historical_summary_stays_unavailable(
         caveat_codes=(),
     )
     assert historical.current_quote is None
+
+
+def test_evidence_quote_selection_requires_expected_and_agreeing_symbols() -> None:
+    live = _frozen_quote(session_state="open_session")
+    previous_close = _frozen_quote(session_state="completed_session", session_complete=True)
+
+    assert (
+        select_review_quote_for_evidence(
+            FrozenReviewQuoteInputs(live_quote=live, previous_completed_close=previous_close),
+            expected_symbol="XYZ",
+        )
+        is live
+    )
+    assert (
+        select_review_quote_for_evidence(
+            FrozenReviewQuoteInputs(live_quote=live, previous_completed_close=previous_close),
+            expected_symbol="ABC",
+        )
+        is None
+    )
+    assert (
+        select_review_quote_for_evidence(
+            FrozenReviewQuoteInputs(live_quote=live, previous_completed_close=replace(previous_close, symbol="ABC")),
+            expected_symbol="XYZ",
+        )
+        is None
+    )
+
+
+def test_frozen_evidence_readback_uses_only_the_selected_saved_quote() -> None:
+    selected = _frozen_quote(session_state="open_session")
+    artifact = _saved_review_artifact(
+        deterministic_summary=SavedDeterministicReviewSummaryRead(
+            supported_flow="covered_call",
+            review_flow_label="Covered call",
+            symbol_or_underlying="XYZ",
+            review_actionability_status="analysis_only",
+            actionability_label="Analysis-only review",
+            report_status="generated",
+            caveat_codes=(),
+            current_quote=SavedCurrentQuoteRead.model_validate(frozen_current_quote_payload(selected)),
+        )
+    )
+
+    evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
+
+    assert evidence.current_quote is not None
+    assert evidence.current_quote.observed_at == OBSERVED_AT
+    assert evidence.current_quote.price == "392.00"
+
+
+def test_frozen_evidence_readback_preserves_historical_quote_absence() -> None:
+    evidence = SavedEvidencePackageRead.from_saved_review_artifact(_saved_review_artifact())
+
+    assert evidence.current_quote is None
 
 
 def test_completed_daily_indicators_exclude_explicit_partial_bar() -> None:

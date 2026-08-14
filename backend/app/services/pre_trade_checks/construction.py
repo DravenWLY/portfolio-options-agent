@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import hashlib
 import hmac
 import json
+from collections.abc import Callable
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from app.models.report_thread import ReportThread
 from app.models.saved_review_source import SavedReviewSource
 from app.schemas.pre_trade_checks import PreTradeCheckCommand, PreTradeCheckVersionBundle
 from app.schemas.reports import (
+    SavedCurrentQuoteRead,
     SavedDeterministicReviewSummaryRead,
     SavedEvidencePackageRead,
     SavedPublicEvidencePackageRead,
@@ -38,6 +40,11 @@ from app.schemas.reports import (
 )
 from app.schemas.trade_review_workspace import TradeReviewPortfolioPreviewRequest, TradeReviewWorkspaceRead
 from app.services.pre_trade_checks import admission
+from app.services.market_data.quote_freeze import (
+    FrozenReviewQuoteInputs,
+    frozen_current_quote_payload,
+    select_review_quote_for_evidence,
+)
 from app.services.reports.public_evidence import build_public_evidence_projection
 from app.services.trade_review.frontend_read import build_trade_review_workspace_portfolio_preview
 
@@ -52,6 +59,12 @@ class PreTradeCheckConstructionError(RuntimeError):
 
 class PreTradeCheckWorkerConflict(RuntimeError):
     """The requested worker does not own the private construction lease."""
+
+
+FrozenReviewQuoteResolver = Callable[
+    [UUID, str, PreTradeCheckCommand],
+    FrozenReviewQuoteInputs | None,
+]
 
 
 @dataclass(frozen=True)
@@ -82,6 +95,7 @@ def construct_next_pre_trade_check(
     now: datetime | None = None,
     lease_seconds: int = 120,
     digest_key: bytes | None = None,
+    quote_resolver: FrozenReviewQuoteResolver | None = None,
 ) -> PreTradeCheckConstructionResult | None:
     """Claim one admitted item and construct/freeze it exactly once."""
 
@@ -106,6 +120,7 @@ def construct_next_pre_trade_check(
         worker_id,
         now=now,
         digest_key=digest_key,
+        quote_resolver=quote_resolver,
     )
 
 
@@ -117,6 +132,7 @@ def construct_pre_trade_check(
     *,
     now: datetime | None = None,
     digest_key: bytes | None = None,
+    quote_resolver: FrozenReviewQuoteResolver | None = None,
 ) -> PreTradeCheckConstructionResult:
     """Build deterministic evidence and freeze the existing run/report shell.
 
@@ -135,6 +151,11 @@ def construct_pre_trade_check(
         digest_key=digest_key,
     )
     try:
+        quote_inputs = (
+            quote_resolver(user_id, run_reference, command)
+            if quote_resolver is not None
+            else None
+        )
         prepared = _prepare(
             db,
             user_id,
@@ -144,6 +165,7 @@ def construct_pre_trade_check(
             report_type=report_type,
             generated_at=freeze_time,
             digest_key=digest_key,
+            quote_inputs=quote_inputs,
         )
     except Exception:  # noqa: BLE001 - ordinary preparation failures are fail-closed
         _mark_preparation_failed(db, user_id, run_reference, worker_id, lease_time=now)
@@ -232,6 +254,7 @@ def _prepare(
     report_type: str,
     generated_at: datetime,
     digest_key: bytes | None,
+    quote_inputs: FrozenReviewQuoteInputs | None = None,
 ) -> PreparedPreTradeCheck:
     derived_exposure_sections: list[object] = []
 
@@ -257,9 +280,24 @@ def _prepare(
         caveat_codes=caveat_codes,
         derived_exposure_sections=tuple(derived_exposure_sections),
     )
+    if quote_inputs is not None:
+        selected_quote = select_review_quote_for_evidence(
+            quote_inputs,
+            expected_symbol=_command_review_symbol(command),
+        )
+        deterministic_summary = deterministic_summary.model_copy(
+            update={
+                "current_quote": (
+                    SavedCurrentQuoteRead.model_validate(frozen_current_quote_payload(selected_quote))
+                    if selected_quote is not None
+                    else None
+                )
+            }
+        )
     public_evidence = build_public_evidence_projection(
         symbol_or_underlying=deterministic_summary.symbol_or_underlying,
     )
+
     source_reference = f"trrev_{uuid4().hex}"
     saved_at = generated_at
     artifact = SavedReviewArtifactRead(
@@ -303,6 +341,13 @@ def _prepare(
         evidence=evidence,
         version_bundle=version_bundle,
     )
+
+
+def _command_review_symbol(command: PreTradeCheckCommand) -> str | None:
+    symbol = command.symbol
+    if symbol is None and command.option_leg is not None:
+        symbol = command.option_leg.underlying_symbol
+    return symbol.strip().upper() if isinstance(symbol, str) and symbol.strip() else None
 
 
 def _evidence_snapshot_version(

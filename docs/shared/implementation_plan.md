@@ -4093,13 +4093,11 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   suppression projection and migration 0026 remain uncommitted and intentionally
   held while customer model selection is parked; T1 is closed without restoring
   that slice.
-- **`P36-UPTC-T2` - Deterministic construction and evidence freeze.** Owner:
-  Codex C. Status: **planning unblocked / implementation not_started**. Plan the
-  composition of existing portfolio-backed Trade Review, safe-source, artifact,
-  and evidence-freeze services behind the command without changing calculation,
-  privacy, source-rights, or historical-readback contracts. Before adding any
-  field to PreTradeCheckCommand, restore the held suppression-command projection
-  and migration 0026; do not proceed by changing the historical digest shape.
+- **`P36-UPTC-T2`: PASS.** Deterministic construction and evidence freeze are
+  committed with expiry-aware worker ownership, atomic source/artifact/run
+  freeze, preparation-failure containment, byte-stable frozen readback, and
+  zero provider/source calls. Isolated PostgreSQL verification at committed
+  head 0025: 8 passed, 0 skipped. UPTC-T3 is next.
 - **`P36-UPTC-T3` - Specialist checkpoint orchestration.** Owner: Claude E,
   with Codex C owning the API/DB seam. Status: **not_started / blocked by T2**.
   Add durable provider-attempt start, validated-or-neutral role terminals,

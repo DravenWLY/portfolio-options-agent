@@ -15,13 +15,25 @@ import re
 from time import monotonic
 from typing import Callable, Literal
 
+from pydantic import ValidationError
+
 from app.schemas.reports import (
     SavedAgentTeamRoleSummaryRead,
     SavedAgentTeamSummaryRead,
     SavedEvidencePackageRead,
+    SavedP36LiveRunMeasurementRead,
     SavedToolMediatedRunArtifactRead,
     p36_pm_gate_failure_code,
+    validate_p36_measurement_attempt_joins,
     validate_saved_tool_freeze_payload,
+)
+from app.services.agent_team.orchestration.live_run_measurement import (
+    P36LiveRunMeasurementRecorder,
+    P36LiveRunMeasurementStore,
+    P36ReferenceCounts,
+    p36_build_live_run_measurement,
+    p36_measurement_provider_status_code,
+    p36_reference_counts,
 )
 from app.services.agent_team.llm_clients.contracts import (
     AGENT_TEAM_ROLES,
@@ -377,6 +389,7 @@ def run_tool_mediated_agent_team(
     market_context: MarketContextExecutionContext | None = None,
     report_generated_at: datetime | None = None,
     calculation_prefix: tuple[ToolResult, ...] | None = None,
+    measurement: P36LiveRunMeasurementRecorder | None = None,
 ) -> ToolMediatedRunState:
     catalog = build_evidence_catalog(evidence, registry)
     plan = build_planner_plan(catalog)
@@ -476,6 +489,7 @@ def run_tool_mediated_agent_team(
                     registry=registry,
                     provider=llm_provider,
                     market_context=active_market_context,
+                    measurement=measurement,
                     )
             elif finding.role_name in P36_PUBLIC_ROLE_CALC_TOOL_IDS and p36_public_live_enabled:
                 live_finding, loop_results, loop_runs = _run_p36_public_role_loop(
@@ -485,10 +499,19 @@ def run_tool_mediated_agent_team(
                     registry=registry,
                     provider=llm_provider,
                     market_context=active_market_context,
+                    measurement=measurement,
                     )
             else:
                 p36_findings.append(finding)
                 continue
+            if measurement is not None:
+                # The role-final outcome comes from the finding set the loop
+                # returned -- what the report will actually carry -- and a role
+                # whose ending has no closed code is left unrecorded so the whole
+                # carrier is withheld rather than described inaccurately.
+                role_outcome = _p36_measurement_role_outcome_code(live_finding)
+                if role_outcome is not None:
+                    measurement.record_role_outcome(live_finding.role_name, outcome_code=role_outcome)
             p36_findings.append(live_finding)
             if loop_results:
                 by_role[finding.role_name] = (*by_role.get(finding.role_name, ()), *loop_results)
@@ -743,6 +766,234 @@ class _PmLoopResult:
     gate_failure_code: str | None = None
 
 
+def _record_attempt_measurement(
+    measurement: P36LiveRunMeasurementRecorder | None,
+    role_name: str,
+    attempt_index: int | None,
+    outcome_code: str,
+    *,
+    counts: P36ReferenceCounts | None = None,
+    causes: tuple[tuple[str, int], ...] = (),
+) -> None:
+    """Write one attempt's frozen outcome, when instrumentation is on.
+
+    Every call site is a WRITE. Nothing here returns measured content, so no
+    dispatch, re-ask, retry, gate, routing, recovery, composition or persistence
+    decision downstream can be made to depend on what was measured.
+    """
+
+    if measurement is None or attempt_index is None:
+        return
+    measurement.record_attempt(
+        role_name,
+        attempt_index,
+        outcome_code=outcome_code,
+        counts=counts,
+        fact_contract_failure_counts=causes,
+    )
+
+
+@dataclass
+class _AnalystProviderTurn:
+    """One turn's provider run, frozen once the turn's KIND is known.
+
+    The attempt index is allocated only after the response is classified as
+    note-evaluating, so the provider run carries its final index at construction.
+    Nothing rewrites a frozen record: instrumentation that mutates run state after
+    the fact is instrumentation that can change what the artifact says, and the
+    absence of that write is easier to verify than its correctness.
+
+    A calculation turn freezes with no index. Only a turn that produced a provider
+    run can carry an attempt, which is what makes the attempt/provider-run join
+    total in both directions.
+    """
+
+    response_payload: dict[str, object] | None = None
+    request: LLMProviderRequest | None = None
+    frozen: bool = False
+
+    def freeze_calculation_turn(self, provider_runs: list[ProviderRunMeta]) -> None:
+        """Freeze a turn that only requested calculations. It is not an attempt."""
+
+        self._freeze(provider_runs, None)
+
+    def freeze_note_attempt(
+        self,
+        provider_runs: list[ProviderRunMeta],
+        measurement: P36LiveRunMeasurementRecorder | None,
+        role_name: str,
+    ) -> int | None:
+        """Freeze a note-evaluating turn and return its allocated attempt index.
+
+        Allocation happens only when this call will actually freeze a provider run,
+        so an attempt index never exists without the run it joins to. That matters
+        at the exception sites: a missing-response timeout is handled by the
+        dedicated ``freeze_timeout`` path and is a note-evaluation attempt, while a
+        failure during tool execution arrives after the turn was already frozen as
+        a calculation request. This method returns None rather than minting an
+        index for either case.
+        """
+
+        if self.frozen or self.response_payload is None:
+            return None
+        attempt_index = measurement.begin_attempt(role_name) if measurement is not None else None
+        self._freeze(provider_runs, attempt_index)
+        return attempt_index
+
+    def freeze_timeout(
+        self,
+        provider_runs: list[ProviderRunMeta],
+        measurement: P36LiveRunMeasurementRecorder | None,
+        role_name: str,
+    ) -> int | None:
+        """Freeze the timing-out turn, synthesizing a record only pre-response.
+
+        MEASURE-2 4.4 option B. A pre-response timeout is a note-evaluation attempt
+        that produced no response, so the backend freezes the one record it can
+        stand behind: the request it constructed itself. Nothing is defaulted,
+        estimated, copied from another attempt, or backfilled to satisfy a column
+        -- the response-derived fields stay ABSENT, which is a different claim from
+        zero and the only honest one available.
+
+        The branch order matters. An already-frozen turn synthesizes nothing, so a
+        timeout raised later in the iteration cannot mint a second record for one
+        provider call. A turn that did receive a response freezes THAT response
+        rather than a synthetic stand-in, so the static path stays reachable only
+        from the case section 4.4 authorizes.
+        """
+
+        if self.frozen:
+            return None
+        if self.response_payload is not None:
+            return self.freeze_note_attempt(provider_runs, measurement, role_name)
+        if self.request is None:
+            return None
+        self.frozen = True
+        attempt_index = measurement.begin_attempt(role_name) if measurement is not None else None
+        provider_runs.append(_pre_response_timeout_provider_run(self.request, attempt_index))
+        return attempt_index
+
+    def _freeze(self, provider_runs: list[ProviderRunMeta], attempt_index: int | None) -> None:
+        if self.frozen or self.response_payload is None:
+            return
+        self.frozen = True
+        provider_runs.append(
+            _provider_run_meta(self.response_payload, fallback_request=self.request, attempt_index=attempt_index)
+        )
+
+
+def _pre_response_timeout_provider_run(
+    request: LLMProviderRequest,
+    attempt_index: int | None,
+) -> ProviderRunMeta:
+    """The one record a pre-response timeout can honestly freeze (MEASURE-2 4.4).
+
+    Every field here is BACKEND-OWNED request context. is_mock is read from the
+    request's provider identity rather than from a response that does not exist:
+    the reviewed mock client is the one the backend names "mock", and inferring it
+    from anything else would be guessing at what the absent response would have
+    said.
+
+    tokens_in, tokens_out, estimated_cost and model_chain_position stay None and
+    attempted_models stays empty because the call produced no such facts. A zero
+    would read as a measured zero, and a value copied from a neighbouring run would
+    attribute another call's cost to this one.
+
+    Authorized for the pre-response timeout path ONLY. It is not a template for
+    synthesizing provider runs for any other exception, missing response, or
+    historical artifact.
+    """
+
+    return ProviderRunMeta(
+        role_name=request.role_name,
+        provider=request.provider,
+        model=request.model,
+        prompt_version=request.prompt_version,
+        status="provider_timeout",
+        tokens_in=None,
+        tokens_out=None,
+        estimated_cost=None,
+        is_mock=request.provider == "mock",
+        model_chain_position=None,
+        attempted_models=(),
+        attempt_index=attempt_index,
+    )
+
+
+def _n4_attempt_reference_counts(
+    role_name: str,
+    role_results: tuple[ToolResult, ...],
+    note: AnalystNote | None,
+    *,
+    accepted: bool,
+) -> P36ReferenceCounts | None:
+    """Observe one attempt's funnel from the objects the request was built from.
+
+    The offered set is rebuilt by the SAME pure functions that built the envelope,
+    over the same frozen role results, so this observes the offer rather than
+    approximating it. Nothing is executed, requested, or fetched.
+
+    Returns None when the offer cannot be observed. That withholds the carrier
+    instead of recording zeroes, because zero eligible facts and an unobservable
+    offer are different statements and only one of them would be true.
+    """
+
+    try:
+        offered = n4_offered_facts(role_name, role_results, n4_role_request_alias_registry(role_results))
+        submitted = tuple(
+            reference for atom in (note.atoms if note is not None else ()) for reference in atom.fact_references
+        )
+        resolved = frozenset(
+            reference
+            for reference in set(submitted)
+            if reference in offered
+            and n4_reference_availability_cause((offered[reference],), role_results) is None
+        )
+    except Exception:  # noqa: BLE001 - observation must never reach the loop
+        return None
+    return p36_reference_counts(
+        eligible_refs=frozenset(offered),
+        submitted_refs=submitted,
+        resolved_refs=resolved,
+        accepted=accepted,
+    )
+
+
+def _p36_measurement_role_outcome_code(finding_set: RoleFindingSet) -> str | None:
+    """The role-final outcome, read from what the role actually concluded.
+
+    The FINAL FINDING SET is the authority, not the last attempt: a role can end on
+    a wall-clock or budget boundary after its last provider response, and reporting
+    that response as the role's conclusion would describe an outcome the report
+    never carried.
+
+    An unmapped state returns None, which withholds the whole carrier. That is
+    deliberate -- a role whose ending has no closed code cannot be described, and
+    substituting the nearest code would freeze an outcome that did not happen.
+    """
+
+    if finding_set.analysis_status == "accepted":
+        return "accepted"
+    # A note failure code is the most specific thing known about the ending and
+    # covers both the content-contract family and the structural precondition.
+    if finding_set.analyst_note_failure_code is not None:
+        return finding_set.analyst_note_failure_code
+    if finding_set.analysis_status in {"no_evidence", "note_incomplete_response"}:
+        return finding_set.analysis_status
+    if finding_set.analysis_status == "provider_unavailable":
+        for code in ("provider_timeout", "provider_auth_error", "rate_limited", "quota_exceeded"):
+            if f"live_provider_{code}" in finding_set.warning_codes:
+                return code
+        return "skipped" if finding_set.role_status == "skipped" else "provider_unavailable"
+    if "live_provider_safety_fallback" in finding_set.warning_codes:
+        # Residual: the loop ended without the model establishing an analyzable
+        # note. Excluded from every model denominator by its class.
+        return "failed"
+    if finding_set.analysis_status == "withheld_by_review":
+        return "safety_validation_failed"
+    return None
+
+
 def _run_p36_risk_loop(
     deterministic: RoleFindingSet,
     initial_results: tuple[ToolResult, ...],
@@ -751,9 +1002,11 @@ def _run_p36_risk_loop(
     registry: dict[str, ToolRegistryEntry],
     provider: LLMProvider,
     market_context: MarketContextExecutionContext,
+    measurement: P36LiveRunMeasurementRecorder | None = None,
 ) -> tuple[RoleFindingSet, tuple[ToolResult, ...], tuple[ProviderRunMeta, ...]]:
     """Run the bounded, backend-mediated P36 Risk loop without tool bindings."""
 
+    role_name = deterministic.role_name
     if deterministic.role_status == "skipped" or not deterministic.findings:
         return _k3_no_evidence(deterministic), (), ()
     # Track 3 requires a v2 calculation envelope. Guard BEFORE request
@@ -799,6 +1052,12 @@ def _run_p36_risk_loop(
             return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
         role_results = (*initial_results, *loop_results)
         request: LLMProviderRequest | None = None
+        # The turn holds this iteration's provider run until its KIND is known, so
+        # the attempt index is final when the run is constructed and no frozen
+        # record is ever rewritten. The index is never derived from tuple position,
+        # role order, provider output, a request id or model text.
+        turn = _AnalystProviderTurn()
+        attempt_index: int | None = None
         try:
             request = _p36_risk_provider_request(
                 role_results,
@@ -811,13 +1070,32 @@ def _run_p36_risk_loop(
             reserved_tokens += request.max_tokens
             if reserved_tokens > P36_RISK_TOKEN_CEILING:
                 return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+            # Held BEFORE the call so a pre-response timeout still has the request
+            # the backend constructed. It is the only thing that path can freeze.
+            turn.request = request
             response = provider.complete(request)
             response_payload = _provider_response_payload(response)
-            provider_runs.append(_provider_run_meta(response_payload, fallback_request=request))
+            turn.response_payload = response_payload
             status = str(response_payload.get("status") or "failed")
             if status != "ok":
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    p36_measurement_provider_status_code(status),
+                    counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+                )
                 return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
             if response_payload.get("finish_reason") == "length":
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    "note_incomplete_response",
+                    counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+                )
                 return _k3_incomplete_response(deterministic), tuple(loop_results), tuple(provider_runs)
             content = str(response_payload.get("content_markdown") or "").strip()
             tool_requests, note, parse_failure, parse_cause = _parse_p36_analyst_response_with_failure(content)
@@ -826,9 +1104,26 @@ def _run_p36_risk_loop(
                 # model would be asked to retry against the same offered set with
                 # no new information, and a re-ask is exactly how an ungrounded
                 # second attempt gets accepted in place of a grounded first one.
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    _N4_FACT_CONTRACT_WITHHELD_CODE,
+                    counts=_n4_attempt_reference_counts(role_name, role_results, note, accepted=False),
+                    causes=((parse_cause, 1),),
+                )
                 withheld, _code = _n4_fact_contract_withheld(deterministic, parse_cause)
                 return withheld, tuple(loop_results), tuple(provider_runs)
             if parse_failure is not None:
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    parse_failure,
+                    counts=_n4_attempt_reference_counts(role_name, role_results, note, accepted=False),
+                )
                 build_analyst_note_diagnostic(
                     role_name=deterministic.role_name,
                     attempt_index=iteration,
@@ -853,10 +1148,24 @@ def _run_p36_risk_loop(
                     tuple(provider_runs),
                 )
             if note is not None:
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
                 completed, recovery_code = _complete_k3_analyst_note_with_outcome(
                     deterministic,
                     note,
                     role_results,
+                )
+                _record_note_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    completed=completed,
+                    recovery_code=recovery_code,
+                    counts=_n4_attempt_reference_counts(
+                        role_name,
+                        role_results,
+                        note,
+                        accepted=completed.analysis_status == "accepted",
+                    ),
                 )
                 if recovery_code == _N4_FACT_CONTRACT_WITHHELD_CODE:
                     # Contract 7: no provider re-ask for a fact-contract failure.
@@ -873,6 +1182,7 @@ def _run_p36_risk_loop(
                     tuple(loop_results),
                     tuple(provider_runs),
                 )
+            turn.freeze_calculation_turn(provider_runs)
             if iteration == provider_call_cap:
                 return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
             executed = 0
@@ -904,14 +1214,84 @@ def _run_p36_risk_loop(
             if consecutive_refusals >= 2:
                 return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
         except TimeoutError:
+            # MEASURE-2 4.4 option B. A pre-response timeout freezes one static
+            # request-backed provider run and one attempt joined to it, so the
+            # timing-out call is auditable instead of vanishing from both the
+            # artifact and the measurement.
+            _record_attempt_measurement(
+                measurement,
+                role_name,
+                turn.freeze_timeout(provider_runs, measurement, role_name),
+                "provider_timeout",
+                counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+            )
             return _live_provider_fallback(deterministic, "provider_timeout"), tuple(loop_results), tuple(provider_runs)
         except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
+            # The response could not be read as the contract's shape. That is
+            # response formatting, not provider capacity, and 4.5 keeps the two in
+            # separate populations precisely so a formatting defect is never counted
+            # as the provider being down.
+            _record_attempt_measurement(
+                measurement,
+                role_name,
+                turn.freeze_note_attempt(provider_runs, measurement, role_name),
+                "invalid_response",
+                counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+            )
             return _live_provider_fallback(
                 deterministic,
                 "safety_fallback",
                 eval_flag="live_provider_validation_failed",
             ), tuple(loop_results), tuple(provider_runs)
     return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+
+
+def _record_note_attempt_measurement(
+    measurement: P36LiveRunMeasurementRecorder | None,
+    role_name: str,
+    attempt_index: int | None,
+    *,
+    completed: RoleFindingSet,
+    recovery_code: str | None,
+    counts: P36ReferenceCounts | None,
+) -> None:
+    """Record the outcome of an attempt that produced a note.
+
+    The composed result is the authority on what happened to the note, so the code
+    comes from it rather than from the loop's control flow: a note that passed every
+    content gate and was then stopped by the section safety gate is a
+    ``safety_validation_failed`` observation, and calling it a content-contract
+    failure would put a safety stop into the model-content population.
+    """
+
+    if measurement is None or attempt_index is None:
+        return
+    if completed.analysis_status == "accepted":
+        outcome_code = "accepted"
+    elif recovery_code is not None:
+        outcome_code = recovery_code
+    elif completed.analyst_note_failure_code is not None:
+        outcome_code = completed.analyst_note_failure_code
+    else:
+        outcome_code = "safety_validation_failed"
+    causes: tuple[tuple[str, int], ...] = ()
+    if outcome_code == _N4_FACT_CONTRACT_WITHHELD_CODE:
+        try:
+            causes = tuple(
+                (str(entry["cause"]), int(entry["count"])) for entry in completed.fact_contract_failure_counts
+            )
+        except Exception:  # noqa: BLE001 - reading the run's own record must not reach the loop
+            # An unattributable cause loses the carrier at assembly, which is the
+            # correct outcome; what it must not do is change the note's fate.
+            causes = ()
+    _record_attempt_measurement(
+        measurement,
+        role_name,
+        attempt_index,
+        outcome_code,
+        counts=counts,
+        causes=causes,
+    )
 
 
 def _p36_risk_provider_request(
@@ -1007,6 +1387,7 @@ def _run_p36_public_role_loop(
     registry: dict[str, ToolRegistryEntry],
     provider: LLMProvider,
     market_context: MarketContextExecutionContext,
+    measurement: P36LiveRunMeasurementRecorder | None = None,
 ) -> tuple[RoleFindingSet, tuple[ToolResult, ...], tuple[ProviderRunMeta, ...]]:
     """Run one sequential, bounded public-analyst loop over frozen evidence."""
 
@@ -1054,6 +1435,11 @@ def _run_p36_public_role_loop(
             return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
         role_results = (*initial_results, *loop_results)
         request: LLMProviderRequest | None = None
+        # The turn holds this iteration's provider run until its KIND is known, so
+        # the attempt index is final when the run is constructed and no frozen
+        # record is ever rewritten.
+        turn = _AnalystProviderTurn()
+        attempt_index: int | None = None
         try:
             request = _p36_public_provider_request(
                 role_name,
@@ -1067,21 +1453,57 @@ def _run_p36_public_role_loop(
             reserved_tokens += request.max_tokens
             if reserved_tokens > P36_PUBLIC_TOKEN_CEILING:
                 return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+            # Held BEFORE the call so a pre-response timeout still has the request
+            # the backend constructed.
+            turn.request = request
             response_payload = _provider_response_payload(provider.complete(request))
-            provider_runs.append(_provider_run_meta(response_payload, fallback_request=request))
+            turn.response_payload = response_payload
             status = str(response_payload.get("status") or "failed")
             if status != "ok":
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    p36_measurement_provider_status_code(status),
+                    counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+                )
                 return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
             if response_payload.get("finish_reason") == "length":
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    "note_incomplete_response",
+                    counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+                )
                 return _k3_incomplete_response(deterministic), tuple(loop_results), tuple(provider_runs)
             tool_requests, note, parse_failure, parse_cause = _parse_p36_analyst_response_with_failure(
                 str(response_payload.get("content_markdown") or "").strip()
             )
             if parse_failure == _N4_FACT_CONTRACT_WITHHELD_CODE and parse_cause is not None:
                 # Contract 7: no provider re-ask for a fact-contract failure.
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    _N4_FACT_CONTRACT_WITHHELD_CODE,
+                    counts=_n4_attempt_reference_counts(role_name, role_results, note, accepted=False),
+                    causes=((parse_cause, 1),),
+                )
                 withheld, _code = _n4_fact_contract_withheld(deterministic, parse_cause)
                 return withheld, tuple(loop_results), tuple(provider_runs)
             if parse_failure is not None:
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
+                _record_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    parse_failure,
+                    counts=_n4_attempt_reference_counts(role_name, role_results, note, accepted=False),
+                )
                 build_analyst_note_diagnostic(
                     role_name=role_name,
                     attempt_index=iteration,
@@ -1106,10 +1528,24 @@ def _run_p36_public_role_loop(
                     tuple(provider_runs),
                 )
             if note is not None:
+                attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
                 completed, recovery_code = _complete_k3_analyst_note_with_outcome(
                     deterministic,
                     note,
                     role_results,
+                )
+                _record_note_attempt_measurement(
+                    measurement,
+                    role_name,
+                    attempt_index,
+                    completed=completed,
+                    recovery_code=recovery_code,
+                    counts=_n4_attempt_reference_counts(
+                        role_name,
+                        role_results,
+                        note,
+                        accepted=completed.analysis_status == "accepted",
+                    ),
                 )
                 if recovery_code == _N4_FACT_CONTRACT_WITHHELD_CODE:
                     # Contract 7: no provider re-ask for a fact-contract failure.
@@ -1126,6 +1562,7 @@ def _run_p36_public_role_loop(
                     tuple(loop_results),
                     tuple(provider_runs),
                 )
+            turn.freeze_calculation_turn(provider_runs)
             if iteration == P36_PUBLIC_MAX_PROVIDER_CALLS:
                 return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
             executed = 0
@@ -1159,8 +1596,26 @@ def _run_p36_public_role_loop(
             if consecutive_refusals >= 2:
                 return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
         except TimeoutError:
+            # MEASURE-2 4.4 option B, identical to the risk loop: one static
+            # request-backed provider run and one attempt joined to it.
+            _record_attempt_measurement(
+                measurement,
+                role_name,
+                turn.freeze_timeout(provider_runs, measurement, role_name),
+                "provider_timeout",
+                counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+            )
             return _live_provider_fallback(deterministic, "provider_timeout"), tuple(loop_results), tuple(provider_runs)
         except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
+            # Response formatting, not provider capacity: 4.5 keeps them in separate
+            # populations so neither is read as the other.
+            _record_attempt_measurement(
+                measurement,
+                role_name,
+                turn.freeze_note_attempt(provider_runs, measurement, role_name),
+                "invalid_response",
+                counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
+            )
             return _live_provider_fallback(
                 deterministic,
                 "safety_fallback",
@@ -3131,6 +3586,7 @@ def _provider_run_meta(
     *,
     fallback_request: LLMProviderRequest | None,
     fallback_status: str | None = None,
+    attempt_index: int | None = None,
 ) -> ProviderRunMeta | None:
     if response_payload is None and fallback_request is None:
         return None
@@ -3165,6 +3621,10 @@ def _provider_run_meta(
         is_mock=bool((response_payload or {}).get("is_mock", False)),
         model_chain_position=chain_position,
         attempted_models=attempted_models,
+        # Backend-owned. It is passed in from the attempt that started this call,
+        # never read back out of the provider response -- a provider-supplied
+        # identifier would let model output choose which attempt it joined to.
+        attempt_index=attempt_index,
     )
 
 
@@ -3299,6 +3759,7 @@ def build_tool_mediated_agent_team_summary(
     p36_public_live_enabled: bool = False,
     p36_pm_live_enabled: bool = False,
     market_context: MarketContextExecutionContext | None = None,
+    measure_live_run: bool = False,
 ) -> SavedAgentTeamSummaryRead:
     generated_at = report_generated_at or _now_utc()
     if evidence.actionability.review_actionability_status.startswith("blocked_"):
@@ -3332,6 +3793,12 @@ def build_tool_mediated_agent_team_summary(
         calculation_prefix = (
             None if live_lane_enabled else build_p36_calculation_prefix(evidence, registry=active_registry)
         )
+        # Keep the owning store at the composition boundary and hand only its
+        # write-only recorder to the bounded analyst loops.  The loops must not
+        # receive the store: assembly reads the store exactly once after the run,
+        # while recorder failures remain fail-safe and cannot affect report flow.
+        measurement_store = P36LiveRunMeasurementStore() if measure_live_run else None
+        measurement = measurement_store.recorder() if measurement_store is not None else None
         run_state = run_tool_mediated_agent_team(
             evidence,
             registry=active_registry,
@@ -3344,13 +3811,36 @@ def build_tool_mediated_agent_team_summary(
             market_context=market_context,
             report_generated_at=generated_at,
             calculation_prefix=calculation_prefix,
+            measurement=measurement,
         )
-        payload = _summary_payload_from_run_state(run_state, evidence, report_generated_at=generated_at)
         # Composed from whatever calculation results the run actually produced --
         # seeded on the deterministic path, baseline-executed on live paths. The
         # composer is a pure function of ToolResults, so both paths yield the same
         # section without either one depending on how the results got there.
-        payload["deterministic_figures"] = _p36_deterministic_figures_carrier(tuple(run_state.tool_results))
+        figures = _p36_deterministic_figures_carrier(tuple(run_state.tool_results))
+        # MEASURE-2 section 6: the floor is taken from the SAME composition that
+        # produced the frozen figures, in the same breath, so the witness cannot
+        # disagree with the thing it witnesses.
+        carrier = None
+        if measurement_store is not None:
+            # Measurement is audit material, never product work. Keep carrier
+            # assembly outside the product-failure boundary: a defect while
+            # freezing the private witness must leave the completed run intact
+            # and merely make that run ineligible for measurement acceptance.
+            try:
+                carrier = p36_build_live_run_measurement(
+                    measurement_store,
+                    floor_eligible_figure_count=int(figures["figure_row_count"]),  # type: ignore[arg-type]
+                )
+            except Exception:  # noqa: BLE001 - instrumentation must never fail a report
+                carrier = None
+        payload = _summary_payload_from_run_state(
+            run_state,
+            evidence,
+            report_generated_at=generated_at,
+            live_run_measurement=carrier,
+        )
+        payload["deterministic_figures"] = figures
         return _validate_or_fallback(payload, evidence, report_generated_at=generated_at)
     except (TypeError, ValueError):
         return _validate_or_fallback(
@@ -3370,6 +3860,7 @@ def build_tool_mediated_agent_team_summary_from_provider_resolution(
     p36_public_live_enabled: bool = False,
     p36_pm_live_enabled: bool = False,
     market_context: MarketContextExecutionContext | None = None,
+    measure_live_run: bool = False,
 ) -> SavedAgentTeamSummaryRead:
     """Build a tool-mediated summary using the reviewed provider-factory seam.
 
@@ -3391,6 +3882,7 @@ def build_tool_mediated_agent_team_summary_from_provider_resolution(
         p36_public_live_enabled=p36_public_live_enabled and live_enabled,
         p36_pm_live_enabled=p36_pm_live_enabled and live_enabled,
         market_context=market_context,
+        measure_live_run=measure_live_run,
     )
 
 
@@ -3801,6 +4293,7 @@ def _summary_payload_from_run_state(
     evidence: SavedEvidencePackageRead,
     *,
     report_generated_at: datetime,
+    live_run_measurement: SavedP36LiveRunMeasurementRead | None = None,
 ) -> dict:
     role_summaries = tuple(_role_summary_from_findings(item) for item in run_state.audited_findings)
     synthesis_refs = _synthesis_evidence_references(run_state.audited_findings)
@@ -3822,6 +4315,7 @@ def _summary_payload_from_run_state(
         synthesis_refs=synthesis_refs,
         warning_codes=warning_codes,
         frozen_at=report_generated_at,
+        live_run_measurement=live_run_measurement,
     )
     return {
         "run_status": run_status,
@@ -3846,7 +4340,25 @@ def _tool_run_artifact_payload(
     synthesis_refs: tuple[str, ...],
     warning_codes: tuple[str, ...],
     frozen_at: datetime,
+    live_run_measurement: SavedP36LiveRunMeasurementRead | None = None,
 ) -> SavedToolMediatedRunArtifactRead:
+    # MEASURE-2 section 9. A carrier that does not join cleanly to the frozen
+    # provider runs is OMITTED, and the report freezes unchanged around the hole.
+    # Measurement is audit material about a report; it is never a reason to fail
+    # one, and a run that loses its carrier merely becomes ineligible for
+    # measurement acceptance.
+    measurement = live_run_measurement
+    if measurement is not None:
+        try:
+            validate_p36_measurement_attempt_joins(measurement, run_state.provider_runs)
+        except (ValidationError, ValueError, TypeError):
+            measurement = None
+    provider_runs = tuple(asdict(provider_run) for provider_run in run_state.provider_runs)
+    if measurement is None:
+        # An attempt index with no carrier joins to nothing. Dropping the carrier
+        # drops the indices with it rather than freezing a pointer into an empty
+        # room.
+        provider_runs = tuple({**provider_run, "attempt_index": None} for provider_run in provider_runs)
     return SavedToolMediatedRunArtifactRead(
         artifact_schema_version=(
             P36_ARTIFACT_SCHEMA_VERSION
@@ -3866,7 +4378,8 @@ def _tool_run_artifact_payload(
         tool_results=tuple(_frozen_tool_result(result) for result in run_state.tool_results),
         audited_findings=tuple(_frozen_finding_set(finding_set) for finding_set in run_state.audited_findings),
         auditor=asdict(run_state.auditor),
-        provider_runs=tuple(asdict(provider_run) for provider_run in run_state.provider_runs),
+        provider_runs=provider_runs,
+        live_run_measurement=measurement,
         pm_synthesis=asdict(run_state.pm_synthesis) if run_state.pm_synthesis is not None else None,
         pm_fallback_reason=run_state.pm_fallback_reason,  # type: ignore[arg-type]
         # NEW EMISSION passes the runtime boundary here, at the freeze site.

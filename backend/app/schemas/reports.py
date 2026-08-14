@@ -1,8 +1,8 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import re
-from collections.abc import Mapping
-from typing import Any, Literal, get_args
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, Protocol, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -123,6 +123,78 @@ P36PmGateFailureCode = Literal[
     "evidence_reference_blocked",
     "read_contract_validation_blocked",
 ]
+# MEASURE-2 section 2. The closed four-role set the private measurement carrier
+# covers. Portfolio Manager synthesis is NOT model-reference yield: PM health and
+# cost stay in the provider-run and PM outcome fields that already carry them.
+P36MeasuredAnalystRole = Literal[
+    "risk_management_agent",
+    "technical_analyst",
+    "fundamentals_analyst",
+    "news_analyst",
+]
+# The reviewed role order, taken from the Literal itself so the two cannot drift.
+P36_MEASURED_ANALYST_ROLE_ORDER: tuple[str, ...] = get_args(P36MeasuredAnalystRole)
+# MEASURE-2 section 4. One closed union with four classes. The persisted value is
+# ONE code -- not a free-form status plus an inferred explanation -- because the
+# class an outcome belongs to decides which denominator may ever contain it, and
+# a reader who has to infer the class from prose will infer it differently.
+P36MeasurementOutcomeCode = Literal[
+    # 4.1 successful model outcome.
+    "accepted",
+    # 4.2 model response and content-contract outcomes.
+    "note_unparseable",
+    "note_field_empty",
+    "note_redundancy_floor",
+    "note_fact_contract",
+    "note_clause_punctuation",
+    "note_verify_form",
+    "no_facts_number",
+    "no_facts_date",
+    "no_facts_identity",
+    "no_facts_internal_token",
+    "no_facts_markup",
+    "no_facts_vocabulary",
+    "advice_boundary",
+    "length_below_window",
+    "length_above_window",
+    "note_incomplete_response",
+    # 4.3 structural pre-dispatch outcomes. These may be role-final with no
+    # provider attempt at all; they are not model behaviour and never enter a
+    # model-yield denominator.
+    "no_evidence",
+    "fact_namespace_not_addressable",
+    # 4.4 provider/run-health outcomes, excluded from model-behaviour denominators.
+    "skipped",
+    "failed",
+    "rate_limited",
+    "quota_exceeded",
+    "provider_timeout",
+    "provider_auth_error",
+    "provider_unavailable",
+    # 4.5 invalid/safety response outcomes. Their own population and their own
+    # denominator line: neither is a content-gate observation, and neither may be
+    # merged into provider-capacity counts.
+    "invalid_response",
+    "safety_validation_failed",
+]
+P36_MEASUREMENT_STRUCTURAL_OUTCOME_CODES: frozenset[str] = frozenset(
+    {"no_evidence", "fact_namespace_not_addressable"}
+)
+P36_MEASUREMENT_RUN_HEALTH_OUTCOME_CODES: frozenset[str] = frozenset(
+    {
+        "skipped",
+        "failed",
+        "rate_limited",
+        "quota_exceeded",
+        "provider_timeout",
+        "provider_auth_error",
+        "provider_unavailable",
+    }
+)
+P36_MEASUREMENT_INVALID_RESPONSE_OUTCOME_CODES: frozenset[str] = frozenset(
+    {"invalid_response", "safety_validation_failed"}
+)
+P36_MEASUREMENT_CONTRACT_VERSION = "p36_live_run_measurement_v1"
 SavedEvidenceAvailability = Literal["available", "limited", "not_available", "not_reviewed", "not_applicable"]
 SavedPublicEvidenceRightsStatus = Literal["reviewed", "internal_demo_only", "not_reviewed"]
 SavedPublicEvidenceFreshnessCategory = Literal["fresh", "stale", "unknown", "not_available", "not_reviewed"]
@@ -206,6 +278,57 @@ def _raise_normalized_event_carrier_error(message: str) -> None:
             }
         ],
     )
+
+
+_P36_MEASUREMENT_ERROR_TITLE = "SavedP36LiveRunMeasurementRead"
+_P36_MEASUREMENT_ERROR_PREFIX = "p36 live-run measurement carrier"
+
+
+def _raise_p36_measurement_error(detail: str) -> None:
+    """Raise a STATIC, input-free measurement-carrier failure (MEASURE-2 8).
+
+    A plain ``raise ValueError`` inside a validator is re-wrapped by Pydantic with
+    ``input`` attached, so the failing counts, role, attempt index and outcome code
+    are echoed back through ``str()``, ``errors(include_input=True)`` and
+    ``json(include_input=True)``. That turns an audit-only structure into a leak
+    surface on every failure path, which is exactly the state a private carrier
+    must not have. A pre-built ValidationError carries ``input=None`` through every
+    enclosing boundary instead, at any nesting depth.
+
+    The detail says which rule failed. It never says what the value was.
+    """
+
+    message = f"{_P36_MEASUREMENT_ERROR_PREFIX}: {detail}"
+    raise ValidationError.from_exception_data(
+        _P36_MEASUREMENT_ERROR_TITLE,
+        [
+            {
+                "type": "value_error",
+                "loc": (),
+                "msg": message,
+                "input": None,
+                "ctx": {"error": ValueError(message)},
+            }
+        ],
+    )
+
+
+def is_p36_measurement_carrier_error(error: Exception) -> bool:
+    """Whether this failure came from the measurement carrier (MEASURE-2 8).
+
+    Error containment must preserve the FAILING BOUNDARY'S IDENTITY. An enclosing
+    artifact that also holds normalized event identities must not relabel a carrier
+    defect as an identity failure: the identity-redaction retry would swallow the
+    real cause, and the reader of that error would go looking in the wrong module.
+    """
+
+    if isinstance(error, ValidationError):
+        return any(
+            str(item.get("msg", "")).startswith(f"Value error, {_P36_MEASUREMENT_ERROR_PREFIX}")
+            or str(item.get("msg", "")).startswith(_P36_MEASUREMENT_ERROR_PREFIX)
+            for item in error.errors(include_input=False)
+        )
+    return str(error).startswith(_P36_MEASUREMENT_ERROR_PREFIX)
 
 
 _REDACTED_EVENT_IDENTITY_TOKEN = "[redacted-event-identity]"
@@ -335,6 +458,11 @@ def _raise_redacted_event_identity_validation_error(value: object, handler: Any)
 
 
 def _replace_carrier_validation_error(value: object, error: ValidationError, handler: Any | None = None) -> None:
+    # MEASURE-2 section 8. A measurement-carrier failure keeps its own identity at
+    # every owning boundary. Routing it through the identity path here would relabel
+    # it for every caller of this helper at once.
+    if is_p36_measurement_carrier_error(error):
+        raise error
     if _contains_normalized_event_carriers(value) or _contains_normalized_event_identities(value):
         if handler is not None:
             _raise_redacted_event_identity_validation_error(value, handler)
@@ -1068,6 +1196,13 @@ class SavedToolMediatedProviderRunRead(BaseModel):
     is_mock: bool
     model_chain_position: int | None = Field(default=None, ge=0)
     attempted_models: tuple[str, ...] = ()
+    # MEASURE-2 section 3. The ONLY join between provider health/cost metadata and
+    # the private measurement carrier, and deliberately an opaque integer: it
+    # carries no provider, model, token, cost or latency meaning of its own, and
+    # neither structure it joins ever reaches a reader-safe projection. Additive
+    # and historical-compatible -- a run frozen before this contract reads as None
+    # and is not backfilled.
+    attempt_index: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def provider_run_must_be_safe(self) -> "SavedToolMediatedProviderRunRead":
@@ -1094,6 +1229,282 @@ class SavedP36PmSynthesisRead(BaseModel):
         return self
 
 
+class SavedP36AttemptMeasurementRead(BaseModel):
+    """One bounded analyst attempt's model-reference funnel (MEASURE-2 2, 5).
+
+    Private frozen audit metadata. It holds counts, one closed outcome code and
+    closed fact-contract causes -- no reference, slot, label, fact key, value,
+    prose, prompt content, source key, account datum, identifier, provider name,
+    model name, timestamp, latency, token count or cost. The record can therefore
+    say which rule the model tripped without preserving anything the model wrote.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    attempt_index: int = Field(ge=0)
+    role_attempt_number: int = Field(ge=1)
+    outcome_code: P36MeasurementOutcomeCode
+    model_reference_eligible_count: int = Field(ge=0)
+    model_reference_submitted_occurrence_count: int = Field(ge=0)
+    model_reference_submitted_distinct_count: int = Field(ge=0)
+    model_reference_selected_eligible_distinct_count: int = Field(ge=0)
+    model_reference_resolved_occurrence_count: int = Field(ge=0)
+    model_reference_resolved_distinct_count: int = Field(ge=0)
+    model_reference_consumed_distinct_count: int = Field(ge=0)
+    model_reference_omitted_distinct_count: int = Field(ge=0)
+    fact_contract_failure_counts: tuple[SavedN4FactContractFailureCountRead, ...] = ()
+
+    @model_validator(mode="after")
+    def attempt_counters_must_be_consistent(self) -> "SavedP36AttemptMeasurementRead":
+        # Each inequality is checked SEPARATELY so a violation names the rule it
+        # broke. A single combined assertion would report "counters inconsistent"
+        # for nine different defects, and the one number that was wrong would stay
+        # hidden behind the eight that were right.
+        if self.model_reference_submitted_distinct_count > self.model_reference_submitted_occurrence_count:
+            _raise_p36_measurement_error("submitted distinct exceeds submitted occurrences")
+        if self.model_reference_selected_eligible_distinct_count > self.model_reference_submitted_distinct_count:
+            _raise_p36_measurement_error("selected eligible distinct exceeds submitted distinct")
+        if self.model_reference_selected_eligible_distinct_count > self.model_reference_eligible_count:
+            _raise_p36_measurement_error("selected eligible distinct exceeds the offered eligible set")
+        if self.model_reference_resolved_occurrence_count > self.model_reference_submitted_occurrence_count:
+            _raise_p36_measurement_error("resolved occurrences exceed submitted occurrences")
+        if self.model_reference_resolved_distinct_count > self.model_reference_submitted_distinct_count:
+            _raise_p36_measurement_error("resolved distinct exceeds submitted distinct")
+        if self.model_reference_resolved_distinct_count > self.model_reference_selected_eligible_distinct_count:
+            _raise_p36_measurement_error("resolved distinct exceeds selected eligible distinct")
+        if self.model_reference_consumed_distinct_count > self.model_reference_resolved_distinct_count:
+            _raise_p36_measurement_error("consumed distinct exceeds resolved distinct")
+        if self.model_reference_consumed_distinct_count > self.model_reference_eligible_count:
+            _raise_p36_measurement_error("consumed distinct exceeds the offered eligible set")
+        # omitted is DEFINED as eligible minus selected: an eligible offered fact the
+        # model did not select. It does not mean "not consumed" -- a selected
+        # reference can fail resolution or whole-note acceptance without being
+        # relabelled as omitted, and relabelling it would blame the model for a
+        # backend rejection.
+        if self.model_reference_omitted_distinct_count != (
+            self.model_reference_eligible_count - self.model_reference_selected_eligible_distinct_count
+        ):
+            _raise_p36_measurement_error("omitted distinct does not equal eligible minus selected eligible")
+        # Consumption is defined only against an ACCEPTED composition. A rejected
+        # note has no accepted composition, so nothing was inserted into one.
+        if self.outcome_code != "accepted" and self.model_reference_consumed_distinct_count:
+            _raise_p36_measurement_error("only an accepted attempt can consume a reference")
+        if self.outcome_code == "accepted":
+            # ACCEPTANCE IS TOTAL (contract 5, 6). An accepted note required every
+            # submitted occurrence to resolve exactly once and every resolved
+            # reference to be consumed exactly once in the composed section. So an
+            # accepted record whose funnel narrows is not describing a model that
+            # did slightly worse -- it is describing a note the gates could not have
+            # accepted, which means the counters and the composition disagree about
+            # the same attempt. Enforced here so that disagreement cannot be frozen
+            # and later read as a yield below one.
+            if self.model_reference_resolved_occurrence_count != self.model_reference_submitted_occurrence_count:
+                _raise_p36_measurement_error("an accepted attempt resolves every submitted occurrence")
+            if self.model_reference_resolved_distinct_count != self.model_reference_submitted_distinct_count:
+                _raise_p36_measurement_error("an accepted attempt resolves every submitted reference")
+            # selected == submitted follows and is deliberately NOT re-checked: with
+            # resolved == submitted above and resolved <= selected <= submitted from
+            # the general inequalities, a mismatch is already impossible to
+            # construct. A fourth check would be a branch no input can reach, and an
+            # unreachable guard reads like protection while protecting nothing.
+            if self.model_reference_consumed_distinct_count != self.model_reference_resolved_distinct_count:
+                _raise_p36_measurement_error("an accepted attempt consumes every resolved reference")
+        if self.outcome_code == "note_fact_contract":
+            if not self.fact_contract_failure_counts:
+                _raise_p36_measurement_error("note_fact_contract requires at least one attributed cause")
+        elif self.fact_contract_failure_counts:
+            _raise_p36_measurement_error("fact-contract causes are only valid for note_fact_contract")
+        causes = [entry.cause for entry in self.fact_contract_failure_counts]
+        if len(set(causes)) != len(causes):
+            _raise_p36_measurement_error("each fact-contract cause appears at most once for one attempt")
+        validate_saved_tool_freeze_payload(self.model_dump(mode="python"))
+        return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def attempt_failures_must_be_static(cls, value: object, handler: Any) -> "SavedP36AttemptMeasurementRead":
+        # Declared LAST so it wraps the field validation and the after-validator
+        # both. Every failure of this model -- wrong type, negative count, extra
+        # field, broken invariant -- leaves as a static, input-free carrier error.
+        return _p36_measurement_static_validation(value, handler)
+
+
+class SavedP36RoleMeasurementRead(BaseModel):
+    """One measured analyst role's attempts and its final outcome (MEASURE-2 2, 5)."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    role_name: P36MeasuredAnalystRole
+    final_outcome_code: P36MeasurementOutcomeCode
+    final_attempt_index: int | None = Field(default=None, ge=0)
+    final_model_reference_consumed_count: int = Field(ge=0)
+    final_role_section_figure_count: int = Field(ge=0)
+    attempts: tuple[SavedP36AttemptMeasurementRead, ...] = ()
+
+    @model_validator(mode="after")
+    def role_attempts_must_be_consistent(self) -> "SavedP36RoleMeasurementRead":
+        indices = [attempt.attempt_index for attempt in self.attempts]
+        if len(set(indices)) != len(indices):
+            _raise_p36_measurement_error("attempt indices repeat within one role")
+        # 1..N, in order. TUPLE ORDER IS NEVER ATTEMPT IDENTITY, so the numbering is
+        # checked against the values themselves: a carrier whose numbers merely
+        # happen to be sorted would otherwise pass while claiming a first pass that
+        # was not first.
+        if [attempt.role_attempt_number for attempt in self.attempts] != list(range(1, len(self.attempts) + 1)):
+            _raise_p36_measurement_error("role attempt numbers are not contiguous from one")
+        if self.attempts:
+            if self.final_attempt_index is None:
+                _raise_p36_measurement_error("a role with attempts must point at its final attempt")
+            if indices.count(self.final_attempt_index) != 1:
+                _raise_p36_measurement_error("the final attempt pointer matches no attempt of this role")
+        else:
+            if self.final_attempt_index is not None:
+                _raise_p36_measurement_error("a role with no attempts cannot point at a final attempt")
+            # A role that never dispatched can only have ended structurally. Any
+            # other final code would assert model behaviour that never happened.
+            if self.final_outcome_code not in P36_MEASUREMENT_STRUCTURAL_OUTCOME_CODES:
+                _raise_p36_measurement_error("a role with no attempts must end on a structural precondition")
+        if self.final_outcome_code == "accepted":
+            final = next(
+                (attempt for attempt in self.attempts if attempt.attempt_index == self.final_attempt_index),
+                None,
+            )
+            if final is None or final.outcome_code != "accepted":
+                _raise_p36_measurement_error("an accepted role must point at an accepted attempt")
+            if self.final_model_reference_consumed_count != final.model_reference_consumed_distinct_count:
+                _raise_p36_measurement_error("final consumed count does not match the accepted attempt")
+            if self.final_role_section_figure_count != final.model_reference_consumed_distinct_count:
+                _raise_p36_measurement_error("final section figure count does not match the accepted attempt")
+        else:
+            if self.final_model_reference_consumed_count or self.final_role_section_figure_count:
+                _raise_p36_measurement_error("only an accepted role carries final consumed and figure counts")
+        validate_saved_tool_freeze_payload(self.model_dump(mode="python"))
+        return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def role_failures_must_be_static(cls, value: object, handler: Any) -> "SavedP36RoleMeasurementRead":
+        return _p36_measurement_static_validation(value, handler)
+
+
+class SavedP36LiveRunMeasurementRead(BaseModel):
+    """The private live-run measurement carrier, v1 (MEASURE-2 2).
+
+    Internal audit material with the retention of the artifact that owns it. It is
+    excluded from every report-list, report-detail, progress, retry, export and
+    frontend projection, and never enters a prompt, provider request, error body,
+    warning, diagnostic or log. There is no separate measurement store, export
+    surface, telemetry copy or cross-report aggregation: deleting the artifact
+    deletes this.
+
+    Attempt indices restart per artifact and mean nothing across reports. The
+    carrier holds no cross-report identifier, and no global uniqueness or
+    cross-user lookup is authorized.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    contract_version: Literal["p36_live_run_measurement_v1"] = "p36_live_run_measurement_v1"
+    floor_eligible_figure_count: int = Field(ge=0)
+    roles: tuple[SavedP36RoleMeasurementRead, ...]
+
+    @model_validator(mode="after")
+    def carrier_roles_must_be_complete(self) -> "SavedP36LiveRunMeasurementRead":
+        if tuple(role.role_name for role in self.roles) != P36_MEASURED_ANALYST_ROLE_ORDER:
+            # Missing, duplicate, extra or reordered roles FAIL rather than being
+            # repaired. A repaired carrier would silently describe a different run
+            # from the one that happened.
+            _raise_p36_measurement_error("the carrier must hold the four measured roles in reviewed order")
+        indices = [attempt.attempt_index for role in self.roles for attempt in role.attempts]
+        if len(set(indices)) != len(indices):
+            _raise_p36_measurement_error("attempt indices repeat across roles in one artifact")
+        validate_saved_tool_freeze_payload(self.model_dump(mode="python"))
+        return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def carrier_failures_must_be_static(cls, value: object, handler: Any) -> "SavedP36LiveRunMeasurementRead":
+        return _p36_measurement_static_validation(value, handler)
+
+
+def _p36_measurement_static_validation(value: object, handler: Any) -> Any:
+    """Make every measurement-carrier failure static and input-free (MEASURE-2 8).
+
+    Our own invariant failures already carry a static reason and are re-raised
+    unchanged. Everything else Pydantic can produce -- a wrong type, a negative
+    count, an extra field -- would otherwise echo the offending payload, so it is
+    replaced by a shape failure that names no value.
+    """
+
+    try:
+        return handler(value)
+    except (ValidationError, ValueError) as error:
+        if is_p36_measurement_carrier_error(error):
+            raise
+        _raise_p36_measurement_error("payload does not satisfy the closed v1 carrier shape")
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+class P36AttemptJoinRun(Protocol):
+    """The only two fields the attempt join reads from a provider run.
+
+    Deliberately narrow: the join runs at freeze time over in-memory run metadata
+    and again at readback over the frozen schema, and both must answer the same
+    question. Nothing about provider, model, tokens, cost or latency participates.
+    """
+
+    role_name: str
+    attempt_index: int | None
+
+
+def validate_p36_measurement_attempt_joins(
+    measurement: "SavedP36LiveRunMeasurementRead | None",
+    provider_runs: "Sequence[P36AttemptJoinRun]",
+) -> None:
+    """Join private measurement attempts to frozen provider runs (MEASURE-2 3, 10).
+
+    The shared opaque integer is the only join key. A dangling one on either side
+    fails closed: an index that points at no attempt describes a measurement that
+    was never recorded, and a measured analyst run with no index cannot be joined
+    to the funnel it produced. Neither is repairable after the fact, because
+    nothing else in the artifact carries attempt identity -- tuple position, role
+    order and provider output are all explicitly not it.
+    """
+
+    run_indices = [run.attempt_index for run in provider_runs if run.attempt_index is not None]
+    if len(set(run_indices)) != len(run_indices):
+        _raise_p36_measurement_error("two provider runs claim one attempt index")
+    if measurement is None:
+        # A historical run keeps attempt_index=None and stays readable. An index
+        # WITHOUT a carrier is different: it joins to nothing.
+        if run_indices:
+            _raise_p36_measurement_error("a provider run claims an attempt index with no carrier attached")
+        return
+    role_by_index = {
+        attempt.attempt_index: role.role_name for role in measurement.roles for attempt in role.attempts
+    }
+    # A None index on an analyst run is not a defect. A bounded loop also spends
+    # turns requesting calculations, and those are not note attempts -- they carry
+    # no reference funnel and no outcome code, so they join to nothing by design.
+    for run in provider_runs:
+        if run.attempt_index is None:
+            continue
+        if role_by_index.get(run.attempt_index) != run.role_name:
+            _raise_p36_measurement_error("a provider run attempt index matches no attempt of its own role")
+    # BOTH DIRECTIONS. Checking only run-to-attempt leaves the failure that matters
+    # most undetected: an attempt with no provider run is a measurement of a
+    # provider call the frozen artifact has no record of, and it is exactly what a
+    # measured population must never contain -- an attempt whose cost, model and
+    # health cannot be looked up is an unauditable row that still counts.
+    run_index_counts: dict[int, int] = {}
+    for run in provider_runs:
+        if run.attempt_index is not None:
+            run_index_counts[run.attempt_index] = run_index_counts.get(run.attempt_index, 0) + 1
+    for attempt_index in role_by_index:
+        if run_index_counts.get(attempt_index, 0) != 1:
+            _raise_p36_measurement_error("an attempt is not joined by exactly one provider run")
+
+
 class SavedToolMediatedRunArtifactRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -1116,6 +1527,11 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
     warning_codes: tuple[str, ...]
     tool_result_count: int = Field(ge=0)
     frozen_at: datetime
+    # MEASURE-2 section 1. Optional, private, versioned internal audit material.
+    # Additive and historical-compatible: an artifact frozen before this contract
+    # omits the field and reads as None, which means NOT MEASURED, never zero. It
+    # is not backfilled, migrated, recomputed or reinterpreted.
+    live_run_measurement: SavedP36LiveRunMeasurementRead | None = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1127,6 +1543,13 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
         try:
             return handler(value)
         except (ValidationError, ValueError) as error:
+            # MEASURE-2 section 8. The carrier's own failure survives FIRST. An
+            # artifact that also holds normalized event identities would otherwise
+            # send this through the identity-redaction retry, which reports an
+            # identity failure for a defect that has nothing to do with identity --
+            # the same reclassification DFIG 3.1 already had to undo once.
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(value):
                 _raise_redacted_event_identity_validation_error(value, handler)
             raise error
@@ -1134,6 +1557,7 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
     @model_validator(mode="after")
     def tool_run_artifact_must_be_safe(self) -> "SavedToolMediatedRunArtifactRead":
         try:
+            validate_p36_measurement_attempt_joins(self.live_run_measurement, self.provider_runs)
             if self.tool_result_count != len(self.tool_results):
                 raise ValueError("tool_result_count must match frozen tool results")
             if self.pm_synthesis is not None and not any(
@@ -1151,6 +1575,8 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
 
             validate_frozen_artifact_gate_set(self)
         except (ValidationError, ValueError) as error:
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(self):
                 # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
                 # generic identity label reported an identity failure for a cause
@@ -1231,6 +1657,10 @@ class SavedAgentTeamSummaryRead(BaseModel):
         try:
             return handler(value)
         except (ValidationError, ValueError) as error:
+            # MEASURE-2 section 8: the carrier keeps the identity of its own failure
+            # at every owning boundary, not only the innermost one.
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(value):
                 _raise_redacted_event_identity_validation_error(value, handler)
             raise error
@@ -1273,6 +1703,28 @@ class SavedAgentTeamSummaryRead(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def measurement_floor_must_match_frozen_figures(self) -> "SavedAgentTeamSummaryRead":
+        """MEASURE-2 section 6. A freeze-time WITNESS, not a second reader total.
+
+        Under the deterministic-figures contract every eligible validated and
+        labelled v2 row renders, so for a finalized artifact the floor yield is an
+        invariant whose value is 1 -- not a quality distribution. The equality is
+        therefore checked, never recomputed: no calculation, label lookup, source
+        acquisition or provider call may run here or at readback, because a figure
+        recomputed at read time is a different number wearing the frozen one's name.
+        """
+
+        artifact = self.tool_run_artifact
+        measurement = artifact.live_run_measurement if artifact is not None else None
+        if measurement is None:
+            return self
+        if self.deterministic_figures is None:
+            _raise_p36_measurement_error("a measurement carrier requires the frozen calculated figures")
+        elif self.deterministic_figures.figure_row_count != measurement.floor_eligible_figure_count:
+            _raise_p36_measurement_error("the measurement floor does not match the frozen figure row count")
+        return self
+
+    @model_validator(mode="after")
     def agent_summary_must_be_safe(self) -> "SavedAgentTeamSummaryRead":
         try:
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
@@ -1280,6 +1732,8 @@ class SavedAgentTeamSummaryRead(BaseModel):
 
             validate_agent_team_report_output(self.model_dump(mode="python"), label="agent-team summary")
         except (ValidationError, ValueError) as error:
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(self):
                 # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
                 # generic identity label reported an identity failure for a cause
@@ -1358,6 +1812,8 @@ class SavedReviewArtifactCreateRequest(BaseModel):
         try:
             return handler(value)
         except (ValidationError, ValueError) as error:
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(value):
                 _raise_redacted_event_identity_validation_error(value, handler)
             raise error
@@ -1368,6 +1824,8 @@ class SavedReviewArtifactCreateRequest(BaseModel):
             validate_saved_review_source_reference(self.source_reference)
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         except (ValidationError, ValueError) as error:
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(self):
                 # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
                 # generic identity label reported an identity failure for a cause
@@ -1434,6 +1892,8 @@ class SavedReviewArtifactRead(BaseModel):
                 validate_saved_review_source_reference(self.source_reference)
             validate_saved_review_artifact_payload(self.model_dump(mode="python"))
         except (ValidationError, ValueError) as error:
+            if is_p36_measurement_carrier_error(error):
+                raise
             if _contains_normalized_event_identities(self):
                 # DFIG 3.1: carry the REDACTED ORIGINAL cause. Replacing it with the
                 # generic identity label reported an identity failure for a cause

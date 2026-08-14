@@ -313,6 +313,11 @@ class ProviderRunMeta:
     is_mock: bool
     model_chain_position: int | None = None
     attempted_models: tuple[str, ...] = ()
+    # MEASURE-2 section 3. Backend-owned, zero-based, unique within one frozen
+    # artifact, and allocated when the bounded attempt STARTS -- never derived from
+    # tuple position, role order, provider output, a request id or model text. It
+    # stays None for a run that is not a measured analyst attempt.
+    attempt_index: int | None = None
 
     def __post_init__(self) -> None:
         validate_saved_tool_freeze_payload(asdict(self))

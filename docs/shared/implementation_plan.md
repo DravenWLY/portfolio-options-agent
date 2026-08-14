@@ -4207,6 +4207,18 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   thirteen-family histogram. The family aggregate and any metric-name sidecar
   remain separately held. Contract:
   `docs/codex-b-architecture/PHASE_36_T7_PRIVATE_LIVE_RUN_MEASUREMENT_CARRIER_CONTRACT.md`.
+  **`MEASURE-2` - offline implementation: DONE.** Implementation review PASS and
+  trust-boundary review PASS on section 8 (privacy and projection boundary),
+  section 9 (write/freeze/read boundary and runtime non-influence) and the
+  section 4.4 pre-response timeout path, which freezes one static request-backed
+  provider run and one joined `provider_timeout` attempt. Instrumentation is
+  fail-safe at every recorder entry point, allocates an attempt index only for a
+  note-evaluation turn, never rewrites a frozen provider run, and omits the
+  carrier rather than describing a run it cannot stand behind. The carrier stays
+  absent from every reader-safe projection and is switched by a function
+  parameter, not an environment variable. v1 shape unchanged: no family
+  aggregate, no role or calculation floor breakdown, both still `not measured`.
+  No live call, pilot, or spend is authorized by this checkpoint.
 
 Independent work remains unaffected: Phase 36 Track 2 evidence content,
 normalized event carriers, REQUEST-4/5, Track 3a event-slot work, current quote

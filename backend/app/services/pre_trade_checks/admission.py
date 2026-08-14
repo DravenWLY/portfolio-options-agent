@@ -622,6 +622,61 @@ def claim_next_pre_trade_check(
     return record
 
 
+def claim_pre_trade_check_by_reference(
+    db: Session,
+    user_id: UUID,
+    run_reference: str,
+    worker_id: str,
+    *,
+    now: datetime | None = None,
+    lease_seconds: int = 120,
+    digest_key: bytes | None = None,
+) -> PreTradeCheckRun | None:
+    """Claim one exact preparation run without consulting the queue.
+
+    This is deliberately narrower than ``claim_next_pre_trade_check``.  The
+    unified one-click coordinator already has an admitted opaque run reference
+    and must never bind construction to whichever queued row happens to win a
+    skip-locked query.
+    """
+
+    if not worker_id or len(worker_id) > 120 or lease_seconds <= 0:
+        raise ValueError("invalid worker lease arguments")
+    current_time = now or _now_utc()
+    record = db.scalar(
+        select(PreTradeCheckRun)
+        .where(
+            PreTradeCheckRun.user_id == user_id,
+            PreTradeCheckRun.run_reference == run_reference,
+            PreTradeCheckRun.state == "preparing_review",
+            PreTradeCheckRun.terminal_outcome.is_(None),
+            PreTradeCheckRun.provider_attempt_started.is_(False),
+            (PreTradeCheckRun.lease_expires_at.is_(None) | (PreTradeCheckRun.lease_expires_at <= current_time)),
+        )
+        .with_for_update()
+    )
+    if record is None:
+        db.rollback()
+        return None
+    try:
+        _validated_work_item(db, record, digest_key=digest_key)
+        work_item = db.scalar(
+            select(PreTradeCheckWorkItem).where(PreTradeCheckWorkItem.run_id == record.id).with_for_update()
+        )
+        if work_item is None:
+            raise PreTradeCheckPersistenceError("private command work item is missing")
+        work_item.lifecycle_state = "claimed"
+    except Exception:
+        db.rollback()
+        raise
+    record.lease_owner = worker_id
+    record.lease_expires_at = current_time + timedelta(seconds=lease_seconds)
+    record.revision += 1
+    db.commit()
+    db.refresh(record)
+    return record
+
+
 def release_pre_trade_check_lease(db: Session, run_reference: str, worker_id: str) -> None:
     record = db.scalar(
         select(PreTradeCheckRun)

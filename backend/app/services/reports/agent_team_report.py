@@ -185,6 +185,34 @@ def evaluate_tool_mediated_generation_readiness_for_thread(
     return _tool_mediated_generation_gate_decision(report_thread)
 
 
+def evaluate_unified_pre_trade_generation_preflight_for_thread(
+    db: Session,
+    user_id: UUID,
+    thread_id: UUID,
+) -> ToolMediatedGenerationGateDecision | None:
+    """Validate a frozen UPTC package without requiring complete public lanes.
+
+    The ordinary Reports generation gate intentionally requires the reviewed
+    public-evidence lanes needed by that legacy endpoint.  UPTC has a different
+    contract: honest unavailable, limited, stale, and not-reviewed sections are
+    role-local inputs, not a reason to suppress every specialist attempt.  This
+    preflight therefore checks only that the frozen artifact can be rebuilt into
+    the privacy-safe evidence package and has no runtime-tool requirement.
+    """
+
+    report_thread = _report_thread_for_update(db, user_id, thread_id)
+    if report_thread is None or not isinstance(report_thread.saved_artifact_json, dict):
+        return None
+    try:
+        artifact = saved_review_artifact_for_thread(report_thread)
+        evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
+        if evidence.requires_runtime_tools:
+            return _not_ready_generation_decision("evidence_privacy_validation_failed")
+    except (TypeError, ValidationError, ValueError):
+        return _not_ready_generation_decision("evidence_privacy_validation_failed")
+    return ToolMediatedGenerationGateDecision(allowed=True)
+
+
 def _tool_mediated_generation_gate_decision(
     report_thread: ReportThread,
     *,
@@ -523,6 +551,36 @@ def _readiness_lane(
     )
 
 
+def build_agent_team_summary_for_frozen_artifact(
+    artifact: SavedReviewArtifactRead,
+    *,
+    mode: AgentTeamReportGenerationMode = "tool_mediated",
+    report_generated_at: datetime | None = None,
+    provider_resolution: "LLMProviderResolution | None" = None,
+    p36_risk_live_enabled: bool = False,
+    p36_public_live_enabled: bool = False,
+    p36_pm_live_enabled: bool = False,
+) -> SavedAgentTeamSummaryRead:
+    """Build a summary from one already-frozen artifact without persisting.
+
+    The coordinator uses this seam so report-thread mutation and
+    ``PreTradeCheckRun`` finalization can commit atomically.  This function is
+    intentionally artifact-only: it does not acquire sources, reconstruct
+    deterministic evidence, or mutate the artifact supplied by the caller.
+    """
+
+    evidence = SavedEvidencePackageRead.from_saved_review_artifact(artifact)
+    return _build_agent_team_summary_from_evidence(
+        evidence,
+        mode=mode,
+        report_generated_at=report_generated_at or _now_utc(),
+        provider_resolution=provider_resolution,
+        p36_risk_live_enabled=p36_risk_live_enabled,
+        p36_public_live_enabled=p36_public_live_enabled,
+        p36_pm_live_enabled=p36_pm_live_enabled,
+    )
+
+
 def generate_agent_team_report_for_thread(
     db: Session,
     user_id: UUID,
@@ -598,6 +656,35 @@ def generate_agent_team_report_for_thread(
         return None
 
     report_generated_at = _now_utc()
+    summary = _build_agent_team_summary_from_evidence(
+        evidence,
+        mode=mode,
+        report_generated_at=report_generated_at,
+        provider_resolution=provider_resolution,
+        p36_risk_live_enabled=p36_risk_live_enabled,
+        p36_public_live_enabled=p36_public_live_enabled,
+        p36_pm_live_enabled=p36_pm_live_enabled,
+    )
+    report_thread.saved_artifact_json = {
+        **report_thread.saved_artifact_json,
+        "public_evidence": evidence.public_evidence.model_dump(mode="json") if evidence.public_evidence else None,
+        "agent_summary": summary.model_dump(mode="json"),
+    }
+    db.add(report_thread)
+    db.commit()
+    return summary
+
+
+def _build_agent_team_summary_from_evidence(
+    evidence: SavedEvidencePackageRead,
+    *,
+    mode: AgentTeamReportGenerationMode,
+    report_generated_at: datetime,
+    provider_resolution: "LLMProviderResolution | None",
+    p36_risk_live_enabled: bool,
+    p36_public_live_enabled: bool,
+    p36_pm_live_enabled: bool,
+) -> SavedAgentTeamSummaryRead:
     if mode == "tool_mediated":
         summary = _build_tool_mediated_summary(
             evidence,
@@ -613,19 +700,11 @@ def generate_agent_team_report_for_thread(
             mode=mode,
             report_generated_at=report_generated_at,
         )
-    summary = _validate_or_fallback(
+    return _validate_or_fallback(
         summary.model_dump(mode="python"),
         evidence,
         report_generated_at=report_generated_at,
     )
-    report_thread.saved_artifact_json = {
-        **report_thread.saved_artifact_json,
-        "public_evidence": evidence.public_evidence.model_dump(mode="json") if evidence.public_evidence else None,
-        "agent_summary": summary.model_dump(mode="json"),
-    }
-    db.add(report_thread)
-    db.commit()
-    return summary
 
 
 def _build_tool_mediated_summary(

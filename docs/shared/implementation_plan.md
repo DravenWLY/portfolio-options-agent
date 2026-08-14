@@ -4197,9 +4197,9 @@ them as the next active handoff unless Codex A reopens public-evidence expansion
   authorization.
 
 - **`P36-T7-LIVE-MEAS-CARRIER` - Private live-run measurement carrier.** Owner:
-  Codex B contract; future implementation owner unassigned. Status: **DRAFT /
-  blocked on Claude G privacy review; no implementation or live run
-  authorized**. The proposed v1 internal frozen carrier separates deterministic
+  Codex B contract. Status: **OFFLINE IMPLEMENTATION DONE in `80e85a0` /
+  privacy and trust-boundary reviews PASS; live run requires explicit founder
+  authorization**. The v1 internal frozen carrier separates deterministic
   finalization invariants from model-reference yield, preserves per-attempt
   first-pass/eventual attribution, defines omission as eligible-but-not-selected,
   and keeps invalid/safety outcomes outside model-yield and omission aggregates.

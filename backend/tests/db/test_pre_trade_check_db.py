@@ -23,6 +23,7 @@ from app.services.pre_trade_checks.admission import (
     freeze_pre_trade_check_command,
     read_pre_trade_check_command,
     PreTradeCheckPersistenceError,
+    _suppressed_for_equivalent_command_without_new_evidence,
     update_review_basis_version_bundle,
 )
 from app.services.reports import crud as report_service
@@ -186,6 +187,46 @@ def test_terminal_content_withhold_suppresses_key_rotation_without_provider_path
     ):
         assert forbidden not in body
     assert db_session.scalar(select(func.count()).select_from(PreTradeCheckRun)) == 1
+
+
+def test_suppression_digest_persists_and_historical_null_rows_use_active_digest_fallback(
+    db_session: Session,
+) -> None:
+    user = _user(db_session, "suppression-digest")
+    first, first_read = _admit(db_session, user, "suppression-first-123456")
+    assert first.record.suppression_command_digest == first.record.active_command_digest
+    assert first.record.suppression_command_digest not in first_read.model_dump_json()
+
+    mark_terminal_outcome(db_session, first_read.run_reference, "content_withheld")
+    stored = db_session.get(PreTradeCheckRun, first.record.id)
+    assert stored is not None
+    stored.suppression_command_digest = None
+    db_session.commit()
+
+    rotated, rotated_read = _admit(db_session, user, "suppression-second-123456")
+    assert rotated.reused_existing_run is True
+    assert rotated_read.run_reference == first_read.run_reference
+
+
+def test_suppression_lookup_is_user_scoped_even_for_an_equal_digest(db_session: Session) -> None:
+    owner = _user(db_session, "suppression-owner")
+    other = _user(db_session, "suppression-other")
+    first, first_read = _admit(db_session, owner, "owner-suppression-123456")
+    mark_terminal_outcome(db_session, first_read.run_reference, "content_withheld")
+    stored = db_session.get(PreTradeCheckRun, first.record.id)
+    assert stored is not None
+    assert _suppressed_for_equivalent_command_without_new_evidence(
+        db_session,
+        other.id,
+        stored.suppression_command_digest or stored.active_command_digest,
+        PreTradeCheckVersionBundle(
+            evidence_snapshot_version=None,
+            prompt_version="p36-role-analysis-v2",
+            gate_version="v3-frozen",
+            contract_version="p36-upc-evidence-v1",
+        ),
+        datetime(2026, 8, 5, tzinfo=timezone.utc),
+    ) is None
 
 
 def test_partial_content_withhold_is_suppressed_but_excluded_terminals_are_not(db_session: Session) -> None:

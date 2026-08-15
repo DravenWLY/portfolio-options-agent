@@ -32,6 +32,7 @@ class PreTradeCheckRun(Base):
         Index("uq_pre_trade_check_report_reference", "report_reference", unique=True),
         Index("ix_pre_trade_check_review_basis", "user_id", "review_basis_digest"),
         Index("ix_pre_trade_check_review_account_digest", "user_id", "review_account_digest"),
+        Index("ix_pre_trade_check_suppression_command", "user_id", "suppression_command_digest"),
         Index("ix_pre_trade_check_lease", "state", "lease_expires_at"),
     )
 
@@ -57,6 +58,7 @@ class PreTradeCheckRun(Base):
     idempotency_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     active_command_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     review_basis_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    suppression_command_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     review_account_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     review_basis_version_bundle_json: Mapped[dict] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"

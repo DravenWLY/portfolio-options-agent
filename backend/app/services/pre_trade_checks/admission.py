@@ -9,7 +9,8 @@ import secrets
 from typing import Final
 from uuid import UUID
 
-from sqlalchemy import select
+from pydantic_core import to_jsonable_python
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -54,6 +55,31 @@ REPORT_LIBRARY_TERMINAL_OUTCOMES: Final[frozenset[str]] = frozenset(
     {"completed", "partial", "provider_unavailable", "content_withheld"}
 )
 _DIGEST_ALGORITHM: Final[str] = "hmac-sha256"
+SUPPRESSION_COMMAND_PROJECTION_VERSION: Final[str] = "upc-suppression-command-v1"
+SUPPRESSION_COMMAND_FIELD_PATH_ALLOWLIST: Final[tuple[str, ...]] = (
+    "supported_flow",
+    "symbol",
+    "quantity",
+    "price_assumption",
+    "option_leg",
+    "option_leg.underlying_symbol",
+    "option_leg.option_type",
+    "option_leg.leg_action",
+    "option_leg.expiration_date",
+    "option_leg.strike",
+    "option_leg.quantity",
+    "option_leg.premium",
+    "option_leg.multiplier",
+    "option_leg.occ_symbol",
+    "option_leg.support_status",
+    "option_leg.unsupported_reason",
+    "portfolio_context_selection",
+    "portfolio_context_selection.mode",
+    "portfolio_context_selection.context_reference",
+    "review_account_selection",
+    "review_account_selection.mode",
+    "review_account_selection.account_reference",
+)
 _EVIDENCE_CONTRACT_VERSION: Final[str] = "p36-upc-evidence-v1"
 _ANALYST_PROMPT_VERSION: Final[str] = P36_ROLE_PROMPT_VERSION
 _GATE_VERSION: Final[str] = "v3-frozen"
@@ -100,8 +126,63 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def _compact_mapping(values: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in values.items() if value is not None}
+
+
 def canonical_command(payload: PreTradeCheckCommand) -> str:
     return _canonical_json(payload.model_dump(mode="json", exclude_none=True))
+
+
+def suppression_command_projection(payload: PreTradeCheckCommand) -> dict[str, object]:
+    """Project only the reviewed pre-model-selection command field paths."""
+
+    option_leg = payload.option_leg
+    return to_jsonable_python(
+        _compact_mapping(
+            {
+                "supported_flow": payload.supported_flow,
+                "symbol": payload.symbol,
+                "quantity": payload.quantity,
+                "price_assumption": payload.price_assumption,
+                "option_leg": (
+                    None
+                    if option_leg is None
+                    else _compact_mapping(
+                        {
+                            "underlying_symbol": option_leg.underlying_symbol,
+                            "option_type": option_leg.option_type,
+                            "leg_action": option_leg.leg_action,
+                            "expiration_date": option_leg.expiration_date,
+                            "strike": option_leg.strike,
+                            "quantity": option_leg.quantity,
+                            "premium": option_leg.premium,
+                            "multiplier": option_leg.multiplier,
+                            "occ_symbol": option_leg.occ_symbol,
+                            "support_status": option_leg.support_status,
+                            "unsupported_reason": option_leg.unsupported_reason,
+                        }
+                    )
+                ),
+                "portfolio_context_selection": _compact_mapping(
+                    {
+                        "mode": payload.portfolio_context_selection.mode,
+                        "context_reference": payload.portfolio_context_selection.context_reference,
+                    }
+                ),
+                "review_account_selection": _compact_mapping(
+                    {
+                        "mode": payload.review_account_selection.mode,
+                        "account_reference": payload.review_account_selection.account_reference,
+                    }
+                ),
+            }
+        )
+    )
+
+
+def canonical_suppression_command(payload: PreTradeCheckCommand) -> str:
+    return _canonical_json(suppression_command_projection(payload))
 
 
 def keyed_digest(value: str, *, key: bytes, domain: str) -> str:
@@ -135,7 +216,7 @@ def _review_basis_digest(
     return keyed_digest(
         _canonical_json(
             {
-                "command": payload.model_dump(mode="json", exclude_none=True),
+                "command": suppression_command_projection(payload),
                 "version_bundle": version_bundle.model_dump(mode="json"),
             }
         ),
@@ -161,6 +242,21 @@ def command_digests(
         keyed_digest(f"{user_id}:{idempotency_key}", key=key, domain="upc-idempotency-v1"),
         keyed_digest(user_prefix, key=key, domain="upc-active-command-v1"),
         _review_basis_digest(user_id, payload, active_version_bundle, key=key),
+    )
+
+
+def suppression_command_digest(
+    user_id: UUID,
+    payload: PreTradeCheckCommand,
+    *,
+    digest_key: bytes | None = None,
+) -> str:
+    """Return the model-independent digest using the historical active domain."""
+
+    return keyed_digest(
+        f"{user_id}:{canonical_suppression_command(payload)}",
+        key=digest_key or _digest_key(),
+        domain="upc-active-command-v1",
     )
 
 
@@ -265,7 +361,7 @@ def _suppressed_for_basis(
 def _suppressed_for_equivalent_command_without_new_evidence(
     db: Session,
     user_id: UUID,
-    active_command_digest: str,
+    suppression_digest: str,
     current_bundle: PreTradeCheckVersionBundle,
     now: datetime,
 ) -> PreTradeCheckRun | None:
@@ -277,7 +373,13 @@ def _suppressed_for_equivalent_command_without_new_evidence(
         select(PreTradeCheckRun)
         .where(
             PreTradeCheckRun.user_id == user_id,
-            PreTradeCheckRun.active_command_digest == active_command_digest,
+            or_(
+                PreTradeCheckRun.suppression_command_digest == suppression_digest,
+                (
+                    PreTradeCheckRun.suppression_command_digest.is_(None)
+                    & (PreTradeCheckRun.active_command_digest == suppression_digest)
+                ),
+            ),
             PreTradeCheckRun.suppression_marker == CONTENT_WITHHOLD_SUPPRESSION_MARKER,
             PreTradeCheckRun.suppression_expires_at > now,
             PreTradeCheckRun.terminal_outcome.in_(CONTENT_WITHHOLD_TERMINALS),
@@ -320,6 +422,7 @@ def admit_pre_trade_check(
         digest_key=admission_key,
         version_bundle=active_version_bundle,
     )
+    suppression_digest = suppression_command_digest(user_id, payload, digest_key=admission_key)
     if not _user_exists(db, user_id):
         db.rollback()
         raise PreTradeCheckNotFound
@@ -354,7 +457,7 @@ def admit_pre_trade_check(
         suppressed = _suppressed_for_basis(db, user_id, basis_digest, current_time)
         if suppressed is None:
             suppressed = _suppressed_for_equivalent_command_without_new_evidence(
-                db, user_id, active_digest, active_version_bundle, current_time
+                db, user_id, suppression_digest, active_version_bundle, current_time
             )
         if suppressed is not None:
             db.rollback()
@@ -395,6 +498,7 @@ def admit_pre_trade_check(
             idempotency_digest=idempotency_digest,
             active_command_digest=active_digest,
             review_basis_digest=basis_digest,
+            suppression_command_digest=suppression_digest,
             review_account_digest=selected_account_digest,
             review_basis_version_bundle_json=active_version_bundle.model_dump(mode="json"),
         )
@@ -496,6 +600,11 @@ def update_review_basis_version_bundle(
         bundle,
         key=digest_key or _digest_key(),
     )
+    record.suppression_command_digest = suppression_command_digest(
+        record.user_id,
+        command,
+        digest_key=digest_key,
+    )
     record.revision += 1
     db.commit()
     db.refresh(record)
@@ -527,6 +636,11 @@ def freeze_pre_trade_check_command(
         command,
         bundle,
         key=digest_key or _digest_key(),
+    )
+    record.suppression_command_digest = suppression_command_digest(
+        record.user_id,
+        command,
+        digest_key=digest_key,
     )
     record.state = "evidence_frozen"
     record.revision += 1

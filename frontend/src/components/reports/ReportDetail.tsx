@@ -49,6 +49,7 @@ interface ReportDetailProps {
   isGenerating: boolean;
   generateError: string | null;
   onGenerate: () => void;
+  showGenerateControl?: boolean;
 }
 
 export default function ReportDetail({
@@ -60,6 +61,7 @@ export default function ReportDetail({
   isGenerating,
   generateError,
   onGenerate,
+  showGenerateControl = true,
 }: ReportDetailProps) {
   if (!selectedThread) {
     return (
@@ -87,12 +89,13 @@ export default function ReportDetail({
         <LoadingSkeleton rows={6} label="Loading report…" />
       )}
       {showBody && detail && (
-        <ReportBody
-          detail={detail}
-          isGenerating={isGenerating}
-          generateError={generateError}
-          onGenerate={onGenerate}
-        />
+          <ReportBody
+            detail={detail}
+            isGenerating={isGenerating}
+            generateError={generateError}
+            onGenerate={onGenerate}
+            showGenerateControl={showGenerateControl}
+          />
       )}
     </section>
   );
@@ -118,11 +121,13 @@ function ReportBody({
   isGenerating,
   generateError,
   onGenerate,
+  showGenerateControl,
 }: {
   detail: ReportThreadDetailRead;
   isGenerating: boolean;
   generateError: string | null;
   onGenerate: () => void;
+  showGenerateControl: boolean;
 }) {
   const summary = detail.agent_summary;
   const hasScope = detail.scope_metadata !== null;
@@ -146,7 +151,7 @@ function ReportBody({
 
       {hasZeroProjectedRoles && <ZeroSectionNote />}
 
-      {(canGenerate || canRetry) && (
+      {showGenerateControl && (canGenerate || canRetry) && (
         <GenerateAgentTeamReport
           variant={canRetry ? "retry" : "generate"}
           generating={isGenerating}

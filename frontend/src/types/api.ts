@@ -186,6 +186,16 @@ export type ReportThreadStatus =
   | "failed"
   | "cancelled";
 
+/** Closed backend-owned reader projection for specialist analysis. */
+export type SpecialistAnalysisState = "pending" | "available" | "limited" | "unavailable";
+export type SpecialistAnalysisNotice =
+  | "Some specialist analysis was not included."
+  | "Specialist analysis was limited by the available evidence."
+  | "Specialist analysis unavailable."
+  | "Specialist analysis did not complete."
+  | "Specialist analysis could not start.";
+export type DeterministicEvidenceLabel = "Deterministic evidence only";
+
 /* ── Phase 29A saved Agent Team report (read side) ──────────────────────────
  * Mirrors backend `SavedAgentTeamSummaryRead` / `SavedAgentTeamRoleSummaryRead`
  * attached to a saved review artifact. The frontend renders ONLY these
@@ -321,6 +331,9 @@ export interface ReportThreadRead {
   /** P36-T7: library-card reader-section coverage, or null when no frozen
    *  Agent Team projection exists. */
   projected_role_section_coverage: ProjectedRoleSectionCoverageRead | null;
+  specialist_analysis_state: SpecialistAnalysisState | null;
+  specialist_analysis_notice: SpecialistAnalysisNotice | null;
+  deterministic_evidence_label: DeterministicEvidenceLabel | null;
 }
 
 export interface ReportMessageRead {
@@ -385,6 +398,9 @@ export interface SavedReviewArtifactRead {
   review_pipeline_label: string;
   limitations: string[];
   caveat_codes: string[];
+  specialist_analysis_state: SpecialistAnalysisState | null;
+  specialist_analysis_notice: SpecialistAnalysisNotice | null;
+  deterministic_evidence_label: DeterministicEvidenceLabel | null;
 }
 
 /* ── Generic API error shape ────────────────────────────────────────────── */

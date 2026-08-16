@@ -57,6 +57,9 @@ const selectedThread: ReportThreadRead = {
   agent_summary: syntheticLegacySummary,
   public_evidence_attribution: null,
   projected_role_section_coverage: null,
+  specialist_analysis_state: null,
+  specialist_analysis_notice: null,
+  deterministic_evidence_label: null,
 };
 
 function detailWithRetryEligibility(

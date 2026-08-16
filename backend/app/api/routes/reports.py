@@ -19,9 +19,15 @@ from app.schemas.reports import (
     SavedReviewArtifactRead,
     SavedPublicEvidencePackageRead,
 )
+from app.schemas.specialist_analysis import SpecialistAnalysisProjection
 from app.services import economic_calendar
 from app.services.reports import crud as report_service
 from app.services.reports import agent_team_report as agent_team_report_service
+from app.services.pre_trade_checks.specialist_analysis import (
+    specialist_analysis_fields,
+    specialist_analysis_for_report_thread,
+    specialist_analysis_from_frozen_artifact,
+)
 from app.services.reports.public_evidence import (
     EdgarCompanyProfileClient,
     EdgarCompanyProfileSourcePolicy,
@@ -131,17 +137,31 @@ def _api_saved_review_artifact_projection(
         summary.pop("tool_run_artifact", None)
     public_evidence = artifact.public_evidence
     payload["public_evidence"] = _api_public_evidence_projection(public_evidence)
+    payload.update(specialist_analysis_fields(specialist_analysis_from_frozen_artifact(artifact)))
     return SavedReviewArtifactApiRead.model_validate(payload)
 
 
 def _report_thread_read_from_frozen_projection(
     report_thread: object,
     agent_team_report: AgentTeamReportRead | None,
+    frozen_artifact: SavedReviewArtifactRead | None = None,
+    specialist_projection: SpecialistAnalysisProjection | None = None,
 ) -> ReportThreadRead:
     base_thread = ReportThreadRead.model_validate(report_thread)
+    if specialist_projection is not None:
+        specialist_fields = specialist_analysis_fields(specialist_projection)
+    elif frozen_artifact is not None:
+        specialist_fields = specialist_analysis_fields(specialist_analysis_from_frozen_artifact(frozen_artifact))
+    else:
+        specialist_fields = {
+            "specialist_analysis_state": None,
+            "specialist_analysis_notice": None,
+            "deterministic_evidence_label": None,
+        }
     return base_thread.model_copy(
         update={
             "projected_role_section_coverage": _projected_role_section_coverage(agent_team_report),
+            **specialist_fields,
         }
     )
 
@@ -365,7 +385,10 @@ def list_report_threads(user_id: UUID, db: Session = Depends(get_db)) -> list[Re
     return [
         _report_thread_read_from_frozen_projection(
             report_thread,
-            _frozen_agent_team_report_for_thread(report_thread),
+            _agent_team_report_from_frozen_artifact(frozen_artifact)
+            if (frozen_artifact := _frozen_saved_review_artifact_for_thread(report_thread)) is not None
+            else None,
+            frozen_artifact,
         )
         for report_thread in report_threads
     ]
@@ -377,8 +400,18 @@ def get_report_thread(user_id: UUID, thread_id: UUID, db: Session = Depends(get_
     if report_thread is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report thread not found")
     frozen_artifact = _frozen_saved_review_artifact_for_thread(report_thread)
+    specialist_projection = specialist_analysis_for_report_thread(
+        db,
+        report_thread,
+        frozen_artifact,
+    )
     agent_team_report = _agent_team_report_from_frozen_artifact(frozen_artifact)
-    base_thread = _report_thread_read_from_frozen_projection(report_thread, agent_team_report)
+    base_thread = _report_thread_read_from_frozen_projection(
+        report_thread,
+        agent_team_report,
+        frozen_artifact,
+        specialist_projection,
+    )
     return ReportThreadDetailRead(
         **base_thread.model_dump(),
         messages=report_service.list_report_messages(db, report_thread.id),

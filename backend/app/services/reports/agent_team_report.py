@@ -30,6 +30,10 @@ from app.services.agent_team.safety.report_output_safety import validate_agent_t
 from app.services.agent_team.agents.roles import role_registry
 from app.services.economic_calendar import EconomicCalendarSnapshot
 from app.services.reports.crud import saved_review_artifact_for_thread
+from app.services.pre_trade_checks.specialist_analysis import (
+    specialist_analysis_fields,
+    specialist_analysis_from_summary,
+)
 from app.services.reports.public_evidence import (
     EdgarCompanyProfileClient,
     EdgarCompanyProfileSourcePolicy,
@@ -665,10 +669,15 @@ def generate_agent_team_report_for_thread(
         p36_public_live_enabled=p36_public_live_enabled,
         p36_pm_live_enabled=p36_pm_live_enabled,
     )
+    specialist_projection = specialist_analysis_from_summary(
+        summary,
+        deterministic_evidence_displayed=artifact.deterministic_summary is not None,
+    )
     report_thread.saved_artifact_json = {
         **report_thread.saved_artifact_json,
         "public_evidence": evidence.public_evidence.model_dump(mode="json") if evidence.public_evidence else None,
         "agent_summary": summary.model_dump(mode="json"),
+        **specialist_analysis_fields(specialist_projection),
     }
     db.add(report_thread)
     db.commit()

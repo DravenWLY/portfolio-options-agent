@@ -206,6 +206,9 @@ def saved_review_artifact_for_thread(report_thread: ReportThread) -> SavedReview
         or "Portfolio Copilot review pipeline",
         limitations=tuple(saved_artifact_json.get("limitations") or ()),
         caveat_codes=tuple(saved_artifact_json.get("caveat_codes") or ()),
+        specialist_analysis_state=saved_artifact_json.get("specialist_analysis_state"),
+        specialist_analysis_notice=saved_artifact_json.get("specialist_analysis_notice"),
+        deterministic_evidence_label=saved_artifact_json.get("deterministic_evidence_label"),
     )
 
 
@@ -263,6 +266,9 @@ def _saved_artifact_json_can_be_committed(
             review_pipeline_label=saved_artifact_json.get("review_pipeline_label"),
             limitations=saved_artifact_json.get("limitations") or (),
             caveat_codes=saved_artifact_json.get("caveat_codes") or (),
+            specialist_analysis_state=saved_artifact_json.get("specialist_analysis_state"),
+            specialist_analysis_notice=saved_artifact_json.get("specialist_analysis_notice"),
+            deterministic_evidence_label=saved_artifact_json.get("deterministic_evidence_label"),
         )
     except (KeyError, TypeError, ValidationError, ValueError):
         return False

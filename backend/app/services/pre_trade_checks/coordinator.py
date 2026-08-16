@@ -27,6 +27,11 @@ from app.schemas.pre_trade_checks import PreTradeCheckAcceptedRead, PreTradeChec
 from app.schemas.reports import SavedAgentTeamSummaryRead, SavedReviewArtifactRead
 from app.services.agent_team.llm_clients.factory import LLMProviderResolution
 from app.services.pre_trade_checks import admission, construction
+from app.services.pre_trade_checks.specialist_analysis import (
+    specialist_analysis_fields,
+    specialist_analysis_from_summary,
+)
+from app.schemas.specialist_analysis import SpecialistAnalysisProjection
 from app.services.reports import agent_team_report
 from app.services.reports.crud import saved_review_artifact_for_thread
 
@@ -102,6 +107,38 @@ def _run_for_update(
     return record
 
 
+def _write_specialist_analysis_projection(
+    db: Session,
+    record: PreTradeCheckRun,
+    projection: SpecialistAnalysisProjection,
+    *,
+    allow_missing: bool = False,
+) -> None:
+    """Persist the small reader truth alongside the frozen report shell."""
+
+    thread = db.scalar(
+        select(ReportThread)
+        .where(
+            ReportThread.id == record.report_thread_id,
+            ReportThread.user_id == record.user_id,
+            ReportThread.deleted_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if thread is None or not isinstance(thread.saved_artifact_json, dict):
+        if allow_missing:
+            return
+        raise PreTradeCheckCoordinatorPersistenceError("pre-trade check report shell is missing")
+    payload = dict(thread.saved_artifact_json)
+    payload.update(specialist_analysis_fields(projection))
+    try:
+        SavedReviewArtifactRead.model_validate(payload)
+    except (TypeError, ValidationError, ValueError):
+        raise PreTradeCheckCoordinatorPersistenceError("specialist analysis reader state is invalid") from None
+    thread.saved_artifact_json = payload
+    db.add(thread)
+
+
 def _safe_projection(record: PreTradeCheckRun, *, reused_existing_run: bool) -> PreTradeCheckAcceptedRead:
     return admission._projection(record, reused_existing_run=reused_existing_run)
 
@@ -138,6 +175,29 @@ def _mark_persistence_recovery_required(
     record.lease_expires_at = None
     record.recovery_at = current_time
     record.revision += 1
+    thread = db.scalar(
+        select(ReportThread).where(
+            ReportThread.id == record.report_thread_id,
+            ReportThread.user_id == record.user_id,
+            ReportThread.deleted_at.is_(None),
+        )
+    )
+    deterministic_evidence_displayed = bool(
+        isinstance(getattr(thread, "saved_artifact_json", None), dict)
+        and thread.saved_artifact_json.get("deterministic_summary") is not None
+    ) if thread is not None else False
+    _write_specialist_analysis_projection(
+        db,
+        record,
+        SpecialistAnalysisProjection(
+            state="unavailable",
+            notice=None,
+            deterministic_evidence_label=(
+                "Deterministic evidence only" if deterministic_evidence_displayed else None
+            ),
+        ),
+        allow_missing=True,
+    )
     db.commit()
     db.refresh(record)
     return record
@@ -185,6 +245,46 @@ def _claim_specialist_run(
     record.lease_owner = worker_id
     record.lease_expires_at = current_time + timedelta(seconds=effective_lease_seconds)
     record.revision += 1
+    try:
+        artifact = _frozen_artifact_for_run(db, record)
+        if (
+            artifact.scope_metadata is None
+            or artifact.deterministic_summary is None
+            or artifact.public_evidence is None
+        ):
+            raise PreTradeCheckCoordinatorPersistenceError("frozen evidence package is incomplete")
+    except PreTradeCheckCoordinatorPersistenceError:
+        return _mark_pre_dispatch_failure(
+            db,
+            user_id,
+            run_reference,
+            worker_id,
+            now=current_time,
+        )
+    deterministic_evidence_displayed = False
+    if isinstance(record.report_thread_id, UUID):
+        thread = db.scalar(
+            select(ReportThread).where(
+                ReportThread.id == record.report_thread_id,
+                ReportThread.user_id == record.user_id,
+                ReportThread.deleted_at.is_(None),
+            )
+        )
+        deterministic_evidence_displayed = bool(
+            isinstance(getattr(thread, "saved_artifact_json", None), dict)
+            and thread.saved_artifact_json.get("deterministic_summary") is not None
+        ) if thread is not None else False
+    _write_specialist_analysis_projection(
+        db,
+        record,
+        SpecialistAnalysisProjection(
+            state="pending",
+            notice=None,
+            deterministic_evidence_label=(
+                "Deterministic evidence only" if deterministic_evidence_displayed else None
+            ),
+        ),
+    )
     db.commit()
     db.refresh(record)
     return record
@@ -238,6 +338,11 @@ def _release_specialist_lease(
     record.lease_owner = None
     record.lease_expires_at = None
     record.revision += 1
+    _write_specialist_analysis_projection(
+        db,
+        record,
+        SpecialistAnalysisProjection(state=None, notice=None, deterministic_evidence_label=None),
+    )
     db.commit()
     db.refresh(record)
     return record
@@ -472,6 +577,14 @@ def _finalize_generation(
 
     artifact_payload = dict(thread.saved_artifact_json)
     artifact_payload["agent_summary"] = summary.model_dump(mode="json")
+    artifact_payload.update(
+        specialist_analysis_fields(
+            specialist_analysis_from_summary(
+                summary,
+                deterministic_evidence_displayed=persisted_artifact.deterministic_summary is not None,
+            )
+        )
+    )
     report_payload = dict(artifact_payload.get("report") or {})
     report_payload["status"] = "completed"
     report_payload["updated_at"] = current_time.isoformat()

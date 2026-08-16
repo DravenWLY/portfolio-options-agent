@@ -7,6 +7,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.schemas.specialist_analysis import (
+    DeterministicEvidenceLabel,
+    SpecialistAnalysisNotice,
+    SpecialistAnalysisState,
+)
 from app.schemas.trade_review_workspace import InstrumentIdentityRead, ReportScopeMetadataRead
 from app.services.agent_team.llm_clients.contracts import find_secret_like_values
 from app.services.privacy import FORBIDDEN_TRADE_REVIEW_WORKSPACE_KEYS, find_forbidden_keys
@@ -263,11 +268,56 @@ _NORMALIZED_EVENT_LABEL_FORBIDDEN_RE = re.compile(
     r"secret|token|password)\b|\b(?:econ_evt|filref|evcar|evslot)_[a-z0-9_-]+\b)",
     re.IGNORECASE,
 )
+_SPECIALIST_ANALYSIS_FIELD_NAMES = frozenset(
+    {
+        "specialist_analysis_state",
+        "specialist_analysis_notice",
+        "deterministic_evidence_label",
+    }
+)
+_SPECIALIST_ANALYSIS_NOTICE_BY_STATE = {
+    "limited": frozenset(
+        {
+            "Some specialist analysis was not included.",
+            "Specialist analysis was limited by the available evidence.",
+        }
+    ),
+    "unavailable": frozenset(
+        {
+            None,
+            "Specialist analysis unavailable.",
+            "Specialist analysis did not complete.",
+            "Specialist analysis could not start.",
+        }
+    ),
+}
 
 
 def _raise_normalized_event_carrier_error(message: str) -> None:
     raise ValidationError.from_exception_data(
         "SavedNormalizedEventCarrierRead",
+        [
+            {
+                "type": "value_error",
+                "loc": (),
+                "msg": message,
+                "input": None,
+                "ctx": {"error": ValueError(message)},
+            }
+        ],
+    )
+
+
+def _contains_specialist_analysis_fields(value: object) -> bool:
+    if isinstance(value, Mapping):
+        return bool(_SPECIALIST_ANALYSIS_FIELD_NAMES.intersection(value))
+    return False
+
+
+def _raise_specialist_analysis_error(detail: str) -> None:
+    message = f"specialist analysis reader fields: {detail}"
+    raise ValidationError.from_exception_data(
+        "SpecialistAnalysisReaderFields",
         [
             {
                 "type": "value_error",
@@ -868,6 +918,9 @@ class ReportThreadRead(BaseModel):
     agent_summary: "SavedAgentTeamSummaryApiRead | None" = None
     public_evidence_attribution: ReportPublicEvidenceAttributionRead | None = None
     projected_role_section_coverage: ProjectedRoleSectionCoverageRead | None = None
+    specialist_analysis_state: SpecialistAnalysisState | None = None
+    specialist_analysis_notice: SpecialistAnalysisNotice | None = None
+    deterministic_evidence_label: DeterministicEvidenceLabel | None = None
 
 
 class ReportMessageCreate(BaseModel):
@@ -1870,6 +1923,9 @@ class SavedReviewArtifactRead(BaseModel):
     review_pipeline_label: str
     limitations: tuple[str, ...]
     caveat_codes: tuple[str, ...]
+    specialist_analysis_state: SpecialistAnalysisState | None = None
+    specialist_analysis_notice: SpecialistAnalysisNotice | None = None
+    deterministic_evidence_label: DeterministicEvidenceLabel | None = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1881,11 +1937,31 @@ class SavedReviewArtifactRead(BaseModel):
         try:
             return handler(value)
         except (ValidationError, ValueError) as error:
+            if _contains_specialist_analysis_fields(value):
+                _raise_specialist_analysis_error("payload is not a valid closed projection")
             _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
 
     @model_validator(mode="after")
     def saved_review_artifact_must_be_safe(self) -> "SavedReviewArtifactRead":
+        if self.specialist_analysis_state is None:
+            if self.specialist_analysis_notice is not None or self.deterministic_evidence_label is not None:
+                _raise_specialist_analysis_error("incomplete historical projection")
+        elif self.specialist_analysis_state in {"available", "pending"}:
+            if self.specialist_analysis_notice is not None:
+                _raise_specialist_analysis_error("state has an incompatible notice")
+            if self.specialist_analysis_state == "available" and self.deterministic_evidence_label is not None:
+                _raise_specialist_analysis_error("available analysis cannot carry a deterministic-only label")
+        elif self.specialist_analysis_notice not in _SPECIALIST_ANALYSIS_NOTICE_BY_STATE[self.specialist_analysis_state]:
+            _raise_specialist_analysis_error("state has an incompatible notice")
+        if (
+            self.deterministic_summary is not None
+            and self.specialist_analysis_state not in {None, "available"}
+            and self.deterministic_evidence_label != "Deterministic evidence only"
+        ):
+            _raise_specialist_analysis_error("deterministic evidence is missing its reader label")
+        if self.deterministic_summary is None and self.deterministic_evidence_label is not None:
+            _raise_specialist_analysis_error("deterministic-only label has no deterministic evidence")
         try:
             validate_saved_review_reference(self.artifact_reference)
             if self.source_reference is not None:
@@ -2540,6 +2616,9 @@ class SavedReviewArtifactApiRead(BaseModel):
     review_pipeline_label: str
     limitations: tuple[str, ...]
     caveat_codes: tuple[str, ...]
+    specialist_analysis_state: SpecialistAnalysisState | None = None
+    specialist_analysis_notice: SpecialistAnalysisNotice | None = None
+    deterministic_evidence_label: DeterministicEvidenceLabel | None = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -2551,12 +2630,32 @@ class SavedReviewArtifactApiRead(BaseModel):
         try:
             return handler(value)
         except (ValidationError, ValueError) as error:
+            if _contains_specialist_analysis_fields(value):
+                _raise_specialist_analysis_error("payload is not a valid closed projection")
             if _contains_normalized_event_identities(value):
                 _raise_redacted_event_identity_validation_error(value, handler)
             raise error
 
     @model_validator(mode="after")
     def api_artifact_must_not_contain_internal_identities(self) -> "SavedReviewArtifactApiRead":
+        if self.specialist_analysis_state is None:
+            if self.specialist_analysis_notice is not None or self.deterministic_evidence_label is not None:
+                _raise_specialist_analysis_error("incomplete historical projection")
+        elif self.specialist_analysis_state in {"available", "pending"}:
+            if self.specialist_analysis_notice is not None:
+                _raise_specialist_analysis_error("state has an incompatible notice")
+            if self.specialist_analysis_state == "available" and self.deterministic_evidence_label is not None:
+                _raise_specialist_analysis_error("available analysis cannot carry a deterministic-only label")
+        elif self.specialist_analysis_notice not in _SPECIALIST_ANALYSIS_NOTICE_BY_STATE[self.specialist_analysis_state]:
+            _raise_specialist_analysis_error("state has an incompatible notice")
+        if (
+            self.deterministic_summary is not None
+            and self.specialist_analysis_state not in {None, "available"}
+            and self.deterministic_evidence_label != "Deterministic evidence only"
+        ):
+            _raise_specialist_analysis_error("deterministic evidence is missing its reader label")
+        if self.deterministic_summary is None and self.deterministic_evidence_label is not None:
+            _raise_specialist_analysis_error("deterministic-only label has no deterministic evidence")
         if _contains_normalized_event_identities(self):
             _raise_normalized_event_carrier_error("normalized event identity validation failed")
         validate_saved_review_artifact_payload(self.model_dump(mode="python"))

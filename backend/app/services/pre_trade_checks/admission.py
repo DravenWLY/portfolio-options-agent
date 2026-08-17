@@ -30,7 +30,12 @@ from app.schemas.pre_trade_checks import (
 )
 from app.schemas.trade_review_workspace import validate_account_reference
 from app.services.agent_team.auditing.v3_value_gates import P36_ROLE_PROMPT_VERSION
+from app.services.agent_team.llm_clients.config import LLMRuntimeSnapshot
 from app.services.broker_import.references import opaque_account_reference
+from app.services.pre_trade_checks.model_options import (
+    ModelSelectionError,
+    validate_model_selection_for_admission,
+)
 
 
 CONTENT_WITHHOLD_SUPPRESSION_COOLDOWN_SECONDS: Final[int] = 300
@@ -101,6 +106,9 @@ class PreTradeCheckNotFound(Exception):
 
 class PreTradeCheckPersistenceError(Exception):
     """Closed internal failure for an invalid private command work item."""
+
+
+PreTradeCheckModelSelectionError = ModelSelectionError
 
 
 @dataclass(frozen=True)
@@ -407,9 +415,19 @@ def admit_pre_trade_check(
     digest_key: bytes | None = None,
     now: datetime | None = None,
     version_bundle: PreTradeCheckVersionBundle | None = None,
+    require_model_selection: bool = False,
+    runtime_snapshot: LLMRuntimeSnapshot | None = None,
 ) -> AdmissionResult:
     """Atomically admit one shell, or return an existing safe shell."""
 
+    if require_model_selection or payload.model_selection is not None:
+        validate_model_selection_for_admission(
+            payload.model_selection,
+            runtime_snapshot=runtime_snapshot,
+        )
+    # Keep the value local to this pre-shell validation boundary.  The later
+    # provider/provenance lane owns persistence and dispatch; admission must
+    # not resolve or construct a provider from it.
     current_time = now or _now_utc()
     active_version_bundle = PreTradeCheckVersionBundle.model_validate(
         version_bundle or CURRENT_REVIEW_BASIS_VERSION_BUNDLE

@@ -1,7 +1,8 @@
 import json
 from collections.abc import Mapping
+from uuid import uuid4
 
-from app.schemas.pre_trade_checks import PreTradeCheckCommand
+from app.schemas.pre_trade_checks import PreTradeCheckCommand, PreTradeCheckModelSelection
 from app.services.pre_trade_checks import admission
 
 
@@ -19,6 +20,7 @@ _COMMAND_FIELDS = frozenset(
         "option_leg",
         "portfolio_context_selection",
         "review_account_selection",
+        "model_selection",
     }
 )
 _SUPPRESSION_PROJECTION_FIELD_PATHS = frozenset(
@@ -47,6 +49,13 @@ _SUPPRESSION_PROJECTION_FIELD_PATHS = frozenset(
         "review_account_selection.account_reference",
     }
 )
+_MODEL_SELECTION_FIELD_PATHS = frozenset(
+    {
+        "model_selection",
+        "model_selection.cheap_model_option_id",
+        "model_selection.deep_model_option_id",
+    }
+)
 
 
 def _stock_command() -> PreTradeCheckCommand:
@@ -66,6 +75,15 @@ def _stock_command() -> PreTradeCheckCommand:
             },
         }
     )
+
+
+def _stock_command_with_model_selection() -> PreTradeCheckCommand:
+    payload = _stock_command().model_dump(mode="json")
+    payload["model_selection"] = PreTradeCheckModelSelection(
+        cheap_model_option_id="mopt_7f3c1a9e",
+        deep_model_option_id="mopt_3a7e5c19",
+    ).model_dump(mode="json")
+    return PreTradeCheckCommand.model_validate(payload)
 
 
 def _option_command() -> PreTradeCheckCommand:
@@ -112,7 +130,10 @@ def _suppression_projection(command: PreTradeCheckCommand) -> Mapping[str, objec
     if projection is not None:
         projected = projection(command)
         canonical = json.loads(admission.canonical_command(command))
-        assert _field_paths(projected) == _field_paths(canonical), _RESTORATION_REQUIREMENT
+        canonical_paths = _field_paths(canonical)
+        projected_paths = _field_paths(projected)
+        assert canonical_paths - _MODEL_SELECTION_FIELD_PATHS == projected_paths, _RESTORATION_REQUIREMENT
+        assert projected_paths.isdisjoint(_MODEL_SELECTION_FIELD_PATHS), _RESTORATION_REQUIREMENT
         return projected
     # T1's committed command has no additive fields, so its complete canonical
     # shape is byte-equivalent to the future model-independent projection.
@@ -124,7 +145,41 @@ def test_command_growth_requires_restoring_suppression_projection_first() -> Non
 
     projected_paths = frozenset(
         path
-        for command in (_stock_command(), _option_command())
+        for command in (
+            _stock_command(),
+            _stock_command_with_model_selection(),
+            _option_command(),
+        )
         for path in _field_paths(_suppression_projection(command))
     )
     assert projected_paths == _SUPPRESSION_PROJECTION_FIELD_PATHS, _RESTORATION_REQUIREMENT
+
+
+def test_model_selection_is_excluded_only_from_suppression_digest() -> None:
+    user_id = uuid4()
+    base = _stock_command()
+    selected = _stock_command_with_model_selection()
+    base_active_digest = admission.command_digests(
+        user_id,
+        base,
+        "client-key-123456",
+        digest_key=b"test-only-key",
+    )[1]
+    selected_active_digest = admission.command_digests(
+        user_id,
+        selected,
+        "client-key-123456",
+        digest_key=b"test-only-key",
+    )[1]
+
+    assert admission.suppression_command_digest(
+        user_id,
+        base,
+        digest_key=b"test-only-key",
+    ) == admission.suppression_command_digest(
+        user_id,
+        selected,
+        digest_key=b"test-only-key",
+    )
+    assert admission.canonical_command(base) != admission.canonical_command(selected)
+    assert base_active_digest != selected_active_digest

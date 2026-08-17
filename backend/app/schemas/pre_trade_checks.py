@@ -15,6 +15,16 @@ PreTradeCheckReaderPhase = Literal[
 ]
 PreTradeCheckSaveState = Literal["saving", "saved", "not_saved"]
 PreTradeCheckWorkItemState = Literal["queued", "claimed", "frozen", "replaced"]
+PreTradeCheckModelTier = Literal["cheap", "deep"]
+PreTradeCheckModelOptionAvailability = Literal[
+    "available",
+    "environment_unavailable",
+    "configuration_conflict",
+]
+PreTradeCheckModelUsageDisclosure = Literal[
+    "provider_limits_apply",
+    "provider_billing_may_apply",
+]
 
 _OPAQUE_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{7,127}$")
 _OPAQUE_REFERENCE_RE = re.compile(r"^(?:ptrun|rptth|svrev)_[a-f0-9]{32}$")
@@ -24,6 +34,58 @@ class PreTradeCheckCommand(TradeReviewPortfolioPreviewRequest):
     """Strict public command; all trade semantics come from the existing schema."""
 
     model_config = ConfigDict(extra="forbid")
+    # Nullable for the pre-picker operator path.  The user-facing picker
+    # admission seam requires this object explicitly; omission never selects a
+    # backend default.
+    model_selection: "PreTradeCheckModelSelection | None" = None
+
+
+class PreTradeCheckModelSelection(BaseModel):
+    """Opaque, backend-issued cheap/deep model selectors."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cheap_model_option_id: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^mopt_[a-z0-9]{8,32}$",
+    )
+    deep_model_option_id: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^mopt_[a-z0-9]{8,32}$",
+    )
+
+
+PreTradeCheckCommand.model_rebuild()
+
+
+class PreTradeCheckModelOptionRead(BaseModel):
+    """Lossy current option metadata; provider model IDs stay private."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_option_id: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^mopt_[a-z0-9]{8,32}$",
+    )
+    display_name: str = Field(min_length=1, max_length=120)
+    provider_label: str = Field(min_length=1, max_length=80)
+    tier: PreTradeCheckModelTier
+    availability: PreTradeCheckModelOptionAvailability
+    usage_disclosure: PreTradeCheckModelUsageDisclosure
+
+
+class PreTradeCheckModelOptionsRead(BaseModel):
+    """Static picker metadata with no credentials or raw provider identity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    contract_version: Literal["p36_pre_trade_check_model_options_v1"]
+    default_selection: PreTradeCheckModelSelection | None = None
+    options: tuple[PreTradeCheckModelOptionRead, ...] = ()
+    quota_state: Literal["unknown"] = "unknown"
 
 
 class PreTradeCheckVersionBundle(BaseModel):

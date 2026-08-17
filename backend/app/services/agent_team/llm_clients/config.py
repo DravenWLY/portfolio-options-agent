@@ -6,6 +6,7 @@ external.
 """
 
 from dataclasses import asdict, dataclass, field
+import os
 from typing import Literal, Mapping
 
 from app.services.agent_team.llm_clients.contracts import validate_llm_provider_payload
@@ -14,6 +15,15 @@ from app.services.agent_team.llm_clients.contracts import validate_llm_provider_
 LLMMode = Literal["mock", "live"]
 LLMProviderName = Literal["mock", "google", "openai"]
 LLMRateLimitFallback = Literal["partial_report"]
+
+# The model-selection catalog is allowed to mention future providers, but all
+# credential-name knowledge remains in this one backend-owned map.  It is
+# metadata only; it never exposes values or constructs a provider.
+PROVIDER_API_KEY_ENV: Mapping[str, str] = {
+    "google": "GOOGLE_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
 
 DEFAULT_MOCK_MODEL = "mock-agent-team-v1"
 # Verified against the official Gemini API model list
@@ -30,6 +40,31 @@ MAX_MODEL_CANDIDATES = 4
 
 class LLMProviderConfigurationError(ValueError):
     """Safe provider configuration error that never carries secret values."""
+
+
+@dataclass(frozen=True)
+class LLMRuntimeSnapshot:
+    """Provider-call-free runtime facts safe for backend decision seams.
+
+    This intentionally contains only mode/configuration booleans and credential
+    presence.  It never carries a model value, candidate text, endpoint, or
+    secret.
+    """
+
+    mode: str
+    provider: str
+    candidate_chain_configured: bool
+    configuration_conflict: bool
+    google_credential_available: bool
+    openai_credential_available: bool
+    anthropic_credential_available: bool
+
+    def credential_available(self, provider: str) -> bool:
+        return {
+            "google": self.google_credential_available,
+            "openai": self.openai_credential_available,
+            "anthropic": self.anthropic_credential_available,
+        }.get(provider, False)
 
 
 @dataclass(frozen=True)
@@ -165,8 +200,55 @@ def load_llm_provider_config(env: Mapping[str, str] | None = None) -> LLMProvide
         token_budget_per_run=_int(values.get("POA_LLM_TOKEN_BUDGET_PER_RUN"), default=4000),
         rate_limit_fallback=_text(values.get("POA_LLM_RATE_LIMIT_FALLBACK"), default="partial_report"),  # type: ignore[arg-type]
         live_tests_enabled=live_llm_tests_enabled(values),
-        google_credential_available=bool(_text(values.get("GOOGLE_API_KEY"), default="")),
-        openai_credential_available=bool(_text(values.get("OPENAI_API_KEY"), default="")),
+        google_credential_available=bool(
+            _text(values.get(PROVIDER_API_KEY_ENV["google"]), default="")
+        ),
+        openai_credential_available=bool(
+            _text(values.get(PROVIDER_API_KEY_ENV["openai"]), default="")
+        ),
+    )
+
+
+def runtime_snapshot_from_config(config: LLMProviderConfig) -> LLMRuntimeSnapshot:
+    """Adapt an explicit sanitized config for unit/test decision seams."""
+
+    return LLMRuntimeSnapshot(
+        mode=config.mode,
+        provider=config.provider,
+        candidate_chain_configured=bool(config.model_candidates),
+        configuration_conflict=False,
+        google_credential_available=config.google_credential_available,
+        openai_credential_available=config.openai_credential_available,
+        anthropic_credential_available=False,
+    )
+
+
+def load_llm_runtime_snapshot(
+    env: Mapping[str, str] | None = None,
+) -> LLMRuntimeSnapshot:
+    """Read current process configuration without constructing a provider.
+
+    Passing ``env`` remains the explicit deterministic test seam.  The default
+    reads only the process configuration; no model/provider client is built.
+    """
+
+    values = dict(os.environ if env is None else env)
+    mode = (values.get("POA_LLM_MODE") or "mock").strip().lower()
+    provider = (values.get("POA_LLM_PROVIDER") or ("mock" if mode == "mock" else "google")).strip().lower()
+    candidate_chain_configured = bool((values.get("POA_LLM_MODEL_CANDIDATES") or "").strip())
+    configuration_conflict = (
+        mode not in {"mock", "live"}
+        or provider not in {"mock", "google", "openai"}
+        or (candidate_chain_configured and mode != "live")
+    )
+    return LLMRuntimeSnapshot(
+        mode=mode,
+        provider=provider,
+        candidate_chain_configured=candidate_chain_configured,
+        configuration_conflict=configuration_conflict,
+        google_credential_available=bool((values.get(PROVIDER_API_KEY_ENV["google"]) or "").strip()),
+        openai_credential_available=bool((values.get(PROVIDER_API_KEY_ENV["openai"]) or "").strip()),
+        anthropic_credential_available=bool((values.get(PROVIDER_API_KEY_ENV["anthropic"]) or "").strip()),
     )
 
 
@@ -179,8 +261,8 @@ def load_llm_provider_secrets(env: Mapping[str, str] | None = None) -> LLMProvid
 
     values = env or {}
     return LLMProviderSecrets(
-        google_api_key=values.get("GOOGLE_API_KEY"),
-        openai_api_key=values.get("OPENAI_API_KEY"),
+        google_api_key=values.get(PROVIDER_API_KEY_ENV["google"]),
+        openai_api_key=values.get(PROVIDER_API_KEY_ENV["openai"]),
     )
 
 

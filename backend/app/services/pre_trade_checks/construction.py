@@ -262,7 +262,9 @@ def _prepare(
         derived_exposure_sections.clear()
         derived_exposure_sections.extend(sections)
 
-    preview_payload = TradeReviewPortfolioPreviewRequest.model_validate(command.model_dump(mode="python"))
+    preview_payload = TradeReviewPortfolioPreviewRequest.model_validate(
+        command.model_dump(mode="python", exclude={"model_selection"})
+    )
     workspace = build_trade_review_workspace_portfolio_preview(
         preview_payload,
         generated_at=generated_at,

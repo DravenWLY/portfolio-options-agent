@@ -3,6 +3,8 @@ from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
 
+import importlib
+
 import pytest
 
 from app.services.agent_team.llm_clients.contracts import (
@@ -43,6 +45,63 @@ from app.services.agent_team.tool_mediated_report import (
     usable_content_by_role,
 )
 from app.services.agent_team.tools import ToolResult, default_tool_registry, validate_tool_payload
+
+
+@pytest.fixture(autouse=True)
+def _facade_and_runner_must_be_the_same_namespace() -> None:
+    """Fail loudly when the facade and the runner stop sharing objects.
+
+    This module imports its subject through the tool_mediated_report FACADE and
+    patches symbols on the RUNNER. Those are the same objects only while nobody has
+    re-imported the runner: the facade star-imports, so it holds bindings to
+    function objects whose __globals__ is the module dict that existed when it was
+    imported. Pop the runner out of sys.modules and let it be re-imported, and the
+    facade keeps the old functions while patches land on the new dict.
+
+    When that happens a patch does nothing and the test exercises unpatched code.
+    For test_e6_validation_backstop_falls_back_to_validation_failed that meant the
+    injected unsafe synthesis was never used, the real safe synthesis was built and
+    accepted, and a SAFETY test passed while testing nothing at all. A green suite
+    is the worst possible symptom, so this is checked before EVERY test here rather
+    than left to the one that happened to expose it.
+
+    THE CURRENT MODULE IS RESOLVED FROM sys.modules ON EVERY CALL, deliberately.
+    Comparing the facade against this module's own `runner_subject` alias is
+    useless: after a pop both are stale, they still agree with each other, and the
+    guard passes while every patch misses. That is not a hypothetical -- it is what
+    the first version of this fixture did, and it sat silent through a deliberately
+    diverged run. Tests inside this module import the runner in their own bodies,
+    which resolves through sys.modules, so that is the namespace patches land in
+    and the one that has to be checked.
+
+    Compares whole re-exported surfaces rather than a named list, so a test added
+    later that patches some other runner symbol is covered without anyone
+    remembering to extend this.
+    """
+
+    current_runner = importlib.import_module("app.services.agent_team.orchestration.tool_mediated_runner")
+
+    stale_alias = current_runner is not runner_subject
+    diverged = sorted(
+        name
+        for name in vars(current_runner)
+        if not name.startswith("__")
+        and hasattr(subject, name)
+        and getattr(subject, name) is not getattr(current_runner, name)
+    )
+    detail = []
+    if diverged:
+        detail.append(f"diverged symbols: {diverged}")
+    if stale_alias:
+        detail.append("this module's runner_subject alias is stale")
+    assert not stale_alias and not diverged, (
+        "tool_mediated_report (facade) and tool_mediated_runner no longer share "
+        f"objects -- {'; '.join(detail)}. Patches applied to the runner will not "
+        "affect code reached through the facade, so tests here would pass WITHOUT "
+        "TESTING. Something re-imported the runner without restoring sys.modules "
+        "-- see test_orchestration_layout.py::test_models_foundation_has_no_cycle"
+        "_dependency_on_runner_or_auditor."
+    )
 from app.services.market_data.eod_history import market_context_execution_context_for_client
 from app.schemas.reports import SavedAgentTeamSummaryRead, SavedEvidenceSectionRead
 from tests.services.agent_team.test_tools import (

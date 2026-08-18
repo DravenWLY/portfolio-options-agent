@@ -56,18 +56,45 @@ def test_symbols_resolve_to_their_new_home_modules() -> None:
 
 
 def test_models_foundation_has_no_cycle_dependency_on_runner_or_auditor() -> None:
-    # models must import cleanly WITHOUT importing the runner or auditor, so the
-    # shared-foundation layering that breaks the type cycle actually holds.
+    """models must import cleanly WITHOUT importing the runner or auditor, so the
+    shared-foundation layering that breaks the type cycle actually holds.
+
+    THE POP ESCAPES THIS TEST IF IT IS NOT UNDONE, so it is undone in a finally.
+    Read this before adding another sys.modules pop anywhere in this package.
+
+    tool_mediated_report is a star-import facade: once imported it holds BINDINGS
+    to the runner's function objects. Popping the runner and letting it be
+    re-imported builds a new module with a new __dict__, and the facade keeps
+    pointing at the old functions, whose __globals__ is the orphaned old dict.
+    Any later test that patches a runner symbol and executes through the facade
+    then patches one namespace and runs the other.
+
+    That is not hypothetical. It silently disarmed
+    test_tool_mediated_report.py::test_e6_validation_backstop_falls_back_to_
+    validation_failed -- the injected unsafe synthesis never reached the
+    validator, so a SAFETY test passed while testing nothing. The symptom was a
+    green suite, which is why it survived so long.
+
+    The ORIGINAL module objects are restored, not a fresh import: re-importing
+    would mint new objects and re-break the very identity being protected.
+    """
+
     import sys
 
-    for mod in (
+    popped_modules = (
         "app.services.agent_team.orchestration.models",
         "app.services.agent_team.auditing.evidence_auditor",
         "app.services.agent_team.orchestration.tool_mediated_runner",
-    ):
-        sys.modules.pop(mod, None)
-    models = importlib.import_module("app.services.agent_team.orchestration.models")
-    # auditor uses the shared dataclasses from models (same objects).
-    auditor = importlib.import_module("app.services.agent_team.auditing.evidence_auditor")
-    assert auditor.RoleFindingSet is models.RoleFindingSet
-    assert auditor.usable_content_by_role is models.usable_content_by_role
+    )
+    saved = {name: sys.modules[name] for name in popped_modules if name in sys.modules}
+    try:
+        for mod in popped_modules:
+            sys.modules.pop(mod, None)
+        models = importlib.import_module("app.services.agent_team.orchestration.models")
+        # auditor uses the shared dataclasses from models (same objects).
+        auditor = importlib.import_module("app.services.agent_team.auditing.evidence_auditor")
+        assert auditor.RoleFindingSet is models.RoleFindingSet
+        assert auditor.usable_content_by_role is models.usable_content_by_role
+    finally:
+        for name, module in saved.items():
+            sys.modules[name] = module

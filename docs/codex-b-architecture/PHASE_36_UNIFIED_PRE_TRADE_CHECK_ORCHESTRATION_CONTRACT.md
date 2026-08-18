@@ -638,6 +638,12 @@ created from now on is stamped `generation_contract="unified_pre_trade_check"` a
 creation, so its public-evidence requirement applies to nothing new. Do not read
 that gate as protecting current traffic.
 
+Funds are refused in the UPTC preflight **temporarily**, pending reconciliation of
+the readiness-lane and package-section vocabularies for funds
+(`company_recent_filings` vs `public_events_calendar` vs `etf_fund_events`), which
+do not map one-to-one; until then a fund report would label a category fact as a
+missing lane. Remove this paragraph with the refusal branch.
+
 ### Stage 4 - Cleanup
 
 Remove legacy mutation routes only after founder acceptance, compatibility

@@ -19,6 +19,7 @@ from app.config import ConfigurationError
 from app.models.pre_trade_check import PreTradeCheckRun
 from app.models.report_thread import ReportThread
 from app.schemas.reports import (
+    AgentTeamGenerationLimitationNotice,
     AgentTeamGenerationNotReadyDetailRead,
     AgentTeamGenerationNotReadyReasonCode,
     PublicEvidenceLaneRead,
@@ -29,6 +30,7 @@ from app.schemas.reports import (
     SavedPublicEvidencePackageRead,
     SavedPublicEvidenceSectionRead,
     SavedReviewArtifactRead,
+    FUND_EVIDENCE_LIMITATION_NOTICE,
     UNIFIED_PRE_TRADE_CHECK_CONTRACT,
 )
 from app.schemas.trade_review_workspace import InstrumentIdentityRead
@@ -220,6 +222,32 @@ def evaluate_unified_pre_trade_generation_preflight_for_thread(
             return _not_ready_generation_decision("evidence_privacy_validation_failed")
     except (TypeError, ValidationError, ValueError):
         return _not_ready_generation_decision("evidence_privacy_validation_failed")
+
+    # TEMPORARY, and narrow to funds. Everything else about the UPTC contract is
+    # unchanged: unavailable, limited, stale and not-reviewed lanes stay role-local
+    # inputs, and no other instrument class is checked here.
+    #
+    # A fund is refused only because the product cannot yet DESCRIBE a fund
+    # honestly, not because a fund is riskier or less worth reviewing. Two
+    # vocabularies disagree about the same lanes: _public_evidence_preparation_
+    # readiness calls a fund's issuer lanes not_applicable, while the frozen
+    # package a specialist reads calls them not_reviewed, and
+    # _unavailable_inventory in tool_mediated_runner buckets not_applicable as
+    # unavailable regardless. So a fund run would tell the reader that fund
+    # fundamentals are missing, when the truth is that a fund has no issuer
+    # financials to miss.
+    #
+    # REMOVE THIS BRANCH once the lane/section vocabularies are reconciled --
+    # company_recent_filings versus public_events_calendar versus etf_fund_events
+    # do not map one-to-one for a fund, which is why the fix is a contract change
+    # and not a restamp. Codex B owns that reconciliation. Nothing else needs to
+    # change here when it lands: delete the branch and its test.
+    identity = evidence.trade_intent_summary.instrument_identity
+    if identity.resolved_instrument_kind == "etf_or_fund":
+        return _not_ready_generation_decision(
+            "etf_evidence_contract_not_available",
+            limitation_notice=FUND_EVIDENCE_LIMITATION_NOTICE,
+        )
     return ToolMediatedGenerationGateDecision(allowed=True)
 
 
@@ -396,12 +424,15 @@ def _not_ready_generation_decision(
         "evidence_privacy_validation_failed",
         "frozen_evidence_replacement_forbidden",
     ],
+    *,
+    limitation_notice: AgentTeamGenerationLimitationNotice | None = None,
 ) -> ToolMediatedGenerationGateDecision:
     return ToolMediatedGenerationGateDecision(
         allowed=False,
         refusal=AgentTeamGenerationNotReadyDetailRead(
             readiness="not_ready",
             reason_codes=(reason_code,),
+            limitation_notice=limitation_notice,
         ),
     )
 

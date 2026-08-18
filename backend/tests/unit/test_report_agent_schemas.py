@@ -314,8 +314,37 @@ def test_agent_team_generation_not_ready_schema_exposes_only_closed_metadata() -
             "code": "agent_team_generation_not_ready",
             "readiness": "partial",
             "reason_codes": ["required_evidence_unavailable"],
+            # Present and null. The refusal carries a sentence only where a code
+            # alone would read as a judgement about the instrument; everywhere
+            # else the closed codes are the whole contract.
+            "limitation_notice": None,
         }
     }
+
+
+def test_the_generation_refusal_sentence_is_itself_closed() -> None:
+    """The one refusal that carries prose keeps it inside the closed contract: a
+    single reviewed sentence, bound to the reason code it explains.
+    """
+
+    from app.schemas.reports import FUND_EVIDENCE_LIMITATION_NOTICE
+
+    payload = AgentTeamGenerationNotReadyResponseRead(
+        detail=AgentTeamGenerationNotReadyDetailRead(
+            readiness="not_ready",
+            reason_codes=("etf_evidence_contract_not_available",),
+            limitation_notice=FUND_EVIDENCE_LIMITATION_NOTICE,
+        )
+    )
+
+    assert payload.model_dump(mode="json")["detail"]["limitation_notice"] == FUND_EVIDENCE_LIMITATION_NOTICE
+
+    with pytest.raises(ValidationError):
+        AgentTeamGenerationNotReadyDetailRead(
+            readiness="not_ready",
+            reason_codes=("etf_evidence_contract_not_available",),
+            limitation_notice="Funds are not supported.",
+        )
 
 
 @pytest.mark.parametrize(

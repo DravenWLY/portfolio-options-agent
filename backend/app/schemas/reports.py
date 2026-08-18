@@ -232,6 +232,23 @@ AgentTeamGenerationNotReadyReasonCode = Literal[
     "evidence_privacy_validation_failed",
     "frozen_evidence_replacement_forbidden",
 ]
+# Reader wording for a refusal that is about EVIDENCE, not about the trade. Closed
+# to one member on purpose: an interim sentence that can be paraphrased will be
+# paraphrased, and the paraphrase is where "we could not review this" turns into
+# "there is something wrong with this". It says what is missing, that nothing was
+# reviewed, and that the limit belongs to the product.
+AgentTeamGenerationLimitationNotice = Literal[
+    "This is a fund or ETF. Reviews of funds are not available yet, because fund "
+    "holdings and fund profile evidence are not connected to this product. Nothing "
+    "was reviewed for this symbol. This is a limit of the evidence connected to "
+    "this product, not an assessment of the trade."
+]
+FUND_EVIDENCE_LIMITATION_NOTICE: AgentTeamGenerationLimitationNotice = (
+    "This is a fund or ETF. Reviews of funds are not available yet, because fund "
+    "holdings and fund profile evidence are not connected to this product. Nothing "
+    "was reviewed for this symbol. This is a limit of the evidence connected to "
+    "this product, not an assessment of the trade."
+)
 PublicEvidenceLaneRequirement = Literal["required", "optional", "not_applicable"]
 PublicEvidenceReadinessCaveatCode = Literal[
     "instrument_kind_not_confirmed",
@@ -2824,6 +2841,11 @@ class AgentTeamGenerationNotReadyDetailRead(BaseModel):
     code: Literal["agent_team_generation_not_ready"] = "agent_team_generation_not_ready"
     readiness: AgentTeamGenerationRefusalReadiness
     reason_codes: tuple[AgentTeamGenerationNotReadyReasonCode, ...]
+    # Optional and bound to one reason code. A refusal normally needs no sentence:
+    # the codes are the contract and the reader surface renders them. This carries
+    # a sentence only where the code alone would be read as a judgement about the
+    # instrument rather than a statement about the evidence behind it.
+    limitation_notice: AgentTeamGenerationLimitationNotice | None = None
 
     @model_validator(mode="after")
     def refusal_must_use_closed_consistent_reasons(self) -> "AgentTeamGenerationNotReadyDetailRead":
@@ -2831,6 +2853,8 @@ class AgentTeamGenerationNotReadyDetailRead(BaseModel):
             raise ValueError("generation readiness refusal requires unique closed reason codes")
         if self.readiness == "partial" and self.reason_codes != ("required_evidence_unavailable",):
             raise ValueError("partial readiness may only report unavailable required evidence")
+        if self.limitation_notice is not None and "etf_evidence_contract_not_available" not in self.reason_codes:
+            raise ValueError("the fund evidence notice may only accompany the fund evidence reason code")
         return self
 
 

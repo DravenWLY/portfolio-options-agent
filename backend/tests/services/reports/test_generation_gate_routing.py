@@ -36,6 +36,7 @@ from app.models.report_thread import ReportThread
 from app.models.saved_review_source import SavedReviewSource
 from app.models.user import User
 from app.schemas.reports import (
+    FUND_EVIDENCE_LIMITATION_NOTICE,
     SavedReviewArtifactCreateRequest,
     SavedReviewArtifactRead,
     UNIFIED_PRE_TRADE_CHECK_CONTRACT,
@@ -471,6 +472,122 @@ def test_not_applicable_never_renders_as_unavailable() -> None:
         assert labels["not_applicable"] == "not applicable"
         assert labels["not_applicable"] != labels["not_available"]
         assert labels["not_applicable"] != labels["not_reviewed"]
+
+
+def _identity_payload(kind: str) -> dict:
+    return {
+        "resolved_instrument_kind": kind,
+        "resolution_status": "confirmed",
+        "source_label": "Nasdaq Symbol Directory",
+        "as_of_label": "Nasdaq Symbol Directory as-of unavailable",
+    }
+
+
+def _thread_with_instrument_kind(kind: str) -> _StubThread:
+    payload = _incomplete_public_evidence_payload(stamped=True)
+    payload["deterministic_summary"]["instrument_identity"] = _identity_payload(kind)
+    return _StubThread(payload)
+
+
+def test_a_fund_is_refused_with_an_evidence_shaped_reason() -> None:
+    """Temporary and narrow. The product cannot yet DESCRIBE a fund honestly --
+    two vocabularies disagree about the same lanes -- so it declines to describe
+    one rather than shipping a sentence it knows to be false.
+
+    The reason is evidence-shaped: it names what is not connected, says plainly
+    that nothing was reviewed, and disclaims any reading as a judgement about the
+    trade. A merit-shaped or process-shaped refusal ("did not complete") would let
+    a reader infer something about the instrument from a fact about the product.
+    """
+
+    db = _StubSession(thread=_thread_with_instrument_kind("etf_or_fund"), uptc_origin=False)
+
+    decision = service.evaluate_generation_readiness_for_thread(db, USER_ID, THREAD_ID)
+
+    assert decision is not None
+    assert decision.allowed is False
+    assert decision.refusal is not None
+    assert decision.refusal.reason_codes == ("etf_evidence_contract_not_available",)
+    assert decision.refusal.limitation_notice == FUND_EVIDENCE_LIMITATION_NOTICE
+
+    notice = decision.refusal.limitation_notice
+    assert "not available yet" in notice
+    assert "Nothing was reviewed for this symbol." in notice
+    assert "not an assessment of the trade" in notice
+
+
+def test_the_fund_refusal_does_not_touch_equities() -> None:
+    """The scope guarantee. F1 exists for operating-company equities, and the fund
+    branch must not become a general instrument gate on the way in.
+    """
+
+    db = _StubSession(
+        thread=_thread_with_instrument_kind("operating_company_equity"),
+        uptc_origin=False,
+    )
+
+    decision = service.evaluate_generation_readiness_for_thread(db, USER_ID, THREAD_ID)
+
+    assert decision is not None
+    assert decision.allowed is True
+    assert decision.refusal is None
+
+
+def test_the_fund_branch_did_not_import_the_legacy_instrument_policy() -> None:
+    """Only the fund KIND is refused, not instrument resolution generally.
+
+    An unresolved instrument is the sharp case: the legacy gate refuses it with
+    instrument_kind_unresolved, and the UPTC preflight deliberately does not. If
+    the fund branch had been written as a general instrument gate, this artifact
+    would now be refused too -- and the F1 defect would be back in a new costume.
+    """
+
+    unresolved = _StubSession(thread=_incomplete_public_evidence_thread(stamped=True), uptc_origin=False)
+    assert unresolved._thread.saved_artifact_json["deterministic_summary"]["instrument_identity"][
+        "resolution_status"
+    ] == "unresolved"
+
+    decision = service.evaluate_generation_readiness_for_thread(unresolved, USER_ID, THREAD_ID)
+
+    assert decision is not None
+    assert decision.allowed is True
+
+    # The same artifact through the legacy gate still refuses on resolution, so
+    # the two policies remain genuinely different rather than converging.
+    legacy = _session()
+    legacy_decision = service.evaluate_tool_mediated_generation_readiness_for_thread(legacy, USER_ID, THREAD_ID)
+    assert legacy_decision is not None and legacy_decision.allowed is False
+
+
+def test_the_fund_notice_cannot_be_attached_to_any_other_refusal() -> None:
+    """The sentence is bound to its reason code by the schema, so it cannot be
+    reused as generic apology text on an unrelated decline.
+    """
+
+    from app.schemas.reports import AgentTeamGenerationNotReadyDetailRead
+
+    with pytest.raises(Exception):
+        AgentTeamGenerationNotReadyDetailRead(
+            readiness="not_ready",
+            reason_codes=("public_evidence_not_prepared",),
+            limitation_notice=FUND_EVIDENCE_LIMITATION_NOTICE,
+        )
+
+
+def test_the_fund_refusal_is_recorded_as_operator_state_like_any_other() -> None:
+    """A fund decline is still a decline: the operator can tell it apart from a
+    provider failure without reading the code.
+    """
+
+    db = _StubSession(thread=_thread_with_instrument_kind("etf_or_fund"), uptc_origin=False)
+
+    service.evaluate_generation_readiness_for_thread(db, USER_ID, THREAD_ID)
+
+    assert db.committed is True
+    assert (
+        db._thread.saved_artifact_json["specialist_analysis_decline_reason"]
+        == "etf_evidence_contract_not_available"
+    )
 
 
 def test_a_fund_evidence_package_cannot_yet_say_not_applicable() -> None:

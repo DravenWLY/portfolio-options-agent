@@ -631,6 +631,13 @@ Deprecate normal frontend use of:
 Do not remove them until route-spine regression tests and internal callers move.
 The preview route may remain as synthetic/internal inspection support.
 
+Generation preflight is selected by artifact **origin**, and as of P36-GATE-1 the
+strict `evaluate_tool_mediated_generation_readiness_for_thread` gate is a
+**compatibility path for historical artifacts, not live policy**: every artifact
+created from now on is stamped `generation_contract="unified_pre_trade_check"` at
+creation, so its public-evidence requirement applies to nothing new. Do not read
+that gate as protecting current traffic.
+
 ### Stage 4 - Cleanup
 
 Remove legacy mutation routes only after founder acceptance, compatibility

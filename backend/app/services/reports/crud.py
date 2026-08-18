@@ -20,6 +20,7 @@ from app.schemas.reports import (
     SavedReviewArtifactCreateRequest,
     SavedReviewArtifactRead,
     SavedReviewReportMetadataRead,
+    UNIFIED_PRE_TRADE_CHECK_CONTRACT,
 )
 from app.schemas.trade_review_workspace import ReportScopeMetadataRead
 from app.services.market_data.quote_freeze import (
@@ -91,6 +92,12 @@ def create_saved_review_artifact(
         "artifact_reference": artifact_reference,
         "source_kind": source.source_kind,
         "source_reference": source.source_reference,
+        # Establish UPTC origin HERE, at build time, because this is the builder.
+        # The admission ledger cannot answer for this path: admission has its own
+        # meaning -- eligibility, cost, terminal outcomes -- and writing a
+        # PreTradeCheckRun from the Reports route to borrow its answer would be
+        # recording an admission that never happened.
+        "generation_contract": UNIFIED_PRE_TRADE_CHECK_CONTRACT,
         "scope_metadata": source.scope_metadata_json,
         "deterministic_summary": source.deterministic_summary_json,
         "agent_summary": source.agent_summary_json,
@@ -187,6 +194,7 @@ def saved_review_artifact_for_thread(report_thread: ReportThread) -> SavedReview
         artifact_reference=artifact_reference,
         source_kind=saved_artifact_json.get("source_kind"),
         source_reference=saved_artifact_json.get("source_reference"),
+        generation_contract=saved_artifact_json.get("generation_contract"),
         status="saved" if saved_artifact_json else "unavailable",
         report=SavedReviewReportMetadataRead(
             report_reference=artifact_reference,
@@ -209,6 +217,11 @@ def saved_review_artifact_for_thread(report_thread: ReportThread) -> SavedReview
         specialist_analysis_state=saved_artifact_json.get("specialist_analysis_state"),
         specialist_analysis_notice=saved_artifact_json.get("specialist_analysis_notice"),
         deterministic_evidence_label=saved_artifact_json.get("deterministic_evidence_label"),
+        # Internal operator state. Rehydrated so the frozen model carries the
+        # preflight decline reason for anything that reads the artifact
+        # internally; the reader-facing projection has no field for it and drops
+        # it explicitly.
+        specialist_analysis_decline_reason=saved_artifact_json.get("specialist_analysis_decline_reason"),
     )
 
 
@@ -248,6 +261,7 @@ def _saved_artifact_json_can_be_committed(
             artifact_reference=saved_artifact_json["artifact_reference"],
             source_kind=saved_artifact_json.get("source_kind"),
             source_reference=saved_artifact_json.get("source_reference"),
+            generation_contract=saved_artifact_json.get("generation_contract"),
             status="saved",
             report=SavedReviewReportMetadataRead(
                 report_reference=saved_artifact_json["artifact_reference"],

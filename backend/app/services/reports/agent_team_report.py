@@ -10,12 +10,17 @@ from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import ConfigurationError
+# Model only, never the pre_trade_checks services: the coordinator already imports
+# this module, and importing back across that seam would close a cycle.
+from app.models.pre_trade_check import PreTradeCheckRun
 from app.models.report_thread import ReportThread
 from app.schemas.reports import (
     AgentTeamGenerationNotReadyDetailRead,
+    AgentTeamGenerationNotReadyReasonCode,
     PublicEvidenceLaneRead,
     PublicEvidencePreparationRead,
     SavedAgentTeamRoleSummaryRead,
@@ -24,6 +29,7 @@ from app.schemas.reports import (
     SavedPublicEvidencePackageRead,
     SavedPublicEvidenceSectionRead,
     SavedReviewArtifactRead,
+    UNIFIED_PRE_TRADE_CHECK_CONTRACT,
 )
 from app.schemas.trade_review_workspace import InstrumentIdentityRead
 from app.services.agent_team.safety.report_output_safety import validate_agent_team_report_output
@@ -215,6 +221,125 @@ def evaluate_unified_pre_trade_generation_preflight_for_thread(
     except (TypeError, ValidationError, ValueError):
         return _not_ready_generation_decision("evidence_privacy_validation_failed")
     return ToolMediatedGenerationGateDecision(allowed=True)
+
+
+def is_unified_pre_trade_thread(db: Session, user_id: UUID, thread_id: UUID) -> bool:
+    """Whether this artifact was built under the UPTC generation contract.
+
+    Origin, not configuration, and there are two builders, so there are two
+    stamps. Either one is sufficient and neither is inferred from artifact
+    contents:
+
+    * the admission ledger -- a UPTC coordinator run owns its report thread from
+      admission onward, and construction writes the artifact onto that thread;
+    * the creation stamp -- the Reports save path builds its own artifact with no
+      admission row, and records the governing contract as it writes.
+
+    The first signal alone was inert on the path that needed it. The one-click
+    flow is three Reports-route calls and none of them admits a pre-trade check,
+    so every real artifact fell through to the legacy gate and every specialist
+    attempt was suppressed.
+
+    Both remain facts about how the artifact was built. Neither can drift with an
+    environment variable or a request body, and a later edit to the artifact
+    cannot manufacture one: the stamp is closed-vocabulary and written once at
+    creation.
+    """
+
+    admitted = (
+        db.scalar(
+            select(PreTradeCheckRun.id)
+            .where(
+                PreTradeCheckRun.user_id == user_id,
+                PreTradeCheckRun.report_thread_id == thread_id,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    if admitted:
+        return True
+
+    report_thread = _report_thread_for_update(db, user_id, thread_id)
+    if report_thread is None or not isinstance(report_thread.saved_artifact_json, dict):
+        return False
+    return report_thread.saved_artifact_json.get("generation_contract") == UNIFIED_PRE_TRADE_CHECK_CONTRACT
+
+
+def evaluate_generation_readiness_for_thread(
+    db: Session,
+    user_id: UUID,
+    thread_id: UUID,
+) -> ToolMediatedGenerationGateDecision | None:
+    """Apply the preflight belonging to the artifact's ORIGIN contract.
+
+    Both gates are correct for their own callers and neither is relaxed here. The
+    defect this fixes was routing, not policy: the registered Reports path applied
+    the legacy endpoint's gate to UPTC artifacts, and that gate requires prepared
+    public evidence, a resolved instrument, and an operating-company equity. UPTC's
+    contract says honest unavailable, limited, stale and not-reviewed sections are
+    role-local inputs and not a reason to suppress every specialist attempt. The
+    implementation of that sentence existed and had exactly one caller, behind an
+    unregistered route, so the one-click flow could never reach it.
+
+    Declines are recorded in the frozen artifact before the caller is refused,
+    because a decline the operator cannot attribute is what turned a clean gate
+    refusal into an unexplained empty report.
+    """
+
+    if is_unified_pre_trade_thread(db, user_id, thread_id):
+        decision = evaluate_unified_pre_trade_generation_preflight_for_thread(db, user_id, thread_id)
+    else:
+        # COMPATIBILITY PATH FOR HISTORICAL ARTIFACTS, not live policy. Do not
+        # reason about this branch as though it protects current traffic.
+        #
+        # create_saved_review_artifact is the only creator of a saved artifact and
+        # it rejects every source kind but trade_review_workspace, so every
+        # artifact made from here on is stamped and takes the branch above. This
+        # one serves rows that predate the stamp. Its public-evidence requirement
+        # therefore applies to nothing new -- which is intended: it was the wrong
+        # requirement for this product's contract, and requiring complete public
+        # lanes is what suppressed every specialist attempt on the one-click flow.
+        decision = evaluate_tool_mediated_generation_readiness_for_thread(db, user_id, thread_id)
+    if decision is not None and not decision.allowed and decision.refusal is not None:
+        record_generation_decline_reason(db, user_id, thread_id, decision.refusal.reason_codes)
+    return decision
+
+
+def record_generation_decline_reason(
+    db: Session,
+    user_id: UUID,
+    thread_id: UUID,
+    reason_codes: tuple[AgentTeamGenerationNotReadyReasonCode, ...],
+) -> None:
+    """Freeze the preflight decline reason as internal operator state.
+
+    Committed in its own short transaction: the caller refuses the request
+    immediately afterwards, and a reason that dies with the rolled-back request is
+    the state we are trying to leave behind. The reader projection is untouched --
+    the closed neutral notice vocabulary does not gain a member, and the API
+    payload drops this field explicitly.
+
+    Best effort by design. Failing to record a reason must not convert a clean
+    preflight refusal into a request error: the refusal is the real answer and it
+    still reaches the caller.
+    """
+
+    if not reason_codes:
+        return
+    try:
+        report_thread = _report_thread_for_update(db, user_id, thread_id)
+        if report_thread is None or not isinstance(report_thread.saved_artifact_json, dict):
+            db.rollback()
+            return
+        payload = dict(report_thread.saved_artifact_json)
+        payload["specialist_analysis_decline_reason"] = reason_codes[0]
+        SavedReviewArtifactRead.model_validate(payload)
+        report_thread.saved_artifact_json = payload
+        db.add(report_thread)
+        db.commit()
+    except (TypeError, ValidationError, ValueError, SQLAlchemyError):
+        db.rollback()
 
 
 def _tool_mediated_generation_gate_decision(

@@ -135,6 +135,13 @@ def _api_saved_review_artifact_projection(
     summary = payload.get("agent_summary")
     if isinstance(summary, dict):
         summary.pop("tool_run_artifact", None)
+    # Internal operator state. The reader is told analysis did not complete through
+    # the closed neutral notice; it is never told which preflight branch declined,
+    # nor which internal contract governed generation. Defence in depth only: the
+    # API model is a separate class that has no field for either, so the boundary
+    # survives someone deleting these lines.
+    payload.pop("specialist_analysis_decline_reason", None)
+    payload.pop("generation_contract", None)
     public_evidence = artifact.public_evidence
     payload["public_evidence"] = _api_public_evidence_projection(public_evidence)
     payload.update(specialist_analysis_fields(specialist_analysis_from_frozen_artifact(artifact)))
@@ -302,7 +309,10 @@ def generate_report_agent_team_summary(
 ) -> SavedReviewArtifactApiRead:
     generation_mode = agent_team_report_service.resolve_backend_agent_team_report_generation_mode()
     if generation_mode == "tool_mediated":
-        gate = agent_team_report_service.evaluate_tool_mediated_generation_readiness_for_thread(
+        # Origin-branched: UPTC artifacts get the UPTC preflight, legacy artifacts
+        # keep the legacy gate unchanged. Calling the strict gate here for every
+        # caller is what suppressed every specialist attempt on the one-click flow.
+        gate = agent_team_report_service.evaluate_generation_readiness_for_thread(
             db,
             user_id,
             thread_id,

@@ -30,6 +30,14 @@ ReportMessageType = Literal[
 ]
 ReportMessageVisibility = Literal["private", "internal", "public_demo"]
 SavedReviewSourceKind = Literal["trade_review_workspace", "agent_team_run"]
+# Which generation contract governs an artifact, stamped by its BUILDER at build
+# time. Deliberately not derived from source_kind: that field answers "what
+# produced the source data", which is a different question that merely correlates
+# with this one today. A third source kind must not silently reroute a gate.
+# Single-member and closed on purpose -- absence means "not stamped, therefore
+# legacy", which is the honest reading for anything built before the stamp.
+SavedReviewGenerationContract = Literal["unified_pre_trade_check"]
+UNIFIED_PRE_TRADE_CHECK_CONTRACT: SavedReviewGenerationContract = "unified_pre_trade_check"
 SavedReviewArtifactStatus = Literal["saved", "unavailable"]
 SavedReviewAgentRunStatus = Literal["completed", "partially_completed", "failed"]
 SavedCurrentQuotePriceBasis = Literal["as_traded", "split_adjusted", "split_and_dividend_adjusted"]
@@ -1912,6 +1920,11 @@ class SavedReviewArtifactRead(BaseModel):
     artifact_reference: str
     source_kind: SavedReviewSourceKind | None = None
     source_reference: str | None = None
+    # Provenance stamp, written once by the builder that created this artifact and
+    # never recomputed. A model field rather than a loose payload key so it
+    # survives the rewrites that rebuild the payload from a model dump; a loose
+    # key would be silently dropped by those and the origin would evaporate.
+    generation_contract: SavedReviewGenerationContract | None = None
     status: SavedReviewArtifactStatus
     report: SavedReviewReportMetadataRead
     scope_metadata: ReportScopeMetadataRead | None = None
@@ -1926,6 +1939,16 @@ class SavedReviewArtifactRead(BaseModel):
     specialist_analysis_state: SpecialistAnalysisState | None = None
     specialist_analysis_notice: SpecialistAnalysisNotice | None = None
     deterministic_evidence_label: DeterministicEvidenceLabel | None = None
+    # INTERNAL operator field, not a reader projection. The neutral notice
+    # vocabulary is closed and stays closed: a reader is told analysis did not
+    # complete, and is not told which preflight branch declined, because that
+    # sentence would have to name evidence lanes and instrument classification the
+    # reader has no way to act on. A local operator reading the frozen artifact
+    # does need it -- without it a clean decline is indistinguishable from a
+    # provider failure, which is exactly the ambiguity that made the first live
+    # run unexplainable. Excluded from the API projection by an affirmative pop at
+    # the one place that payload is built.
+    specialist_analysis_decline_reason: AgentTeamGenerationNotReadyReasonCode | None = None
 
     @model_validator(mode="wrap")
     @classmethod

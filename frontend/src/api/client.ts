@@ -12,7 +12,13 @@ const API_BASE = "/api";
 export class ApiRequestError extends Error {
   constructor(
     public readonly status: number,
-    public readonly detail: string
+    public readonly detail: string,
+    /** Parsed error body, when the response carried JSON. Some backend refusals
+     *  return a structured `detail` object (closed reason codes, backend-owned
+     *  wording) rather than a string; flattening it to `detail` alone discards
+     *  the reason. Callers that understand a specific contract narrow this
+     *  themselves — it stays `unknown` so no caller can assume a shape. */
+    public readonly body?: unknown
   ) {
     super(`API ${status}: ${detail}`);
     this.name = "ApiRequestError";
@@ -34,14 +40,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
+    let body: unknown;
     try {
-      const body = await response.json() as { detail?: string };
-      if (typeof body.detail === "string") detail = body.detail;
+      body = await response.json();
+      const parsed = body as { detail?: unknown };
+      if (typeof parsed.detail === "string") detail = parsed.detail;
     } catch {
       // ignore parse error — use status text
       detail = response.statusText || detail;
     }
-    throw new ApiRequestError(response.status, detail);
+    throw new ApiRequestError(response.status, detail, body);
   }
 
   return response.json() as Promise<T>;

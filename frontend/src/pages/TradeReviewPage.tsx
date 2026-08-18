@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   generateAgentTeamReport,
   getReportThread,
@@ -15,6 +15,8 @@ import ReportDetail from "../components/reports/ReportDetail";
 import SkyframeSurface from "../components/shared/SkyframeSurface";
 import { useAccountContext } from "../context/useAccountContext";
 import type {
+  AgentTeamGenerationNotReadyDetailRead,
+  AgentTeamGenerationNotReadyReasonCode,
   DeterministicEvidenceLabel,
   ReportThreadDetailRead,
   ReportThreadRead,
@@ -54,10 +56,12 @@ const emptySpecialistProjection: SpecialistProjection = {
   deterministicEvidenceLabel: null,
 };
 
-// Synthetic preview is a local inspection path, not a saved reader projection.
-// It has no backend specialist carrier, so preserve the separately reviewed
-// synthetic-only label without using it for saved/report stages.
-const SYNTHETIC_PREVIEW_LABEL: DeterministicEvidenceLabel = "Deterministic evidence only";
+// The single legal value of the backend's DeterministicEvidenceLabel union, held
+// locally so the label can FAIL CLOSED. Several chain failures leave the results
+// panel rendered with no backend projection to carry the label; without a local
+// fallback those screens show deterministic figures with nothing saying so. The
+// union has exactly one member, so this cannot drift from backend vocabulary.
+const DETERMINISTIC_ONLY_LABEL: DeterministicEvidenceLabel = "Deterministic evidence only";
 
 function projectionFrom(
   read: Pick<ReportThreadRead, "specialist_analysis_state" | "specialist_analysis_notice" | "deterministic_evidence_label">,
@@ -88,8 +92,12 @@ export default function TradeReviewPage() {
   const [reportDetail, setReportDetail] = useState<ReportThreadDetailRead | null>(null);
   const [failure, setFailure] = useState<ChainFailure | null>(null);
   const [specialistProjection, setSpecialistProjection] = useState<SpecialistProjection>(emptySpecialistProjection);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
 
   async function handleSubmit(submission: TradeReviewSubmission) {
+    setStartedAt(Date.now());
+    setElapsedMs(0);
     setStage("reviewing");
     setData(null);
     setReportThread(null);
@@ -125,7 +133,7 @@ export default function TradeReviewPage() {
     if (submission.kind === "synthetic") {
       setSpecialistProjection({
         ...emptySpecialistProjection,
-        deterministicEvidenceLabel: SYNTHETIC_PREVIEW_LABEL,
+        deterministicEvidenceLabel: DETERMINISTIC_ONLY_LABEL,
       });
       setStage("deterministic_preview");
       return;
@@ -218,6 +226,14 @@ export default function TradeReviewPage() {
 
   const busy = stage === "reviewing" || stage === "saving" || stage === "generating";
 
+  useEffect(() => {
+    if (!busy || startedAt === null) return;
+    const id = window.setInterval(() => setElapsedMs(Date.now() - startedAt), 1000);
+    return () => window.clearInterval(id);
+  }, [busy, startedAt]);
+
+  const elapsedLabel = busy ? formatElapsed(elapsedMs) : null;
+
   return (
     <SkyframeSurface className="mp-surface" maxWidth={1280}>
       <PageHeader
@@ -252,6 +268,7 @@ export default function TradeReviewPage() {
               hasDeterministicEvidence={false}
               snapshotSaved={false}
               specialistProjection={emptySpecialistProjection}
+              elapsedLabel={elapsedLabel}
             />
           )}
           {data && (
@@ -263,6 +280,7 @@ export default function TradeReviewPage() {
                 hasDeterministicEvidence
                 snapshotSaved={Boolean(reportThread)}
                 specialistProjection={specialistProjection}
+                elapsedLabel={elapsedLabel}
               />
               <TradeReviewResults data={data} />
             </>
@@ -275,6 +293,7 @@ export default function TradeReviewPage() {
               hasDeterministicEvidence={false}
               snapshotSaved={false}
               specialistProjection={emptySpecialistProjection}
+              elapsedLabel={null}
             />
           )}
           {stage === "complete" && !data && <LoadingSkeleton rows={4} label="Preparing report…" />}
@@ -306,6 +325,14 @@ export default function TradeReviewPage() {
   );
 }
 
+/** mm:ss for the in-progress elapsed reading. Display only. */
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
 function buildSnapshotTitle(data: TradeReviewWorkspaceRead): string {
   const intent = data.trade_intent_summary;
   const symbol = intent.symbol ?? intent.underlying_symbol ?? null;
@@ -324,10 +351,59 @@ function findCreatedThread(threads: ReportThreadRead[], saved: SavedReviewArtifa
   return matches.length === 1 ? matches[0] : null;
 }
 
+/**
+ * Reader sentences for the backend's closed refusal vocabulary.
+ *
+ * A refusal on this path is about the EVIDENCE behind a symbol, not about the
+ * trade. Left unmapped, a code reports as "analysis did not complete", which
+ * reads as a malfunction. Add a code here and it is surfaced — the table is the
+ * extension point, not a special case.
+ *
+ * Partial by design: Claude H owns the remaining six sentences as domain
+ * wording. Unmapped codes fall through to the generic sentence below, which is
+ * honest if unspecific. A raw code is never rendered.
+ */
+const AGENT_TEAM_DECLINE_SENTENCES: Partial<
+  Record<AgentTeamGenerationNotReadyReasonCode, string>
+> = {
+  etf_evidence_contract_not_available:
+    "This is a fund or ETF. Reviews of funds are not available yet, because fund holdings and fund profile evidence are not connected to this product. Nothing was reviewed for this symbol. This is a limit of the evidence connected to this product, not an assessment of the trade.",
+};
+
+/** Narrow an error body to the refusal contract. Shape-checked, never trusted. */
+function agentTeamRefusalDetail(body: unknown): AgentTeamGenerationNotReadyDetailRead | null {
+  if (typeof body !== "object" || body === null) return null;
+  const detail = (body as { detail?: unknown }).detail;
+  if (typeof detail !== "object" || detail === null) return null;
+  const candidate = detail as Partial<AgentTeamGenerationNotReadyDetailRead>;
+  if (candidate.code !== "agent_team_generation_not_ready") return null;
+  if (!Array.isArray(candidate.reason_codes)) return null;
+  return candidate as AgentTeamGenerationNotReadyDetailRead;
+}
+
+/**
+ * The sentence for a refusal. Backend-owned wording wins when it is on the wire;
+ * otherwise the first mapped reason code answers. Null when nothing is mapped,
+ * so the caller keeps its generic sentence.
+ */
+function agentTeamDeclineSentence(body: unknown): string | null {
+  const detail = agentTeamRefusalDetail(body);
+  if (!detail) return null;
+  if (detail.limitation_notice) return detail.limitation_notice;
+  for (const code of detail.reason_codes) {
+    const sentence = AGENT_TEAM_DECLINE_SENTENCES[code];
+    if (sentence) return sentence;
+  }
+  return null;
+}
+
 function safeChainError(stage: FailureStage, error: unknown): string {
   if (error instanceof ApiRequestError) {
     if (stage === "Agent Team analysis" && error.status === 409) {
-      return "The deterministic review is ready, but the Agent Team analysis did not complete for this review.";
+      return (
+        agentTeamDeclineSentence(error.body) ??
+        "The deterministic review is ready, but the Agent Team analysis did not complete for this review."
+      );
     }
     if (error.status >= 500) {
       if (stage === "deterministic review") {
@@ -355,6 +431,7 @@ function ChainProgress({
   hasDeterministicEvidence,
   snapshotSaved,
   specialistProjection,
+  elapsedLabel,
 }: {
   stage: ChainStage;
   failure: ChainFailure | null;
@@ -362,6 +439,8 @@ function ChainProgress({
   hasDeterministicEvidence: boolean;
   snapshotSaved: boolean;
   specialistProjection: SpecialistProjection;
+  /** mm:ss while a chain request is in flight, else null. */
+  elapsedLabel: string | null;
 }) {
   const steps = [
     { id: "reviewing", label: "Deterministic review" },
@@ -374,8 +453,19 @@ function ChainProgress({
   const deterministicOnly = hasDeterministicEvidence && !specialistComplete;
   const showSpecialistNotice =
     failure !== null || stage === "specialist_limited" || stage === "specialist_unavailable";
+  // FAIL CLOSED. Several chain failures return before any backend projection is
+  // stored, yet the deterministic results panel is already rendered. Gating the
+  // label on a backend string left those screens showing figures with nothing
+  // saying they are deterministic-only — a false impression by absence.
+  const deterministicEvidenceLabel = deterministicOnly
+    ? specialistProjection.deterministicEvidenceLabel ?? DETERMINISTIC_ONLY_LABEL
+    : null;
+  // The head states what happened; the alert below carries the specific detail
+  // and the next step, so the two no longer restate each other. The old copy
+  // said the review "remains available when it has already finished" — a
+  // condition the reader cannot evaluate about their own screen.
   const message = failure
-    ? `${failure.stage} did not complete. The deterministic review remains available when it has already finished.`
+    ? `${failure.stage} did not complete.`
     : stage === "reviewing"
       ? "Preparing the deterministic review…"
       : stage === "saving"
@@ -387,23 +477,58 @@ function ChainProgress({
               : stage === "specialist_pending"
                 ? "The Agent Team analysis is still in progress."
                 : stage === "specialist_limited" || stage === "specialist_unavailable"
-                  ? ""
+                  // A null backend notice used to render an empty card here.
+                  ? specialistProjection.notice
+                    ? ""
+                    : "The Agent Team analysis did not produce a full report for this review."
                 : stage === "complete"
                   ? specialistComplete
                     ? "Report ready. The deterministic review remains available above."
                     : "The deterministic review is ready."
                   : "";
 
+  // Failure needs a next step the reader can act on. The duplicate-snapshot risk
+  // exists only once a snapshot is saved, so resubmission is offered on every
+  // path that saved nothing — including the three pre-projection failures.
+  const failureNextStep = !failure
+    ? null
+    : snapshotSaved
+      ? "The deterministic review below is unaffected. Its evidence snapshot was saved and remains available in Reports."
+      : hasDeterministicEvidence
+        ? "The deterministic review below is unaffected. Nothing was saved or generated — adjust the inputs and submit again to retry."
+        : "Nothing was saved or generated. Adjust the inputs and submit again.";
+
   return (
-    <section style={styles.progress} role="status" aria-live="polite" aria-label="Analysis progress">
+    <section
+      style={{ ...styles.progress, ...(failure ? styles.progressFailed : undefined) }}
+      role="status"
+      aria-live="polite"
+      aria-label="Analysis progress"
+    >
       <div style={styles.progressHead}>
-        <span style={styles.progressIcon} aria-hidden="true"><MpIcon name={failure ? "alert" : "refresh"} size={15} /></span>
+        {/* Failure carries its own weight: alert glyph + block tone + the rule
+            on the left edge. Never colour alone. */}
+        <span
+          style={{ ...styles.progressIcon, ...(failure ? styles.progressIconFailed : undefined) }}
+          aria-hidden="true"
+        >
+          <MpIcon
+            name={failure ? "alert" : "refresh"}
+            size={15}
+            className={elapsedLabel ? "mp-spin" : undefined}
+          />
+        </span>
         <div>
           <p style={styles.progressTitle}>Analysis progress</p>
           <p style={styles.progressMessage}>{message}</p>
-          {deterministicOnly && specialistProjection.deterministicEvidenceLabel && (
+          {/* aria-hidden: this section is aria-live, and a per-second reading
+              would otherwise be announced on every tick. */}
+          {elapsedLabel && (
+            <p style={styles.progressElapsed} aria-hidden="true">Elapsed {elapsedLabel}</p>
+          )}
+          {deterministicEvidenceLabel && (
             <p style={styles.deterministicOnly} role="note">
-              {specialistProjection.deterministicEvidenceLabel}
+              {deterministicEvidenceLabel}
             </p>
           )}
           {showSpecialistNotice && specialistProjection.notice && (
@@ -453,7 +578,12 @@ function ChainProgress({
           );
         })}
       </ol>
-      {failure && <p style={styles.progressFailure} role="alert">{failure.message}</p>}
+      {failure && (
+        <div role="alert">
+          <p style={styles.progressFailure}>{failure.message}</p>
+          {failureNextStep && <p style={styles.progressFailure}>{failureNextStep}</p>}
+        </div>
+      )}
     </section>
   );
 }
@@ -469,8 +599,14 @@ const styles: Record<string, React.CSSProperties> = {
     background: "var(--mp-card)",
     padding: "var(--space-4)",
   },
+  progressFailed: { borderLeftColor: "var(--mp-block)" },
   progressHead: { display: "flex", gap: "var(--space-3)", alignItems: "flex-start" },
   progressIcon: { color: "var(--mp-accent)", flexShrink: 0, marginTop: 2 },
+  progressIconFailed: { color: "var(--mp-block)" },
+  // --mp-mute, not --mp-mute-2: the reading is aria-hidden (see the render), so
+  // low contrast would remove it for low-vision and screen-reader users at once,
+  // and answering "is this stalled?" is its only job.
+  progressElapsed: { margin: "var(--space-1) 0 0", color: "var(--mp-mute)", fontSize: "var(--font-size-xs)", fontFamily: "var(--mp-font-mono)", fontVariantNumeric: "tabular-nums" },
   progressTitle: { margin: 0, color: "var(--mp-ink)", fontWeight: 700, fontSize: "var(--font-size-sm)" },
   progressMessage: { margin: "var(--space-1) 0 0", color: "var(--mp-mute)", fontSize: "var(--font-size-xs)", lineHeight: 1.5 },
   deterministicOnly: { margin: "var(--space-2) 0 0", color: "var(--mp-ink-2)", fontSize: "var(--font-size-xs)", fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase" },
@@ -482,5 +618,5 @@ const styles: Record<string, React.CSSProperties> = {
   stepMark: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: 20, height: 20, borderRadius: "50%", borderWidth: 1, borderStyle: "solid", borderColor: "var(--mp-rule)", flexShrink: 0, fontSize: 11, fontFamily: "var(--mp-font-mono)" },
   stepMarkComplete: { borderColor: "var(--mp-live)", backgroundColor: "var(--mp-live-soft)" },
   stepMarkCurrent: { borderColor: "var(--mp-accent)", backgroundColor: "var(--mp-accent-soft)" },
-  progressFailure: { margin: "var(--space-3) 0 0", color: "var(--mp-ink-2)", fontSize: "var(--font-size-xs)", lineHeight: 1.5 },
+  progressFailure: { margin: "var(--space-2) 0 0", color: "var(--mp-ink-2)", fontSize: "var(--font-size-xs)", lineHeight: 1.5 },
 };

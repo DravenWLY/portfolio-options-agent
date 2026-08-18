@@ -186,6 +186,31 @@ export type ReportThreadStatus =
   | "failed"
   | "cancelled";
 
+/* ── Agent Team generation refusal (409 body) ────────────────────────────────
+ * Safe-subset mirror of backend `AgentTeamGenerationNotReadyDetailRead`. These
+ * are closed backend-owned vocabularies; the frontend maps them to reader
+ * sentences and never renders a raw code. */
+export type AgentTeamGenerationNotReadyReasonCode =
+  | "public_evidence_not_prepared"
+  | "instrument_kind_not_confirmed"
+  | "instrument_kind_unresolved"
+  | "required_evidence_unavailable"
+  | "etf_evidence_contract_not_available"
+  | "evidence_privacy_validation_failed"
+  | "frozen_evidence_replacement_forbidden";
+
+/** Backend-owned refusal wording. Closed to one member on purpose — see the
+ *  backend literal. When present it is rendered verbatim, never paraphrased. */
+export type AgentTeamGenerationLimitationNotice =
+  "This is a fund or ETF. Reviews of funds are not available yet, because fund holdings and fund profile evidence are not connected to this product. Nothing was reviewed for this symbol. This is a limit of the evidence connected to this product, not an assessment of the trade.";
+
+export interface AgentTeamGenerationNotReadyDetailRead {
+  code: "agent_team_generation_not_ready";
+  readiness: "partial" | "not_ready";
+  reason_codes: AgentTeamGenerationNotReadyReasonCode[];
+  limitation_notice: AgentTeamGenerationLimitationNotice | null;
+}
+
 /** Closed backend-owned reader projection for specialist analysis. */
 export type SpecialistAnalysisState = "pending" | "available" | "limited" | "unavailable";
 export type SpecialistAnalysisNotice =

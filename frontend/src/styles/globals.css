@@ -828,6 +828,14 @@ a:hover {
   to { transform: rotate(360deg); }
 }
 
+/* Indeterminate in-progress spin. Motion is opt-in so a reduced-motion reader
+   gets the static glyph; the accompanying text carries the meaning either way. */
+@media (prefers-reduced-motion: no-preference) {
+  .mp-spin {
+    animation: mp-spin 0.9s linear infinite;
+  }
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

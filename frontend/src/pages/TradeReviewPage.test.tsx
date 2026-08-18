@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TradeReviewPage from "./TradeReviewPage";
+import { ApiRequestError } from "../api/client";
 import type {
   DeterministicEvidenceLabel,
   ReportThreadDetailRead,
@@ -227,7 +228,8 @@ describe("TradeReviewPage deterministic-only states", () => {
       }
 
       if (state === null) {
-        expect(screen.queryByText("Deterministic evidence only")).toBeNull();
+        // Fail closed: no backend label, but the screen is deterministic-only.
+        expect(screen.getByText("Deterministic evidence only")).toBeTruthy();
       }
 
       const states = Array.from(
@@ -254,4 +256,253 @@ describe("TradeReviewPage deterministic-only states", () => {
     ).map((item) => item.getAttribute("data-state"));
     expect(states).toEqual(["complete", "complete", "current", "pending"]);
   });
+
+  // P36-A1-LABEL: three failure returns sit between setData(deterministic) and any
+  // backend specialist projection. Each renders the full results panel, so each
+  // must still say the figures are deterministic-only.
+  describe("fails closed on the label for every pre-projection failure", () => {
+    it("labels a review that cannot be saved for analysis", async () => {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue({
+        ...deterministicResult,
+        saved_review_source_reference: null,
+      });
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+      expect(await screen.findByText("Deterministic review rendered")).toBeTruthy();
+      expect(screen.getByText("Deterministic evidence only")).toBeTruthy();
+      expect(mockSaveReviewSnapshot).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "it could not be saved for Agent Team analysis",
+      );
+    });
+
+    it("labels a review whose snapshot save throws", async () => {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue(deterministicResult);
+      mockSaveReviewSnapshot.mockRejectedValue(new Error("storage details"));
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+      expect(await screen.findByText("Deterministic review rendered")).toBeTruthy();
+      expect(await screen.findByText("Deterministic evidence only")).toBeTruthy();
+      expect(mockListReportThreads).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "the evidence snapshot could not be saved",
+      );
+    });
+
+    it("labels a review whose snapshot does not reach saved status", async () => {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue(deterministicResult);
+      mockSaveReviewSnapshot.mockResolvedValue({ ...savedArtifact, status: "rejected" });
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+      expect(await screen.findByText("Deterministic review rendered")).toBeTruthy();
+      expect(await screen.findByText("Deterministic evidence only")).toBeTruthy();
+      expect(mockListReportThreads).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "its evidence snapshot was not saved",
+      );
+    });
+
+    it("offers resubmission when the deterministic review itself failed", async () => {
+      mockPreview.mockRejectedValue(new Error("upstream details"));
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Adjust the inputs and submit again");
+      expect(screen.queryByText("Deterministic review rendered")).toBeNull();
+      expect(screen.queryByText("Deterministic evidence only")).toBeNull();
+    });
+
+    it("offers resubmission on a pre-projection failure, which saved nothing", async () => {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue(deterministicResult);
+      mockSaveReviewSnapshot.mockRejectedValue(new Error("storage details"));
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("submit again to retry");
+      expect(alert.textContent).not.toContain("remains available in Reports");
+      expect(screen.getByText("Deterministic evidence only")).toBeTruthy();
+    });
+
+    it("points at Reports instead of resubmission once a snapshot is saved", async () => {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue(deterministicResult);
+      mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
+      mockListReportThreads.mockResolvedValue([reportThread]);
+      // A post-save failure that does not depend on the separately owned
+      // evidence-preparation stage, so this test stands alone.
+      mockGenerateAgentTeamReport.mockRejectedValue(new Error("provider details"));
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("remains available in Reports");
+      expect(alert.textContent).not.toContain("submit again");
+      expect(screen.getByText("Deterministic evidence only")).toBeTruthy();
+    });
+  });
+
+  it("names a limited specialist state when the backend sends no notice", async () => {
+    mockSubmissionKind.current = "portfolio";
+    mockPortfolioPreview.mockResolvedValue(deterministicResult);
+    mockSaveReviewSnapshot.mockResolvedValue(pendingSavedArtifact);
+    mockListReportThreads.mockResolvedValue([reportThread]);
+    mockGenerateAgentTeamReport.mockResolvedValue({
+      ...pendingSavedArtifact,
+      specialist_analysis_state: "limited",
+      specialist_analysis_notice: null,
+      deterministic_evidence_label: null,
+    });
+    mockGetReportThread.mockResolvedValue(detailForProjection("limited", null, null));
+
+    render(<TradeReviewPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+    expect(
+      await screen.findByText(
+        "The Agent Team analysis did not produce a full report for this review.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Deterministic evidence only")).toBeTruthy();
+  });
+
+  // P36-A1-REASON: the backend sends closed reason codes on a 409; the client
+  // used to map every one of them to a single generic sentence.
+  describe("surfaces the backend decline reason", () => {
+    function refusal(
+      reasonCodes: string[],
+      limitationNotice: string | null = null,
+    ): ApiRequestError {
+      return new ApiRequestError(409, "HTTP 409", {
+        detail: {
+          code: "agent_team_generation_not_ready",
+          readiness: "not_ready",
+          reason_codes: reasonCodes,
+          limitation_notice: limitationNotice,
+        },
+      });
+    }
+
+    async function renderWithRefusal(error: unknown) {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue(deterministicResult);
+      mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
+      mockListReportThreads.mockResolvedValue([reportThread]);
+      mockGenerateAgentTeamReport.mockRejectedValue(error);
+
+      render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+      return screen.findByRole("alert");
+    }
+
+    const FUND_SENTENCE =
+      "This is a fund or ETF. Reviews of funds are not available yet, because fund holdings and fund profile evidence are not connected to this product. Nothing was reviewed for this symbol. This is a limit of the evidence connected to this product, not an assessment of the trade.";
+    const GENERIC =
+      "The deterministic review is ready, but the Agent Team analysis did not complete for this review.";
+
+    it("names the fund evidence limit instead of reporting a malfunction", async () => {
+      const alert = await renderWithRefusal(refusal(["etf_evidence_contract_not_available"]));
+      expect(alert.textContent).toContain(FUND_SENTENCE);
+      expect(alert.textContent).not.toContain(GENERIC);
+    });
+
+    it("prefers backend-owned wording over the local copy", async () => {
+      const alert = await renderWithRefusal(
+        refusal(["etf_evidence_contract_not_available"], FUND_SENTENCE),
+      );
+      expect(alert.textContent).toContain(FUND_SENTENCE);
+    });
+
+    it("picks the first mapped code when several are reported", async () => {
+      const alert = await renderWithRefusal(
+        refusal(["instrument_kind_unresolved", "etf_evidence_contract_not_available"]),
+      );
+      expect(alert.textContent).toContain(FUND_SENTENCE);
+    });
+
+    it.each([
+      "public_evidence_not_prepared",
+      "instrument_kind_not_confirmed",
+      "instrument_kind_unresolved",
+      "required_evidence_unavailable",
+      "evidence_privacy_validation_failed",
+      "frozen_evidence_replacement_forbidden",
+    ])("falls back to the generic sentence for the unmapped code %s", async (code) => {
+      const alert = await renderWithRefusal(refusal([code]));
+      expect(alert.textContent).toContain(GENERIC);
+      // A raw code must never reach the reader.
+      expect(alert.textContent).not.toContain(code);
+    });
+
+    it("falls back when the 409 body is absent or the wrong shape", async () => {
+      const alert = await renderWithRefusal(new ApiRequestError(409, "HTTP 409"));
+      expect(alert.textContent).toContain(GENERIC);
+    });
+
+    it("falls back when the body carries an unrecognised code discriminator", async () => {
+      const alert = await renderWithRefusal(
+        new ApiRequestError(409, "HTTP 409", {
+          detail: { code: "something_else", reason_codes: ["etf_evidence_contract_not_available"] },
+        }),
+      );
+      expect(alert.textContent).toContain(GENERIC);
+    });
+  });
+
+  it("animates the in-progress glyph and shows an advancing elapsed reading", async () => {
+    vi.useFakeTimers();
+    try {
+      mockSubmissionKind.current = "portfolio";
+      mockPortfolioPreview.mockResolvedValue(deterministicResult);
+      mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
+      mockListReportThreads.mockResolvedValue([reportThread]);
+      mockGenerateAgentTeamReport.mockImplementation(
+        () => new Promise<SavedReviewArtifactRead>(() => {}),
+      );
+
+      const { container } = render(<TradeReviewPage />);
+      fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const progress = screen.getByRole("status", { name: "Analysis progress" });
+      expect(progress.querySelector(".mp-spin")).toBeTruthy();
+      expect(progress.textContent).toContain("Elapsed 0:00");
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(progress.textContent).toContain("Elapsed 1:05");
+      // The reading must not be announced on every tick.
+      expect(container.querySelector('[aria-hidden="true"]')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives failure its own weight rather than the informational accent", async () => {
+    mockPreview.mockRejectedValue(new Error("upstream details"));
+
+    render(<TradeReviewPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+    await screen.findByRole("alert");
+    const progress = screen.getByRole("status", { name: "Analysis progress" });
+    expect(progress.getAttribute("style")).toContain("var(--mp-block)");
+    // Not colour alone: the glyph swaps and the spin stops.
+    expect(progress.querySelector(".mp-spin")).toBeNull();
+    expect(progress.textContent).toContain("deterministic review did not complete.");
+  });
+
 });

@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, get_args
@@ -29,6 +30,8 @@ ReportMessageType = Literal[
     "markdown_report",
 ]
 ReportMessageVisibility = Literal["private", "internal", "public_demo"]
+_LOGGER = logging.getLogger("app.schemas.reports")
+
 SavedReviewSourceKind = Literal["trade_review_workspace", "agent_team_run"]
 # Which generation contract governs an artifact, stamped by its BUILDER at build
 # time. Deliberately not derived from source_kind: that field answers "what
@@ -337,6 +340,37 @@ def _contains_specialist_analysis_fields(value: object) -> bool:
     if isinstance(value, Mapping):
         return bool(_SPECIALIST_ANALYSIS_FIELD_NAMES.intersection(value))
     return False
+
+
+def _log_discarded_validation_cause(error: Exception, *, label: str) -> None:
+    """Keep the ORIGINAL cause for the operator before it is reclassified away.
+
+    The reclassifiers below deliberately replace a real validation error with a
+    generic one, because the real one echoes the payload and the payload is the
+    reader's portfolio. That intent is right and stays. What was wrong is that the
+    cause was DESTROYED rather than relocated: a production 500 named "payload is
+    not a valid closed projection" and the actual message -- which named the exact
+    field and rule -- existed nowhere, so diagnosing it required diffing a commit.
+
+    Messages, locations and types only. `input` is never read, so the payload
+    cannot ride out through the log the way it would through `raise ... from`:
+    a chained pydantic error carries input_value= in its traceback, which is the
+    echo this whole guard exists to prevent.
+    """
+
+    details: list[str] = []
+    errors = getattr(error, "errors", None)
+    if callable(errors):
+        try:
+            for item in errors():
+                location = ".".join(str(part) for part in item.get("loc", ())) or "(root)"
+                details.append(f"{location}: {item.get('type', 'unknown')}: {item.get('msg', '')}")
+        except Exception:  # noqa: BLE001 - diagnostics must never mask the refusal
+            details = []
+    if not details:
+        # Our own ValueError text, authored here, so it carries no payload.
+        details = [str(error)] if isinstance(error, ValueError) else [type(error).__name__]
+    _LOGGER.warning("schemas.reclassified_validation_error label=%s causes=%s", label, " | ".join(details))
 
 
 def _raise_specialist_analysis_error(detail: str) -> None:
@@ -1724,11 +1758,22 @@ class SavedDeterministicFiguresRead(BaseModel):
     empty_reason: P36DeterministicFiguresEmptyReason | None = None
 
     @model_validator(mode="after")
-    def empty_reason_must_agree_with_the_row_count(self) -> "SavedDeterministicFiguresRead":
-        # A reason on a populated section, or a populated section with no reason,
-        # would make the field worse than absent: an operator would trust it.
-        if (self.empty_reason is not None) != (self.figure_row_count == 0):
-            raise ValueError("deterministic figures empty reason must accompany exactly a zero row count")
+    def a_reason_must_not_contradict_a_populated_section(self) -> "SavedDeterministicFiguresRead":
+        """One direction only, and the biconditional was the bug.
+
+        Rejecting a reason on a POPULATED section is the guard worth having: an
+        operator would read "no calculation results" beside three rendered figures
+        and believe it.
+
+        Accepting a zero-row section with NO reason is required, not tolerated.
+        Every artifact frozen before this field existed has exactly that shape,
+        and a frozen artifact is a historical record -- it cannot be rewritten to
+        satisfy a contract added after it was saved. Demanding a reason from those
+        rows made the entire Reports library unreadable.
+        """
+
+        if self.empty_reason is not None and self.figure_row_count != 0:
+            raise ValueError("deterministic figures empty reason must not accompany a populated section")
         return self
 
 
@@ -2003,6 +2048,7 @@ class SavedReviewArtifactRead(BaseModel):
             return handler(value)
         except (ValidationError, ValueError) as error:
             if _contains_specialist_analysis_fields(value):
+                _log_discarded_validation_cause(error, label="SavedReviewArtifactRead")
                 _raise_specialist_analysis_error("payload is not a valid closed projection")
             _replace_carrier_validation_error(value, error, handler)
             raise AssertionError("unreachable")
@@ -2696,6 +2742,7 @@ class SavedReviewArtifactApiRead(BaseModel):
             return handler(value)
         except (ValidationError, ValueError) as error:
             if _contains_specialist_analysis_fields(value):
+                _log_discarded_validation_cause(error, label="SavedReviewArtifactApiRead")
                 _raise_specialist_analysis_error("payload is not a valid closed projection")
             if _contains_normalized_event_identities(value):
                 _raise_redacted_event_identity_validation_error(value, handler)

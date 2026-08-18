@@ -268,9 +268,9 @@ def test_a_populated_section_records_no_reason() -> None:
     assert _figures_module().p36_deterministic_figure_rows((populated,))
 
 
-def test_the_carrier_refuses_a_reason_that_disagrees_with_its_row_count() -> None:
-    """A reason on a populated section, or a populated section with no reason,
-    would be worse than the field's absence, because an operator would trust it.
+def test_a_reason_on_a_populated_section_is_refused() -> None:
+    """The guard worth having. An operator reading "no calculation results" beside
+    three rendered figures would believe it, so this direction stays enforced.
     """
 
     from app.schemas.reports import SavedDeterministicFiguresRead
@@ -282,10 +282,67 @@ def test_the_carrier_refuses_a_reason_that_disagrees_with_its_row_count() -> Non
             contributing_tool_result_count=1,
             empty_reason="no_calculation_results",
         )
-    with pytest.raises(Exception):
-        SavedDeterministicFiguresRead(
-            section_markdown="x", figure_row_count=0, contributing_tool_result_count=0
-        )
+
+
+def test_a_historical_zero_row_section_without_a_reason_still_loads() -> None:
+    """The regression this replaces. Every artifact frozen before empty_reason
+    existed has zero rows and no reason, and the first version of the guard
+    demanded one -- so every historical report raised, and the Reports library
+    returned 500 for the whole list rather than for one row.
+
+    A frozen artifact is a historical record. It cannot be rewritten to satisfy a
+    contract added after it was saved, so the contract has to accept it.
+    """
+
+    from app.schemas.reports import SavedDeterministicFiguresRead
+
+    historical = SavedDeterministicFiguresRead(
+        section_markdown="## Calculated figures\nNo calculated figures were available.",
+        figure_row_count=0,
+        contributing_tool_result_count=0,
+    )
+
+    assert historical.empty_reason is None
+    assert historical.figure_row_count == 0
+
+
+def test_a_reclassified_validation_error_leaves_its_cause_in_the_log(caplog) -> None:
+    """A privacy guard must not destroy the operator's only diagnostic.
+
+    The reclassifier replaces the real error because the real one echoes the
+    payload. That intent stands. But the cause used to be discarded outright, so a
+    production 500 said "payload is not a valid closed projection" and the message
+    naming the actual field and rule existed nowhere.
+
+    Messages, locations and types only -- `input` is never read, which is why this
+    is a log line and not `raise ... from`: a chained pydantic error carries
+    input_value= in its traceback, which is the echo being prevented.
+    """
+
+    from app.schemas.reports import SavedReviewArtifactRead
+
+    payload = _artifact_payload_with_a_bad_specialist_field()
+
+    with caplog.at_level(logging.WARNING, logger="app.schemas.reports"):
+        with pytest.raises(Exception):
+            SavedReviewArtifactRead.model_validate(payload)
+
+    logged = "\n".join(
+        record.getMessage() for record in caplog.records if record.name == "app.schemas.reports"
+    )
+    assert "schemas.reclassified_validation_error" in logged
+    assert "label=SavedReviewArtifactRead" in logged
+    # The payload itself must not ride out through the diagnostic.
+    assert "CANARY-HOLDING" not in logged
+
+
+def _artifact_payload_with_a_bad_specialist_field() -> dict:
+    from tests.services.reports.test_normalized_event_carrier import _artifact
+
+    payload = _artifact(None).model_dump(mode="json")
+    payload["review_pipeline_label"] = "CANARY-HOLDING pipeline"
+    payload["specialist_analysis_state"] = "not_a_valid_state"
+    return payload
 
 
 def test_the_empty_reason_is_operator_state_and_cannot_reach_a_reader() -> None:

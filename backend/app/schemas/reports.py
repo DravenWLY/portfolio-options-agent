@@ -1690,6 +1690,16 @@ def p36_pm_gate_failure_code(code: str) -> str:
     return code
 
 
+# Defined HERE and imported by the resolver that decides these cases, so a new
+# cause cannot exist in one module and not the other.
+P36DeterministicFiguresEmptyReason = Literal[
+    "no_calculation_results",
+    "calculation_contract_version_mismatch",
+    "all_rows_suppressed_by_identity_conflict",
+    "no_renderable_rows",
+]
+
+
 class SavedDeterministicFiguresRead(BaseModel):
     """Frozen Calculated figures carrier (DFIG contract section 4).
 
@@ -1705,6 +1715,21 @@ class SavedDeterministicFiguresRead(BaseModel):
     section_markdown: str
     figure_row_count: int = Field(ge=0)
     contributing_tool_result_count: int = Field(ge=0)
+    # INTERNAL operator field. Zero rows had one observable outcome and four
+    # different causes, so an empty section could not be told from a suppressed
+    # one without a code audit. The reader's empty statement is unchanged: it
+    # still says no figure was available, in one sentence, and gains nothing here.
+    # It cannot reach a reader -- AgentTeamReportCalculatedFiguresRead names its
+    # two fields explicitly and copies them, so there is no dump to leak through.
+    empty_reason: P36DeterministicFiguresEmptyReason | None = None
+
+    @model_validator(mode="after")
+    def empty_reason_must_agree_with_the_row_count(self) -> "SavedDeterministicFiguresRead":
+        # A reason on a populated section, or a populated section with no reason,
+        # would make the field worse than absent: an operator would trust it.
+        if (self.empty_reason is not None) != (self.figure_row_count == 0):
+            raise ValueError("deterministic figures empty reason must accompany exactly a zero row count")
+        return self
 
 
 class SavedAgentTeamSummaryRead(BaseModel):

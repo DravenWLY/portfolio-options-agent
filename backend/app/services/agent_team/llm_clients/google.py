@@ -14,6 +14,10 @@ from app.services.agent_team.llm_clients.contracts import (
     LLMProviderResponse,
     LLMProviderStatus,
 )
+from app.services.agent_team.llm_clients.provider_logging import (
+    ProviderFailureCause,
+    log_provider_failure,
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,9 @@ class GoogleGeminiClient(Protocol):
 class GoogleGeminiProviderError(Exception):
     status: LLMProviderStatus
     safe_message: str = "Google provider request failed safely."
+    # Set at the raise site, where what went wrong is still known. By the time the
+    # status is mapped, a missing SDK and a refused call look identical.
+    cause: ProviderFailureCause = "provider_rejected_call"
 
 
 class GoogleGeminiLLMProvider:
@@ -72,7 +79,7 @@ class GoogleGeminiLLMProvider:
                 content = generated
                 finish_reason = None
             if not isinstance(content, str) or not content.strip():
-                return self._failure_response(request, status="invalid_response")
+                return self._failure_response(request, status="invalid_response", cause="empty_content")
             return LLMProviderResponse(
                 request_id=request.request_id,
                 role_name=request.role_name,
@@ -89,21 +96,36 @@ class GoogleGeminiLLMProvider:
                 metadata={"provider_mode": "live_google"},
             )
         except GoogleGeminiProviderError as exc:
-            return self._failure_response(request, status=_safe_status(exc.status), safe_message=exc.safe_message)
+            return self._failure_response(
+                request,
+                status=_safe_status(exc.status),
+                safe_message=exc.safe_message,
+                cause=exc.cause,
+            )
         except TimeoutError:
-            return self._failure_response(request, status="provider_timeout")
+            return self._failure_response(request, status="provider_timeout", cause="timeout")
         except ValueError:
-            return self._failure_response(request, status="safety_validation_failed")
+            return self._failure_response(request, status="safety_validation_failed", cause="output_rejected")
         except Exception as exc:
-            return self._failure_response(request, status=_google_client_error_status(exc))
+            # The exception is mapped here and discarded here. It is never passed
+            # to the logger: Google SDK errors carry the request body, and the
+            # request body is the prompt.
+            return self._failure_response(
+                request,
+                status=_google_client_error_status(exc),
+                cause="provider_rejected_call",
+            )
 
     def _build_default_client(self) -> GoogleGeminiClient:
         if not self._api_key:
-            raise GoogleGeminiProviderError(status="provider_auth_error")
+            raise GoogleGeminiProviderError(status="provider_auth_error", cause="api_key_not_configured")
         try:
             genai = import_module("google.genai")
         except Exception as exc:
-            raise GoogleGeminiProviderError(status="provider_unavailable") from exc
+            # google-genai is an optional extra (live-llm) and was absent from the
+            # backend image, so every live call failed here, silently, for the life
+            # of the project. This cause exists so that never recurs unnoticed.
+            raise GoogleGeminiProviderError(status="provider_unavailable", cause="sdk_not_installed") from exc
         return _GoogleGenAIClient(genai=genai, api_key=self._api_key, model=self.model)
 
     def _failure_response(
@@ -112,7 +134,15 @@ class GoogleGeminiLLMProvider:
         *,
         status: LLMProviderStatus,
         safe_message: str | None = None,
+        cause: ProviderFailureCause,
     ) -> LLMProviderResponse:
+        log_provider_failure(
+            role_name=request.role_name,
+            provider=self.provider_name,
+            model=self.model,
+            status=status,
+            cause=cause,
+        )
         return LLMProviderResponse(
             request_id=request.request_id,
             role_name=request.role_name,

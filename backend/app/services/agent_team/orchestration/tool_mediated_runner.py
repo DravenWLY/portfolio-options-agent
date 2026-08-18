@@ -8,6 +8,8 @@ Evidence Auditor to ``auditing.evidence_auditor`` and shares dataclasses via
 
 from __future__ import annotations
 
+import logging
+
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 import json
@@ -101,6 +103,7 @@ from app.services.agent_team.auditing.evidence_auditor import audit_findings
 from app.services.agent_team.orchestration.deterministic_figures import (
     p36_contributing_calculation_results,
     p36_deterministic_figures_markdown,
+    p36_deterministic_figures_empty_reason,
 )
 from app.services.agent_team.orchestration.calculation_prefix import (
     build_p36_calculation_prefix,
@@ -290,6 +293,45 @@ LEGACY_LIVE_ROLE_ALLOWLIST = frozenset({"technical_analyst", "risk_management_ag
 
 
 
+_RUN_LOGGER = logging.getLogger("app.agent_team.run")
+
+_PLANNED_RUN_SHAPE = (
+    "agent_team.run_planned catalog_tools=%d catalog_sections=%d planned_requests=%d"
+)
+_COMPLETED_RUN_SHAPE = (
+    "agent_team.run_completed tool_results=%d roles_with_results=%d provider_runs=%d"
+)
+
+
+def _log_planned_run_shape(
+    *,
+    catalog_tool_count: int,
+    catalog_section_count: int,
+    planned_request_count: int,
+) -> None:
+    """Counts only. Emitted BEFORE the loop so a run that dies mid-way still says
+    what it set out to do -- the failing run produced nothing and explained
+    nothing, and a line written only at the end would have been lost with it."""
+
+    _RUN_LOGGER.info(
+        _PLANNED_RUN_SHAPE, catalog_tool_count, catalog_section_count, planned_request_count
+    )
+
+
+def _log_completed_run_shape(
+    *,
+    tool_result_count: int,
+    roles_with_results: int,
+    provider_run_count: int,
+) -> None:
+    """Counts only. Zero results against a non-zero planned count is the signature
+    of a thin evidence package; zero planned is the signature of an empty catalog."""
+
+    _RUN_LOGGER.info(
+        _COMPLETED_RUN_SHAPE, tool_result_count, roles_with_results, provider_run_count
+    )
+
+
 def build_evidence_catalog(
     evidence: SavedEvidencePackageRead,
     registry: dict[str, ToolRegistryEntry] | None = None,
@@ -393,6 +435,14 @@ def run_tool_mediated_agent_team(
 ) -> ToolMediatedRunState:
     catalog = build_evidence_catalog(evidence, registry)
     plan = build_planner_plan(catalog)
+    # COUNTS ONLY, never contents. A thin evidence package becomes an empty plan
+    # here, and the empty plan is indistinguishable downstream from a plan that
+    # ran and returned nothing. These three numbers separate them in one line.
+    _log_planned_run_shape(
+        catalog_tool_count=len(catalog.tools),
+        catalog_section_count=len(catalog.sections),
+        planned_request_count=sum(len(role_plan.tool_requests) for role_plan in plan.role_plan),
+    )
     active_market_context = market_context or default_market_context_execution_context()
     tool_results: list[ToolResult] = []
     by_role: dict[str, tuple[ToolResult, ...]] = {}
@@ -628,6 +678,11 @@ def run_tool_mediated_agent_team(
             pm_synthesis = None
             pm_fallback_reason = "gate_drop"
             pm_gate_failure_code = pm_candidate_failure
+    _log_completed_run_shape(
+        tool_result_count=len(tool_results),
+        roles_with_results=sum(1 for results in by_role.values() if results),
+        provider_run_count=len(provider_runs),
+    )
     return ToolMediatedRunState(
         catalog=catalog,
         plan=plan,
@@ -3745,6 +3800,10 @@ def _p36_deterministic_figures_carrier(calculation_prefix: tuple[ToolResult, ...
         "section_markdown": section_markdown,
         "figure_row_count": figure_row_count,
         "contributing_tool_result_count": len(contributing),
+        # Frozen with the section it explains, so an operator reading a saved
+        # review sees why that review was empty -- not why an empty review would
+        # be empty if it were produced by today's code.
+        "empty_reason": p36_deterministic_figures_empty_reason(calculation_prefix),
     }
 
 def build_tool_mediated_agent_team_summary(

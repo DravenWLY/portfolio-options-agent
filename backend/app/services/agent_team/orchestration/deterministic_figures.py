@@ -24,6 +24,7 @@ from app.services.agent_team.orchestration.deterministic_standalone import (
     _CALC_REQUESTING_ROLE,
     _CALC_TOOL_NAMES,
 )
+from app.schemas.reports import P36DeterministicFiguresEmptyReason
 from app.services.agent_team.tools import ToolResult
 from app.services.agent_team.tools.envelopes import P36_CALC_TOOL_CONTRACT_VERSION_V2
 from app.services.agent_team.orchestration.calculation_prefix import p36_canonical_invocation_args
@@ -49,9 +50,23 @@ P36_DETERMINISTIC_FIGURES_EMPTY = (
 P36_DETERMINISTIC_FIGURE_TOOL_ORDER = (*_CALC_TOOL_NAMES, "calc_freshness_inventory")
 
 
+def p36_deterministic_figures_empty_reason(
+    results: tuple[ToolResult, ...],
+) -> "P36DeterministicFiguresEmptyReason | None":
+    """Why the figures section is empty, or None when it is not empty.
+
+    Ordered from least to most specific, because the causes nest: a contract
+    mismatch is only knowable once some calc_ result exists, and a suppression is
+    only knowable once some result survived version filtering.
+    """
+
+    rows, _, reason = _resolve_p36_figure_rows(results)
+    return None if rows else reason
+
+
 def _resolve_p36_figure_rows(
     results: tuple[ToolResult, ...],
-) -> tuple[tuple[str, ...], tuple[ToolResult, ...]]:
+) -> tuple[tuple[str, ...], tuple[ToolResult, ...], "P36DeterministicFiguresEmptyReason | None"]:
     """Resolve rows and contributors together from one complete result tuple.
 
     The complete tuple is required because an identity conflict must suppress a
@@ -111,7 +126,22 @@ def _resolve_p36_figure_rows(
     surviving_rows = tuple(row for row in rows if row[0] not in conflicted_instances)
     contributing_indices = {result_index for _, _, result_index in surviving_rows}
     contributing = tuple(result for index, result in enumerate(results) if index in contributing_indices)
-    return tuple(rendered for _, rendered, _ in surviving_rows), contributing
+    reason: P36DeterministicFiguresEmptyReason | None = None
+    if not surviving_rows:
+        if not any(result.tool_name.startswith("calc_") for result in results):
+            reason = "no_calculation_results"
+        elif not by_tool:
+            reason = "calculation_contract_version_mismatch"
+        elif conflicted_instances:
+            reason = "all_rows_suppressed_by_identity_conflict"
+        else:
+            # The fourth case, which is real and was not in the brief: results
+            # arrived at the right version and were never suppressed, but carried
+            # no row this section can render -- a v1-shaped payload, a slot with no
+            # reviewed label, or an empty value. Folding it into one of the other
+            # three would name a cause that did not happen.
+            reason = "no_renderable_rows"
+    return tuple(rendered for _, rendered, _ in surviving_rows), contributing, reason
 
 
 def p36_deterministic_figure_rows(results: tuple[ToolResult, ...]) -> tuple[str, ...]:
@@ -123,7 +153,7 @@ def p36_deterministic_figure_rows(results: tuple[ToolResult, ...]) -> tuple[str,
     is correct there; a mislabelled figure is not.
     """
 
-    rows, _ = _resolve_p36_figure_rows(results)
+    rows, _, _ = _resolve_p36_figure_rows(results)
     return rows
 
 
@@ -167,5 +197,5 @@ def p36_deterministic_figures_markdown(results: tuple[ToolResult, ...]) -> tuple
 def p36_contributing_calculation_results(results: tuple[ToolResult, ...]) -> tuple[ToolResult, ...]:
     """The v2 calculation results that actually contributed at least one row."""
 
-    _, contributing = _resolve_p36_figure_rows(results)
+    _, contributing, _ = _resolve_p36_figure_rows(results)
     return contributing

@@ -17,6 +17,10 @@ from app.services.agent_team.llm_clients.contracts import (
     LLMProviderResponse,
     LLMProviderStatus,
 )
+from app.services.agent_team.llm_clients.provider_logging import (
+    ProviderFailureCause,
+    log_provider_failure,
+)
 
 
 class OpenAIChatClient(Protocol):
@@ -28,6 +32,9 @@ class OpenAIChatClient(Protocol):
 class OpenAIProviderError(Exception):
     status: LLMProviderStatus
     safe_message: str = "OpenAI provider request failed safely."
+    # Set at the raise site, where what went wrong is still known. By the time the
+    # status is mapped, a missing SDK and a refused call look identical.
+    cause: ProviderFailureCause = "provider_rejected_call"
 
 
 class OpenAILLMProvider:
@@ -57,7 +64,7 @@ class OpenAILLMProvider:
             client = self._client or self._build_default_client()
             content = client.generate(request)
             if not isinstance(content, str) or not content.strip():
-                return self._failure_response(request, status="invalid_response")
+                return self._failure_response(request, status="invalid_response", cause="empty_content")
             return LLMProviderResponse(
                 request_id=request.request_id,
                 role_name=request.role_name,
@@ -73,21 +80,32 @@ class OpenAILLMProvider:
                 metadata={"provider_mode": "live_openai"},
             )
         except OpenAIProviderError as exc:
-            return self._failure_response(request, status=_safe_status(exc.status), safe_message=exc.safe_message)
+            return self._failure_response(
+                request,
+                status=_safe_status(exc.status),
+                safe_message=exc.safe_message,
+                cause=exc.cause,
+            )
         except TimeoutError:
-            return self._failure_response(request, status="provider_timeout")
+            return self._failure_response(request, status="provider_timeout", cause="timeout")
         except ValueError:
-            return self._failure_response(request, status="safety_validation_failed")
+            return self._failure_response(request, status="safety_validation_failed", cause="output_rejected")
         except Exception:
-            return self._failure_response(request, status="provider_unavailable")
+            # Deliberately unbound and never logged: OpenAI SDK errors carry the
+            # request body, and the request body is the prompt.
+            return self._failure_response(
+                request,
+                status="provider_unavailable",
+                cause="provider_rejected_call",
+            )
 
     def _build_default_client(self) -> OpenAIChatClient:
         if not self._api_key:
-            raise OpenAIProviderError(status="provider_auth_error")
+            raise OpenAIProviderError(status="provider_auth_error", cause="api_key_not_configured")
         try:
             openai = import_module("openai")
         except Exception as exc:
-            raise OpenAIProviderError(status="provider_unavailable") from exc
+            raise OpenAIProviderError(status="provider_unavailable", cause="sdk_not_installed") from exc
         return _OpenAIChatCompletionsClient(
             openai=openai, api_key=self._api_key, model=self.model, timeout_seconds=self.timeout_seconds
         )
@@ -98,7 +116,15 @@ class OpenAILLMProvider:
         *,
         status: LLMProviderStatus,
         safe_message: str | None = None,
+        cause: ProviderFailureCause,
     ) -> LLMProviderResponse:
+        log_provider_failure(
+            role_name=request.role_name,
+            provider=self.provider_name,
+            model=self.model,
+            status=status,
+            cause=cause,
+        )
         return LLMProviderResponse(
             request_id=request.request_id,
             role_name=request.role_name,

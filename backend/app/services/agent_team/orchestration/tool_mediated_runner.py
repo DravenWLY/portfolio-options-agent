@@ -9,6 +9,7 @@ Evidence Auditor to ``auditing.evidence_auditor`` and shares dataclasses via
 from __future__ import annotations
 
 import logging
+from collections import Counter
 
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -84,6 +85,14 @@ from app.services.market_data.eod_history import (
     default_market_context_execution_context,
 )
 from app.services.privacy import find_forbidden_keys
+from app.observability import (
+    log_deterministic_figures_outcome,
+    log_pipeline_stage,
+    log_reference_yield,
+    log_malformed_fact_reference,
+    log_role_outcome,
+    log_role_skipped,
+)
 from app.services.reports.agent_team_report import _deterministic_draft_summary, _validate_or_fallback
 from app.services.reports.display_labels import (
     FACT_DISPLAY_LABELS,
@@ -301,6 +310,56 @@ _PLANNED_RUN_SHAPE = (
 _COMPLETED_RUN_SHAPE = (
     "agent_team.run_completed tool_results=%d roles_with_results=%d provider_runs=%d"
 )
+
+
+def _resolved_role_outcome(finding_set: RoleFindingSet) -> tuple[str, tuple[tuple[str, int], ...]]:
+    """What our gates decided about this role, from the role's own frozen state.
+
+    Mirrors the attempt resolution in _record_note_attempt_measurement, with one
+    deliberate difference: that one runs only when live-run measurement is enabled
+    and an attempt index was allocated, so on an ordinary run it returns before it
+    resolves anything. This reads the composed RoleFindingSet instead, which is
+    present on every run and is the authority on what happened to the note.
+
+    Per-attempt recovery codes are not visible here -- they are loop-local and live
+    in the measurement carrier. What this reports is the role's FINAL outcome,
+    which is what a reader missing a section is owed an explanation for.
+    """
+
+    causes: tuple[tuple[str, int], ...] = ()
+    if finding_set.analysis_status == "accepted":
+        outcome = "accepted"
+    elif finding_set.analyst_note_failure_code is not None:
+        outcome = finding_set.analyst_note_failure_code
+    elif finding_set.role_status == "validation_failed":
+        outcome = "safety_validation_failed"
+    else:
+        # A role that never reached a note attempt has no attempt outcome. Saying
+        # so is honest; reporting its ROLE STATUS here would answer a different
+        # question in the same field and read as an outcome it never had.
+        outcome = finding_set.analysis_status or "no_note_attempt"
+    if outcome == _N4_FACT_CONTRACT_WITHHELD_CODE:
+        try:
+            causes = tuple(
+                (str(entry["cause"]), int(entry["count"]))
+                for entry in finding_set.fact_contract_failure_counts
+            )
+        except Exception:  # noqa: BLE001 - a diagnostic must never fail a report
+            causes = ()
+    return outcome, causes
+
+
+def _log_stage_boundary(*, stage, roles_in: int, role_summaries) -> None:
+    """Shape role summaries into counts once, so no call site builds them ad hoc."""
+
+    counts = Counter(summary.role_status for summary in role_summaries)
+    log_pipeline_stage(
+        stage=stage,
+        roles_in=roles_in,
+        roles_out=len(role_summaries),
+        role_names=tuple(summary.role_name for summary in role_summaries),
+        status_counts=tuple(counts.items()),
+    )
 
 
 def _log_planned_run_shape(
@@ -2461,6 +2520,11 @@ def n4_authorized_atom_facts(
     for reference in atom.fact_references:
         # 1. Shape.
         if _N4_MODEL_FACT_REFERENCE_RE.fullmatch(reference) is None:
+            # The one place a malformed reference is still in hand. The cause
+            # reaches the carrier as "malformed", which says a rule failed but not
+            # what the model wrote, and "close but not conforming" is unactionable
+            # without the near-miss itself.
+            log_malformed_fact_reference(role_name=role_name, reference=reference)
             return None, "malformed"
         # 2. Atom-local uniqueness. The parser already rejects this; repeated here
         # because this function is the boundary any future caller reaches first.
@@ -2530,6 +2594,33 @@ def n4_validate_atom_fact_contract(
 
     if offered is None:
         offered = n4_offered_facts(role_name, role_results, n4_role_request_alias_registry(role_results))
+
+    # Per FUNCTION, not per role. Every other count on the yield line aggregates
+    # across the note, and the redundancy floor operates per required function, so
+    # a note can pile every reference it has on one function and still leave the
+    # rest of its required set resting on nothing.
+    required_functions = N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    grounded_functions = {
+        atom.function
+        for atom in atoms
+        if atom.function in required_functions
+        and any(reference in offered for reference in atom.fact_references)
+    }
+    # Measured BEFORE the loop, which returns early on the first closed cause. Yield
+    # is a question about what the model did with its offer, and a note that fails
+    # validation later still answers it -- measuring only successful notes would
+    # report yield exactly where it is least in doubt.
+    log_reference_yield(
+        role_name=role_name,
+        offered_count=len(offered),
+        retained_atom_count=len(atoms),
+        referenced_atom_count=sum(1 for atom in atoms if atom.fact_references),
+        resolved_reference_count=sum(
+            1 for atom in atoms for reference in atom.fact_references if reference in offered
+        ),
+        grounded_required_count=len(grounded_functions),
+        required_function_count=len(required_functions),
+    )
 
     resolved_by_atom: dict[str, tuple[N4OfferedFact, ...]] = {}
     for index, atom in enumerate(atoms):
@@ -3795,6 +3886,16 @@ def _p36_deterministic_figures_carrier(calculation_prefix: tuple[ToolResult, ...
 
     section_markdown, figure_row_count = p36_deterministic_figures_markdown(calculation_prefix)
     contributing = p36_contributing_calculation_results(calculation_prefix)
+    empty_reason = p36_deterministic_figures_empty_reason(calculation_prefix)
+    calc_results = tuple(r for r in calculation_prefix if r.tool_name.startswith("calc_"))
+    log_deterministic_figures_outcome(
+        figure_row_count=figure_row_count,
+        empty_reason=empty_reason,
+        calc_result_count=len(calc_results),
+        calc_at_contract_v2_count=sum(
+            1 for r in calc_results if r.contract_version == P36_CALC_TOOL_CONTRACT_VERSION_V2
+        ),
+    )
     return {
         "contract_version": "p36_deterministic_figures_v1",
         "section_markdown": section_markdown,
@@ -3803,7 +3904,7 @@ def _p36_deterministic_figures_carrier(calculation_prefix: tuple[ToolResult, ...
         # Frozen with the section it explains, so an operator reading a saved
         # review sees why that review was empty -- not why an empty review would
         # be empty if it were produced by today's code.
-        "empty_reason": p36_deterministic_figures_empty_reason(calculation_prefix),
+        "empty_reason": empty_reason,
     }
 
 def build_tool_mediated_agent_team_summary(
@@ -3870,12 +3971,29 @@ def build_tool_mediated_agent_team_summary(
             market_context=market_context,
             report_generated_at=generated_at,
             calculation_prefix=calculation_prefix,
+            # On a live lane the prefix is not seeded, so the only source of a
+            # calculation was a model-requested tool call and a provider outage
+            # took the deterministic figures with it. Frozen for provenance only
+            # and never offered to a role.
             measurement=measurement,
         )
         # Composed from whatever calculation results the run actually produced --
         # seeded on the deterministic path, baseline-executed on live paths. The
         # composer is a pure function of ToolResults, so both paths yield the same
         # section without either one depending on how the results got there.
+        #
+        # KNOWN DEFECT, NOT FIXED HERE (P36-CALC-FIX-1): on a live lane this makes
+        # the calculated figures depend on provider outcome. The seeded prefix is
+        # disabled just above, and the Risk and public baselines execute
+        # evidence-summary tools rather than calc_* ones, so the only remaining
+        # source of a calculation is a MODEL-REQUESTED tool call. A total provider
+        # outage therefore produces 21 tool results, 0 calculations and 0 figures --
+        # measured, not inferred. Composing the figures from a separately built
+        # prefix fixes the symptom and then fails the artifact's provenance rule
+        # ("calculated figures claim more contributing results than the artifact
+        # holds"), which is correct and must not be weakened. See the report: the
+        # fix needs the frozen artifact to record deterministic calculations that
+        # the model never requested, and that is a contract decision.
         figures = _p36_deterministic_figures_carrier(tuple(run_state.tool_results))
         # MEASURE-2 section 6: the floor is taken from the SAME composition that
         # produced the frozen figures, in the same breath, so the witness cannot
@@ -4355,6 +4473,23 @@ def _summary_payload_from_run_state(
     live_run_measurement: SavedP36LiveRunMeasurementRead | None = None,
 ) -> dict:
     role_summaries = tuple(_role_summary_from_findings(item) for item in run_state.audited_findings)
+    _log_stage_boundary(
+        stage="summary_composed",
+        roles_in=len(run_state.audited_findings),
+        role_summaries=role_summaries,
+    )
+    # Logged from the AUDITED findings rather than at the three construction
+    # sites: the auditor can change a role's status after it is built, and what a
+    # reader is owed an explanation for is the status that actually composes the
+    # summary. One place also covers a skip path nobody has written yet.
+    for finding_set in run_state.audited_findings:
+        if finding_set.role_status == "skipped":
+            log_role_skipped(
+                role_name=finding_set.role_name,
+                reason=finding_set.unavailable_reason,
+            )
+        outcome, causes = _resolved_role_outcome(finding_set)
+        log_role_outcome(role_name=finding_set.role_name, outcome=outcome, causes=causes)
     synthesis_refs = _synthesis_evidence_references(run_state.audited_findings)
     synthesis = _synthesis_markdown(
         evidence,

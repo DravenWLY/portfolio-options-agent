@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Callable
 from uuid import UUID
 
@@ -5,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.config import ConfigurationError, Settings, get_settings
+from app.observability import log_pipeline_stage
 from app.db.session import get_db
 from app.schemas.reports import (
     AgentTeamReportRead,
@@ -103,6 +105,21 @@ def _projected_role_section_coverage(
     if agent_team_report is None:
         return None
     role_sections = agent_team_report.role_sections
+    rendered = tuple(
+        section
+        for section in role_sections
+        if isinstance(section.section_markdown, str) and section.section_markdown.strip()
+    )
+    # The last boundary before the reader. roles_out counts sections that actually
+    # carry rendered prose, because a section present but empty is invisible to a
+    # reader and must not read as delivered here.
+    log_pipeline_stage(
+        stage="api_projection",
+        roles_in=len(role_sections),
+        roles_out=len(rendered),
+        role_names=tuple(section.role_name for section in rendered),
+        status_counts=tuple(Counter(section.role_status for section in role_sections).items()),
+    )
     return ProjectedRoleSectionCoverageRead(
         rendered_role_section_count=sum(
             isinstance(section.section_markdown, str) and bool(section.section_markdown.strip())

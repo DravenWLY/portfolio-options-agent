@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
@@ -14,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import ConfigurationError
+from app.observability import log_pipeline_stage
 # Model only, never the pre_trade_checks services: the coordinator already imports
 # this module, and importing back across that seam would close a cycle.
 from app.models.pre_trade_check import PreTradeCheckRun
@@ -829,10 +831,18 @@ def generate_agent_team_report_for_thread(
         summary,
         deterministic_evidence_displayed=artifact.deterministic_summary is not None,
     )
+    frozen_summary = summary.model_dump(mode="json")
+    log_pipeline_stage(
+        stage="artifact_frozen",
+        roles_in=len(summary.role_summaries),
+        roles_out=len(frozen_summary.get("role_summaries") or ()),
+        role_names=tuple(role.role_name for role in summary.role_summaries),
+        status_counts=tuple(Counter(role.role_status for role in summary.role_summaries).items()),
+    )
     report_thread.saved_artifact_json = {
         **report_thread.saved_artifact_json,
         "public_evidence": evidence.public_evidence.model_dump(mode="json") if evidence.public_evidence else None,
-        "agent_summary": summary.model_dump(mode="json"),
+        "agent_summary": frozen_summary,
         **specialist_analysis_fields(specialist_projection),
     }
     db.add(report_thread)

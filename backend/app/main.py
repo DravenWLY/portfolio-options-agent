@@ -17,12 +17,18 @@ from app.api.routes import (
     users,
 )
 from app.core.access_guard import require_local_access
+from app.observability import configure_agent_team_logging
 from app.services.skyframe_fixtures import SkyframeFixtureMiddleware
 from app.services.symbol_directory import run_symbol_directory_startup_refresh_if_enabled
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # First, so a failure anywhere later in startup is itself diagnosable. The
+    # agent-team run-shape lines are INFO and are discarded without this: nothing
+    # else in the app configures logging, so Python's default leaves root at
+    # WARNING with no handlers.
+    configure_agent_team_logging()
     run_symbol_directory_startup_refresh_if_enabled()
     yield
 

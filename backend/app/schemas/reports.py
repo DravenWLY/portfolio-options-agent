@@ -2,12 +2,14 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import logging
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.observability import log_pipeline_stage
 from app.schemas.specialist_analysis import (
     DeterministicEvidenceLabel,
     SpecialistAnalysisNotice,
@@ -3317,6 +3319,13 @@ class AgentTeamReportRead(BaseModel):
             else None
         )
         report_status = summary.report_status or _agent_team_report_status_from_summary(summary)
+        log_pipeline_stage(
+            stage="reader_model",
+            roles_in=len(summary.role_summaries),
+            roles_out=len(role_sections),
+            role_names=tuple(section.role_name for section in role_sections),
+            status_counts=tuple(Counter(section.role_status for section in role_sections).items()),
+        )
         return cls(
             report_status=report_status,
             run_completeness=_agent_team_run_completeness(role_sections),

@@ -46,6 +46,7 @@ from app.services.agent_team.tools import (
     TOOL_PROHIBITED_PHRASES,
     SEC_RAW_PATH_OR_FILE_RE,
 )
+from app.services.agent_team.tools.envelopes import P36_CALC_TOOL_CONTRACT_VERSIONS
 from app.services.agent_team.tools import (
     ToolRegistryEntry,
     ToolRequest,
@@ -358,7 +359,16 @@ class ToolMediatedRunState:
             run.prompt_version in {"p36-role-analysis-v1", "p36-role-analysis-v2", "p36-pm-synthesis-v1"}
             for run in self.provider_runs
         )
-        has_p36_calculation = any(result.contract_version == "p36_calc_envelope_v1" for result in self.tool_results)
+        # The SET, not one literal. This tested only the v1 string while
+        # P36_CALC_TOOL_CONTRACT_VERSIONS has held both since v2 existed, and
+        # reports.py:1150 already compares against the set. A v2-only payload
+        # therefore had calculation values and was validated as though it had
+        # none, and construction refused. Latent until now only because a v1
+        # result has always been present alongside the v2 ones, carrying the flag
+        # for the rest.
+        has_p36_calculation = any(
+            result.contract_version in P36_CALC_TOOL_CONTRACT_VERSIONS for result in self.tool_results
+        )
         validate_saved_tool_freeze_payload(
             asdict(self),
             allow_p36_calculation_values=has_p36_calculation,

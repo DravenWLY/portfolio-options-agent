@@ -73,6 +73,15 @@ else holding the section to its evidence.
 
 ## 4. Why the prose was about calculations
 
+> **AMENDED 2026-08-20.** The second cause below — the prompt's worked example —
+> is **withdrawn for the live path.** That example lives in
+> `P36_PUBLIC_ROLE_BLOCKS`, a constant with no production consumer, so it never
+> reached the model, and neither did the fix committed at `028228e`. The first
+> cause stands. See
+> [the v5 wording note](P36_N4_ANALYST_V5_WORDING_DOMAIN_NOTE.md) §7. Sections 2,
+> 3 and 5 of this note are unaffected: they are read from the binding table, the
+> floor, and the calculation, all of which are live.
+
 Two reinforcing causes.
 
 `_p36_dormant_public_calculation_result` (`tool_mediated_runner.py:3072-3101`)
@@ -198,6 +207,12 @@ unavailable calculation, and the WITHOUT paragraph now requires the lane to be
 named as the freshness inventory names it, forbids asserting what the company
 filed, and requires both halves of the verification statement.
 `P36_ROLE_PROMPT_VERSION` bumped to `p36-role-analysis-v4`.
+
+**Superseded 2026-08-20.** The run-owned N4 evidence basis
+(`services/agent_team/n4_basis.py`) reaches the same outcome without a binding
+change, by refusing to declare a function required when its anchor cannot
+resolve. The proposal below is retained as the reasoning, not as work to do —
+see [the v5 wording note](P36_N4_ANALYST_V5_WORDING_DOMAIN_NOTE.md) §6.
 
 **Not implemented, and not authorized.** `record_coverage` is a required function
 whose only anchor is dormant on every run. Until it has an anchor live in both

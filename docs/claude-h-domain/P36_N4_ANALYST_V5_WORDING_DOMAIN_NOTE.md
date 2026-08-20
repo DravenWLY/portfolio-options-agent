@@ -1,0 +1,240 @@
+# Analyst v5: fetch-first wording, and what the model is actually told
+
+Status: wording accepted by Claude G 2026-08-20 (P36-N4-ANALYST-V5-WORDING-F1).
+Integration is Claude E's and is not done. **Section 7 records a correction to
+this author's own earlier slice: the prompt change committed at `028228e` edits a
+constant with no production consumer and never reached the model.**
+
+Owner: Claude H (portfolio and trading domain)
+
+Reviewer: Claude G (architecture). Sections 2, 3 and 6 are written for Claude E.
+
+Scope: analyst v5 wording only. PM stays on `p36-pm-synthesis-v1`. No runner
+edit, no wiring, no version bump, no fixture regeneration.
+
+## 1. Where the live analyst prompt comes from
+
+Establish this first, because two constants in `p36_public_prompts.py` look like
+the prompt and are not.
+
+`render_p36_public_system_prompt` (`:285-300`) assembles exactly four pieces:
+
+```
+P36_CORE_A
+P36_N4_PUBLIC_ROLE_BLOCKS[role_name]     <- the short atom-JSON block
+P36_N4_ATOM_SHAPE                        <- shared response contract
+P36_N4_ANALYST_CORE                      <- shared restrictions
+```
+
+`P36_PUBLIC_SYSTEM_PROMPTS` is built from that function. The rendered
+fundamentals prompt is 2,981 characters and contains **no** section headings, no
+evidence-table header, no worked example, and no absence-line instruction.
+
+Two constants in the same file are **not** in that assembly and have no
+production consumer:
+
+| Constant | Consumers |
+| --- | --- |
+| `P36_PUBLIC_ROLE_BLOCKS` (`:22`) | one test only (`test_p36_calculation_foundation.py:5025-5027`) |
+| `P36_PUBLIC_ROLE_SHAPES` (`:223`) | none anywhere |
+
+Both are K2-era text. They carry the headings contract, the closing-table
+contract, the worked examples and the absence-line instruction. None of it
+reaches a model.
+
+## 2. The three wording pieces (accepted verbatim)
+
+All three land in the live assembly.
+
+**New constant, placed before `P36_N4_ATOM_SHAPE` in every analyst assembly:**
+
+```
+P36_N4_FETCH_SHAPE = """This run has two response shapes, and one rule chooses
+between them: until this run has supplied you facts, return the request shape;
+once it has supplied you facts, return the atom shape.
+
+The request shape is exactly one strict JSON object and nothing else:
+{"tool_requests":[{"tool_id":"<supplied id>","args":{}}]}
+Include one entry for each calculation you want. Use only the calculation ids
+listed for you in this request, written exactly as they appear there, and leave
+args as an empty object. A request turn carries the request object and nothing
+else: no atoms, no text, no prose, no explanation of what you are asking for or
+why.
+
+The listed ids are the whole of what you may ask for. Do not request an id that
+is not listed, do not refer to one, and do not remark on which calculations are
+listed, absent, or possible. Which calculations are offered is the backend's to
+decide and is not a subject for your section."""
+```
+
+**Amendment to `P36_N4_ATOM_SHAPE`, first line only.** Everything after it stays
+byte-identical, including the whole `fact_references` paragraph.
+
+```
+- Return exactly one strict JSON object and nothing else:
++ On a turn where this run has supplied you facts, return exactly one strict
++ JSON object and nothing else:
+```
+
+**Addition to `P36_N4_ANALYST_CORE`, appended after the existing advice sentence:**
+
+```
+Write an atom only where an offered fact or the section's own reasoning carries
+it. Where evidence is absent, do not write your own account of what this run did
+or did not do: no remark on a calculation, a tool, a lane, a request, an
+availability state, or a system step. Naming an absence is a fact the backend
+supplies; where it has offered you one, reference it as you would any other
+offered fact and let it stand. Do not add an atom to fill a gap, and do not write
+in a way that implies the section covers more than it does. A shorter section
+that stops where the evidence stops is the correct result.
+```
+
+**Per-turn user message** on a fetch-required turn, replacing the
+`response_contract` string at `tool_mediated_runner.py:1846` (public) and `:1517`
+(risk). The existing either/or string stays for turns that are not
+fetch-required.
+
+```
+Return JSON object {'tool_requests': [{'tool_id': <listed calculation id>,
+'args': {}}]} and nothing else. Tool arguments are supplied by the backend;
+always send an empty args object.
+```
+
+## 3. Why the absence paragraph is worded the way it is
+
+**Do not rewrite this paragraph as "do not describe an absent lane." It would
+undo the work it exists to protect.**
+
+Two different things look alike here:
+
+- **Model-authored narration of system state.** "Missing quantitative
+  calculations reduce the scope of record evaluation." This is what the ban is
+  for.
+- **A backend-supplied absence fact.** "public fundamentals snapshot was not
+  reviewed for this report" — computed by `_dominant_freshness_statement`
+  (`tools/calculations.py:1329`), frozen, and referenced by the model through
+  `fact_references`. This must survive.
+
+The ban is on the model writing its own account of what the run did. It is not on
+referencing an absence the backend has already established as a fact. A ban that
+did not draw that line would forbid the single most useful sentence a dark-lane
+fundamentals section can carry — see
+[the WITHOUT-variant note](P36_FUNDAMENTALS_WITHOUT_VARIANT_DOMAIN_NOTE.md) §5.
+
+## 4. The final-turn escape stays out of the prompt
+
+The rule keys on **whether facts have been supplied**, never on which turn it is.
+
+The bounded escape already exists backend-side: `p36_requires_calculation_turn`
+(`tool_mediated_runner.py:1458`) returns `False` when
+`iteration >= max_provider_calls`, so the loop simply stops requiring the fetch
+form on a final turn and accepts the note. The model never sees it.
+
+Teaching the model "fetch first unless it is the last turn" would do two bad
+things at once: hand it a lever to skip fetching, and make it reason about turn
+counts — which is itself the system-state narration §3 bans.
+
+## 5. Closed vocabulary versus required subset (Claude G ruling, 2026-08-20)
+
+**The closed function vocabulary may not leave the static prompt. The required
+subset may.**
+
+The vocabulary is response-contract *shape*: `function` is an atom field and its
+allowed values define what the model may emit. Per-iteration content may vary
+within a version; contract shape may not. Moving the vocabulary per-turn would
+let two artifacts at the same version record different emittable vocabularies
+with nothing to distinguish them.
+
+The required subset is genuinely run-derived and is already frozen in
+`SavedN4RoleEvidenceBasisRead.required_functions`, so a reviewer reading an
+artifact can see which subset applied. Provenance sits in the carrier rather than
+the prompt version — which is what the carrier is for.
+
+The two are already separate sentences in every role block, so nothing has to be
+restructured:
+
+```
+"Use these closed function codes: record_coverage, record_recency,
+ dominant_limitation, verification, profile_statement_relation."   <- STAYS STATIC
+"Include at least two atoms for each required function: record_coverage,
+ record_recency, dominant_limitation, and verification."           <- LIST BECOMES RUN-SUPPLIED
+```
+
+Keep the sentence stem `Include at least two atoms for each required function:`
+and vary only what follows the colon.
+
+## 6. Role findings
+
+**Fundamentals.** Resolve the new basis against dormancy: `record_coverage`,
+`record_recency` and `verification` all anchor on `calc_period_change`, and
+`profile_statement_relation` on `calc_financial_ratios`, all in
+`P36_N4_DORMANT_CALCULATION_TOOLS`. `build_n4_role_evidence_basis` skips them.
+Eligible reduces to `(dominant_limitation,)` and required to the same. The static
+role block demands two atoms each for three functions the basis will not accept.
+
+This is the fundamentals section becoming short and honest **by construction**.
+The WITHOUT-variant note concluded that outcome needed a binding change; the
+basis reaches it instead by refusing to declare a function required when its
+anchor cannot resolve. That is the better answer, and it retires the variant-
+binding proposal in that note's §9.
+
+**News.** Same defect, smaller: `record_absence` anchors on
+`calc_macro_series_change`, dormant, so news drops from four required functions
+to three against a role block that hardcodes four.
+
+**Technical.** No drop. All four required anchors resolve to live calculations —
+which is exactly why a static list survives review here and fails on the other
+two roles.
+
+**Risk — LATENT DEFECT, OWNER: Claude E.** The risk loop passes
+`tuple(P36_RISK_CALC_TOOL_IDS)` at `tool_mediated_runner.py:1509` with no
+fetchable filter, and there is no risk-side equivalent of
+`p36_authorized_fetchable_calculation_ids`. Harmless while C1-C5 and C15 are all
+live. **It becomes a role-silencing bug the first time one of them goes dormant**,
+because the fetch-first rule will require a fetch, the only advertised ids will
+resolve to unavailable envelopes, and the role will spend its turns on a
+calculation that cannot answer. Recorded here with a name on it so it is not
+rediscovered.
+
+## 7. Correction: the WITHOUT-variant prompt fix never reached the model
+
+`028228e` edited `P36_PUBLIC_ROLE_BLOCKS["fundamentals_analyst"]`. Per §1 that
+constant has no production consumer. The rendered live prompt contains neither
+the corrected worked example nor the WITHOUT paragraph. **The founder's symptom
+was not fixed by that commit.**
+
+Three consequences, and the second is the one that matters most:
+
+**The diagnosis in the WITHOUT-variant note needs amending.** Its cause (c) said
+"the prompt taught it that framing," citing a worked example that named the
+calculation. That example is in dead text. There is no worked example in the live
+prompt. Causes (a) — three of four required functions bound to dormant
+calculations — and (b) — the redundancy floor counting fact-free atoms — stand
+unchanged and are now the *whole* explanation.
+
+**The live prompt already forbade what the model did.** `P36_N4_ANALYST_CORE`
+says "Do not name an issuer, symbol, source, filing, **calculation**, or evidence
+label," and the model wrote "Missing quantitative calculations reduce the scope
+of record evaluation" anyway. That is a compliance failure against an existing
+instruction, not a missing instruction. It raises the expected value of the basis
+work and lowers the expected value of any further prompt wording, including §2's
+— §2 is worth shipping, but it is reinforcement, not the fix.
+
+**This is the third time this slice that an unwired constant has been mistaken
+for a live one** — `deterministic_standalone.py` twice (two reviewers), and now
+`P36_PUBLIC_ROLE_BLOCKS`. The pattern is a file or constant whose name matches
+what you are looking for. The cheap defence is to render the artifact and assert
+on the rendered output, not to read the constant that looks right.
+
+## 8. The dead constants
+
+`P36_PUBLIC_ROLE_BLOCKS` and `P36_PUBLIC_ROLE_SHAPES` should go, but removing
+them is **not** free and is not this note's call.
+`test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document`
+(`:5015-5029`) pins `P36_PUBLIC_ROLE_BLOCKS` byte-for-byte against
+`PHASE_36_T7_ANALYST_GATE_SURVIVAL_TUNING_DESIGN.md`. Deleting the constant
+retires a K2A-R2 parity surface, which is Claude G's decision.
+
+Until then the constants are a live hazard: they read as the prompt, they are
+byte-pinned to a design document, and editing them produces a green suite and no
+behaviour change.

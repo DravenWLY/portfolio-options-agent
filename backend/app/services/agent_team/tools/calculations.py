@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import get_args
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 import re
 
@@ -879,6 +879,31 @@ def _parse_frozen_eod_bar(value: str, *, fact: SavedPublicEvidenceFactRead | Non
     return parsed
 
 
+def _frozen_observation_as_of(observation_date: date) -> datetime:
+    """Widen a frozen observation DATE to the datetime the result field carries.
+
+    The evidence is a date -- an end-of-day session, a filing date. ToolResult.as_of
+    is typed datetime, so the date must be widened to be carried at all. Midnight
+    UTC is that widening, not a claim that anything was observed at midnight.
+
+    Five consumers narrow it straight back: tool_mediated_runner :2936, :3102,
+    :3120, :3780 and live_report_gates :216 all call .date() before rendering, so
+    the time component is never read and never shown.
+
+    The two FREEZE sites do not -- _frozen_tool_result and the standalone
+    _frozen_result carry the raw datetime into an immutable record, where a later
+    reader cannot tell a widened date from an observed time. That is why the
+    widening is pinned by a test rather than left as a convention: a genuine
+    timestamp reaching a calculation as_of fails there instead of being frozen.
+
+    Nothing here reads a clock. The input is a date already frozen in the saved
+    package, and a calculation that has no such date receives no as_of at all
+    rather than a manufactured one.
+    """
+
+    return datetime.combine(observation_date, time.min, tzinfo=UTC)
+
+
 def _unable_market_history_result(
     *,
     request: ToolRequest,
@@ -920,6 +945,12 @@ def _available_market_history_result(
             f"Window: {bars[0].bar_date.isoformat()} to {bars[-1].bar_date.isoformat()}",
             f"As of: {bars[-1].bar_date.isoformat()}",
         ),
+        # The LAST BAR the calculation used, not the section's own as_of. A section
+        # collected after the final session would attribute these figures to a day
+        # they were not observed on, and the figures are what the row is
+        # attributing. This date is already the second as_of_label; it now also
+        # survives to the reader.
+        as_of=_frozen_observation_as_of(bars[-1].bar_date),
     )
 
 
@@ -1088,6 +1119,7 @@ def _calc_event_window(
     event_dates = candidate_events
     values: list[dict[str, str]] = []
     as_of_labels: list[str] = []
+    rendered_event_dates: list[date] = []
     caveats: list[str] = []
     for label, event_date, calculation_slot_ref in event_dates[:3]:
         assert event_date is not None and isinstance(calculation_slot_ref, str)
@@ -1129,7 +1161,8 @@ def _calc_event_window(
                     slot_id=_instance_slot_id("event_name", event_slot_suffix),
                 )
             )
-        as_of_labels.append(reference_date.isoformat())
+        rendered_event_dates.append(event_date)
+        as_of_labels.append(event_date.isoformat())
     return _available_result(
         request=request,
         entry=entry,
@@ -1137,7 +1170,13 @@ def _calc_event_window(
         method_label="Frozen event-date recency calculation",
         value_labels=tuple(values),
         caveats=tuple(dict.fromkeys((*[code for section in sections for code in section.caveat_codes], *caveats))),
-        as_of_labels=tuple(dict.fromkeys(as_of_labels)),
+        as_of_labels=tuple(dict.fromkeys(sorted(label for label in as_of_labels))),
+        # The NEWEST event this result actually rendered. The snapshot's
+        # generated_at is when the package was BUILT, which attributes a dated
+        # observation to a moment no event occurred at -- it sits nine months after
+        # the newest event in the reviewed fixture. Recency is still measured
+        # against the snapshot; only the attribution moves.
+        as_of=_frozen_observation_as_of(max(rendered_event_dates)) if rendered_event_dates else None,
     )
 
 
@@ -1214,6 +1253,7 @@ def _calc_freshness_inventory(
             method_label="Frozen role-visible freshness inventory",
         )
     value_labels = tuple(results)
+    dominant_observed_on: date | None = None
     if ranks_dominant_limitation:
         dominant_statement = _dominant_freshness_statement(
             requesting_role=request.requesting_role,
@@ -1225,6 +1265,13 @@ def _calc_freshness_inventory(
         # cannot establish.
         if dominant_statement:
             value_labels = (*value_labels, _value("dominant_limitation", dominant_statement, "label"))
+            # Only the date this SENTENCE names. A withheld statement grounds
+            # nothing, so the date is resolved beside the row it belongs to rather
+            # than alongside it.
+            dominant_observed_on = _dominant_limitation_observation_date(
+                requesting_role=request.requesting_role,
+                sections=tuple(sections),
+            )
     return _available_result(
         request=request,
         entry=entry,
@@ -1233,6 +1280,14 @@ def _calc_freshness_inventory(
         value_labels=value_labels,
         caveats=tuple(dict.fromkeys(caveats)),
         as_of_labels=tuple(dict.fromkeys(as_of_labels)) or ("saved review time",),
+        # C15 is CONDITIONAL, unlike C6-C10 and C14 which are dated whenever they
+        # resolve. The inventory's own collected_at and the literal "saved review
+        # time" are not observations, so the only qualifying anchor is the exact
+        # frozen date the emitted dominant_limitation names. When that sentence
+        # names none -- a lane not reviewed, or reviewed with incomplete coverage
+        # -- the result stays undated and its rows are correctly not offerable,
+        # even though sibling rows in the same inventory carry dates.
+        as_of=_frozen_observation_as_of(dominant_observed_on) if dominant_observed_on is not None else None,
     )
 
 
@@ -1277,12 +1332,22 @@ def _section_observation_date(
     return None
 
 
-def _dominant_freshness_statement(
+_DominantSection = tuple[int, int, str, "SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead", "date | None"]
+
+
+def _dominant_freshness_winner(
     *,
     requesting_role: str,
-    sections: tuple[tuple[int, int, str, SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead, date | None], ...],
-) -> str:
-    from app.services.reports.display_labels import display_label_for_code, display_label_for_section
+    sections: tuple[_DominantSection, ...],
+) -> _DominantSection | None:
+    """The single ranked section the dominant statement is about, or None.
+
+    Factored out so the statement and the date that GROUNDS it are chosen by one
+    ranking. Two rankings would be two answers to "which section is dominant", and
+    a report could then attribute a sentence about one lane to another lane's
+    observation date -- a wrong date on a true sentence, which is worse than no
+    date at all.
+    """
 
     materiality = _DOMINANT_LIMITATION_MATERIALITY_BY_ROLE.get(requesting_role)
     if materiality is None:
@@ -1300,9 +1365,9 @@ def _dominant_freshness_statement(
         # So the statement alone is withheld and the rest of the inventory renders.
         # The closed public vocabulary is covered at import time, so this can only
         # fire for a genuinely open private section key.
-        return ""
+        return None
 
-    def sort_key(item: tuple[int, int, str, SavedEvidenceSectionRead | SavedPublicEvidenceSectionRead, date | None]) -> tuple[object, ...]:
+    def sort_key(item: _DominantSection) -> tuple[object, ...]:
         tier, tuple_index, freshness, _section, observation_date = item
         # Only Tier 3 uses age before materiality; the other tiers are ranked by
         # the reviewed per-role materiality order, then the existing tuple order.
@@ -1316,7 +1381,62 @@ def _dominant_freshness_statement(
             age_key = (0, False, date.max)
         return (tier, *age_key, materiality_index[_section.section_key], tuple_index)
 
-    winner = min(sections, key=sort_key)
+    return min(sections, key=sort_key)
+
+
+def _dominant_limitation_observation_date(
+    *,
+    requesting_role: str,
+    sections: tuple[_DominantSection, ...],
+) -> date | None:
+    """The EXACT frozen observation date the dominant statement rests on, if any.
+
+    Only the date the sentence itself names qualifies:
+
+      Tier 4  names the OLDEST reviewed observation across the lanes -- that date.
+      Tier 3  names the winning lane's own observation -- that date, or None when
+              the sentence says "an unknown date".
+      Tier 1  "was not reviewed" / "could not be supplied" -- names no observation.
+      Tier 2  "reviewed with incomplete coverage" -- names no observation.
+
+    Tiers 1 and 2 return None even when a SIBLING inventory row is dated. Borrowing
+    that date would attribute a sentence about an absent lane to a different lane's
+    observation, and the reader-facing row would carry a date nothing in it was
+    observed on. An undated limitation is not offerable, and that is the correct
+    outcome rather than a gap to fill.
+
+    Never the first, the newest, an unrelated oldest, the build time, the current
+    time, collected_at, or read time.
+    """
+
+    winner = _dominant_freshness_winner(requesting_role=requesting_role, sections=sections)
+    if winner is None:
+        return None
+    tier, _tuple_index, _freshness, _section, observation_date = winner
+    if tier == 4:
+        observation_dates = tuple(item[4] for item in sections if item[4] is not None)
+        # The statement builder raises rather than render a Tier-4 sentence over an
+        # undated section, so this cannot normally differ. It fails closed anyway:
+        # an unattributed row costs the reader a line, a wrong date costs trust.
+        return min(observation_dates) if len(observation_dates) == len(sections) else None
+    if tier == 3:
+        return observation_date
+    return None
+
+
+def _dominant_freshness_statement(
+    *,
+    requesting_role: str,
+    sections: tuple[_DominantSection, ...],
+) -> str:
+    from app.services.reports.display_labels import display_label_for_code, display_label_for_section
+
+    winner = _dominant_freshness_winner(requesting_role=requesting_role, sections=sections)
+    if winner is None:
+        # WITHHOLD THE CLAIM, NOT THE REPORT. Ranking over a set that quietly
+        # excludes an unranked section can name the WRONG dominant limitation -- a
+        # label asserting more than the system knows.
+        return ""
     tier, _tuple_index, freshness, section, observation_date = winner
     label = display_label_for_section(section.section_key)
     if tier == 4:
@@ -1344,6 +1464,7 @@ def _available_result(
     value_labels: tuple[dict[str, str], ...],
     caveats: tuple[str, ...] = (),
     as_of_labels: tuple[str, ...] = ("saved review time",),
+    as_of: datetime | None = None,
 ) -> ToolResult:
     return _calculation_result(
         request=request,
@@ -1356,6 +1477,7 @@ def _available_result(
         value_labels=value_labels,
         caveats=caveats,
         as_of_labels=as_of_labels,
+        as_of=as_of,
     )
 
 
@@ -1415,6 +1537,7 @@ def _calculation_result(
     value_labels: tuple[dict[str, str], ...],
     caveats: tuple[str, ...],
     as_of_labels: tuple[str, ...] = ("saved review time",),
+    as_of: datetime | None = None,
 ) -> ToolResult:
     evidence_tier = "public" if entry.tool_name in _PUBLIC_CALC_TOOL_NAMES else "agent_safe"
     return ToolResult(
@@ -1426,6 +1549,10 @@ def _calculation_result(
         source_key=P36_CALC_SOURCE_KEY,
         source_label=P36_CALC_SOURCE_LABEL,
         availability=availability,
+        # The dated attribution the reader-facing projection requires. Without it
+        # the row renders "as-of unavailable" and schemas/reports.py:3456 drops it,
+        # so a fully grounded figure never reaches the reader.
+        as_of=as_of,
         caveat_codes=caveats,
         evidence_refs=evidence_refs,
         summary_payload={

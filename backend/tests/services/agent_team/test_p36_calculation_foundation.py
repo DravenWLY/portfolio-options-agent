@@ -3639,6 +3639,307 @@ def test_p36_track2_exposure_scope_is_backend_pinned() -> None:
     ) is None
 
 
+# --- dated attribution: a grounded figure must survive to the reader ------------
+
+
+def _calc_results_for(role_name: str, evidence):
+    return tuple(
+        execute_tool_request(
+            ToolRequest(tool_name=tool_name, requesting_role=role_name),
+            evidence=evidence,
+            registry=default_tool_registry(),
+            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+        )
+        for tool_name in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS[role_name].values()
+    )
+
+
+def _reader_rows(role_name: str, results) -> tuple[str, ...]:
+    from app.schemas.reports import _reader_facing_evidence_line
+    from app.services.agent_team.auditing.analyst_note import N4_ROLE_FUNCTIONS
+
+    atoms = tuple(
+        AnalystAtom(function=function, claim_type="evidential", text="x")
+        for function in sorted(N4_ROLE_FUNCTIONS[role_name])
+    )
+    rendered = (
+        _reader_facing_evidence_line(tuple(cell.strip() for cell in row.strip().split("|")[1:-1]))
+        for row in runner._n4_function_table_rows(role_name, atoms, results)
+    )
+    return tuple(row for row in rendered if row is not None)
+
+
+def test_market_history_calculations_carry_the_last_bar_they_used() -> None:
+    """The attribution date is the session the figures rest on.
+
+    NOT the section's own as_of: a section collected after the final session would
+    date these figures to a day they were not observed on.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True)
+    bars, section = calculation_tools._frozen_eod_bars(evidence)
+    results = {
+        result.tool_name: result
+        for result in _calc_results_for("technical_analyst", evidence)
+    }
+
+    for tool_name in (
+        "calc_price_range_position",
+        "calc_return_windows",
+        "calc_drawdown_stats",
+        "calc_volatility_stats",
+        "calc_ma_relationships",
+    ):
+        result = results[tool_name]
+        assert result.status == "ok", tool_name
+        assert result.as_of is not None, tool_name
+        assert result.as_of.date() == bars[-1].bar_date, tool_name
+
+    assert section is not None and section.as_of is not None
+
+
+def test_a_grounded_market_history_row_reaches_the_reader_with_its_date() -> None:
+    """schemas/reports.py:3456 drops any row whose attribution says "as-of
+    unavailable". Every calculation row said exactly that, so a fully grounded
+    figure was computed, validated, rendered -- and then discarded at projection.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True)
+    results = _calc_results_for("technical_analyst", evidence)
+    bars, _section = calculation_tools._frozen_eod_bars(evidence)
+    rows = _reader_rows("technical_analyst", results)
+
+    assert rows, "a grounded technical row must survive the reader projection"
+    dated = bars[-1].bar_date.isoformat()
+    assert any(dated in row for row in rows), rows[:3]
+    assert not any("as-of unavailable" in row for row in rows)
+
+
+def test_the_event_window_attributes_to_an_event_date_not_the_build_time() -> None:
+    """source_snapshot.generated_at is when the PACKAGE was built. Attributing a
+    dated observation to it names a moment no event occurred at -- in this fixture
+    it sits months after the newest reviewed event.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True, include_macro_prior=True)
+    results = {result.tool_name: result for result in _calc_results_for("news_analyst", evidence)}
+    event_window = results["calc_event_window"]
+    build_date = evidence.source_snapshot.generated_at.date()
+
+    assert event_window.status == "ok"
+    assert event_window.as_of is not None
+    assert event_window.as_of.date() != build_date
+    rendered_dates = {
+        row["value_label"]
+        for row in event_window.summary_payload["value_labels"]
+        if row.get("fact_key") == "event_date"
+    }
+    assert event_window.as_of.date().isoformat() in rendered_dates
+    assert build_date.isoformat() not in event_window.summary_payload["as_of_labels"]
+
+
+def test_every_calculation_as_of_is_a_widened_date_never_a_timestamp() -> None:
+    """The widening must be a CHECKABLE INVARIANT, not a convention.
+
+    Five rendering paths call .date() and narrow midnight away. The sixth --
+    _frozen_tool_result -- writes the raw datetime into an immutable record, where
+    a later reader cannot tell a widened DATE from an observed TIME. ToolResult.as_of
+    is typed datetime and other producers set genuine timestamps, so nothing in the
+    type stops one arriving here.
+
+    Artifacts cannot be corrected by a better decision later, so this is pinned
+    rather than documented: a calculation as_of is always midnight UTC, and a real
+    observation time reaching this field fails here instead of being frozen.
+
+    Derived from the reviewed catalogue, not a retyped list, so a calculation added
+    later is covered without anyone remembering to add it.
+    """
+
+    from datetime import UTC, time, timedelta
+
+    from app.services.agent_team.orchestration.calculation_prefix import (
+        p36_reviewed_calculation_invocations,
+    )
+
+    evidence = _public_calculation_evidence(
+        include_eod=True, include_statement_prior=True, include_macro_prior=True
+    )
+    registry = default_tool_registry()
+    dated = 0
+    for invocation in p36_reviewed_calculation_invocations():
+        result = execute_tool_request(
+            ToolRequest(tool_name=invocation.tool_name, requesting_role=invocation.role_name),
+            evidence=evidence,
+            registry=registry,
+            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+        )
+        if result.as_of is None:
+            continue
+        dated += 1
+        assert result.as_of.utcoffset() == timedelta(0), invocation.tool_name
+        assert result.as_of.time() == time.min, (
+            f"{invocation.tool_name} froze an observation TIME; a calculation knows only a date"
+        )
+
+    # A vacuous invariant passes forever and protects nothing.
+    assert dated > 0, "no calculation carried an as_of; this test proved nothing"
+
+
+def _dominant_limitation_row(result) -> str | None:
+    return next(
+        (
+            row["value_label"]
+            for row in result.summary_payload["value_labels"]
+            if row.get("fact_key") == "dominant_limitation"
+        ),
+        None,
+    )
+
+
+def _date_named_by(statement: str) -> str | None:
+    found = re.findall(r"\d{4}-\d{2}-\d{2}", statement)
+    assert len(found) <= 1, f"a dominant statement may name at most one date: {statement!r}"
+    return found[0] if found else None
+
+
+def _freshness_inventory_for(role_name: str, evidence):
+    return execute_tool_request(
+        ToolRequest(tool_name="calc_freshness_inventory", requesting_role=role_name),
+        evidence=evidence,
+        registry=default_tool_registry(),
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+
+
+def test_a_tier_four_dominant_limitation_reaches_the_reader_with_the_date_it_names() -> None:
+    """The whole point of C15 being conditional rather than undated.
+
+    "All reviewed public lanes ... with the oldest observation dated X" names X.
+    That is an exact frozen observation, so the row is offerable and X is the
+    attribution -- not the newest lane, not the build time.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True, include_statement_prior=True)
+    result = _freshness_inventory_for("fundamentals_analyst", evidence)
+    statement = _dominant_limitation_row(result)
+
+    assert statement is not None and "oldest observation dated" in statement
+    named = _date_named_by(statement)
+    assert named is not None
+    assert result.as_of is not None
+    assert result.as_of.date().isoformat() == named
+
+    rows = _reader_rows("fundamentals_analyst", (result,))
+    assert rows, "a dated dominant limitation must survive the reader projection"
+    assert any(named in row and statement in row for row in rows), rows
+
+
+def test_a_tier_three_dominant_limitation_dates_from_the_lane_it_names() -> None:
+    """"... is the oldest input this section rests on, observed X" names X, which is
+    the WINNING lane's own observation and not the oldest across the inventory.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True, include_macro_prior=True)
+    result = _freshness_inventory_for("news_analyst", evidence)
+    statement = _dominant_limitation_row(result)
+
+    assert statement is not None and "is the oldest input this section rests on" in statement
+    named = _date_named_by(statement)
+    assert named is not None
+    assert result.as_of is not None and result.as_of.date().isoformat() == named
+
+    rows = _reader_rows("news_analyst", (result,))
+    assert any(statement in row and named in row for row in rows), rows
+
+
+def test_an_undated_dominant_limitation_is_refused_though_a_sibling_row_is_dated() -> None:
+    """The negative case, and the sibling date is the whole point.
+
+    "public technical context was not reviewed for this report" names no
+    observation. Another lane in the SAME inventory is dated, and borrowing its
+    date would attribute a sentence about an absent lane to a different lane's
+    observation -- a wrong date on a true sentence. The row stays non-offerable.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True)
+    result = _freshness_inventory_for("technical_analyst", evidence)
+    statement = _dominant_limitation_row(result)
+
+    assert statement is not None and "was not reviewed for this report" in statement
+    assert _date_named_by(statement) is None
+    assert result.as_of is None
+
+    dated_siblings = tuple(
+        row
+        for row in result.summary_payload["value_labels"]
+        if row.get("fact_key") == "humanized_recency_label"
+    )
+    assert dated_siblings, "this fixture must carry a dated sibling or it proves nothing"
+
+    assert _reader_rows("technical_analyst", (result,)) == ()
+
+
+@pytest.mark.parametrize(
+    ("role_name", "evidence_kwargs"),
+    (
+        ("fundamentals_analyst", {"include_eod": True, "include_statement_prior": True}),
+        ("fundamentals_analyst", {}),
+        ("news_analyst", {"include_eod": True, "include_macro_prior": True}),
+        ("news_analyst", {}),
+        ("technical_analyst", {"include_eod": True}),
+        ("technical_analyst", {}),
+    ),
+)
+def test_the_inventory_as_of_is_always_the_date_its_own_statement_names(
+    role_name: str,
+    evidence_kwargs: dict,
+) -> None:
+    """Derived from the emitted sentence, so the rule cannot drift from the text.
+
+    Whatever ranking produces, the attribution equals the date the statement names,
+    and is absent exactly when the statement names none.
+    """
+
+    result = _freshness_inventory_for(role_name, _public_calculation_evidence(**evidence_kwargs))
+    statement = _dominant_limitation_row(result)
+    named = _date_named_by(statement) if statement else None
+
+    if named is None:
+        assert result.as_of is None, (role_name, statement)
+    else:
+        assert result.as_of is not None and result.as_of.date().isoformat() == named, (role_name, statement)
+
+
+def test_the_event_window_row_reaches_the_reader_with_its_event_date() -> None:
+    """C14's reader regression, direct rather than inferred from the as_of alone.
+
+    The attribution must be the frozen event date the row is about; the package's
+    build time must appear nowhere in what the reader receives.
+    """
+
+    evidence = _public_calculation_evidence(include_eod=True, include_macro_prior=True)
+    event_window = execute_tool_request(
+        ToolRequest(tool_name="calc_event_window", requesting_role="news_analyst"),
+        evidence=evidence,
+        registry=default_tool_registry(),
+        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    )
+    build_date = evidence.source_snapshot.generated_at.date().isoformat()
+    rendered_event_dates = {
+        row["value_label"]
+        for row in event_window.summary_payload["value_labels"]
+        if row.get("fact_key") == "event_date"
+    }
+
+    rows = _reader_rows("news_analyst", (event_window,))
+    assert rows, "a grounded event-window row must survive the reader projection"
+    assert event_window.as_of is not None
+    attributed = event_window.as_of.date().isoformat()
+    assert attributed in rendered_event_dates
+    assert all(attributed in row for row in rows), rows
+    assert not any(build_date in row for row in rows), rows
+
+
 def test_p36_track2_risk_prompt_does_not_advertise_args_the_pin_rejects() -> None:
     """Prompt/pin parity: the contract must not invite an argument the backend
     then rejects. Before the pin, the prompt offered a three-value

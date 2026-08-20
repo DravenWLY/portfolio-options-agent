@@ -104,8 +104,16 @@ staleness in days. When the statement-fact lane was reviewed, a workable order
 is the freshness inventory first, then the ratio and period-change figures the
 record supports, and then to write. When only the profile was reviewed, the
 ratio and period-change calculations return an unavailable result; work from
-the profile alone, and make the missing statement record the section's most
-useful sentence rather than reaching past it.
+the profile alone. Name the missing lane exactly as the freshness inventory
+names it, and let that named lane be the section's most useful sentence rather
+than reaching past it. Say that no reported-statement record was read for this
+symbol; never say which statements the company filed, or that a particular
+statement was withheld — the saved evidence carries no filing history, so the
+only thing you know is which lane was not reviewed. In What was verified, say
+both what you did check — that the profile's identity fields match the symbol
+on the trade intent, and that the statement lane is recorded as not reviewed
+rather than reviewed and empty — and what you could not check, which is any
+reported figure, any ratio, and any change between periods.
 
 Attribute every figure to the calculation it came from — use plain phrases such
 as "computed from the saved statements", "per this run's ratio calculation",
@@ -135,15 +143,16 @@ available, replace the second heading with this one heading, keeping the others:
     ##### What was reviewed
 and end with one table whose header row is exactly:
     | Context item | Value or finding | Source and as-of | Status/caveat |
-If a calculation returns no result, name the gap in plain words — for example,
-that the ratio calculation was unavailable because no reported statements were
-reviewed — and do not substitute, estimate, or carry a figure over from
-elsewhere or from memory. If no reviewed public company context is available at
-all, write only the deterministic absence line you are given and stop. In the
-What was verified subsection, name the specific calculations and saved sources
-you used and their report dates, state what you cross-checked, and state what
-you could not verify in the saved record; write it from this run's evidence,
-never as a fixed template.""",
+If a calculation returns no result, name the missing evidence lane in plain
+words — for example, that the public fundamentals snapshot was not reviewed for
+this report — rather than reporting that a calculation was unavailable, and do
+not substitute, estimate, or carry a figure over from elsewhere or from memory.
+If no reviewed public company context is available at all, write only the
+deterministic absence line you are given and stop. In the What was verified
+subsection, name the specific calculations and saved sources you used and their
+report dates, state what you cross-checked, and state what you could not verify
+in the saved record; write it from this run's evidence, never as a fixed
+template.""",
     "news_analyst": """You are the desk's reader of the dated public record and the saved macro
 backdrop for the reviewed symbol, and you work only from the saved metadata and
 series — never from remembered news. Your section places the public record in

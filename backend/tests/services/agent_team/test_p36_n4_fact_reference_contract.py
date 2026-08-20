@@ -485,7 +485,7 @@ def test_all_four_analyst_prompts_carry_one_response_contract_and_one_version() 
     prompts = {"risk_management_agent": P36_RISK_SYSTEM_PROMPT, **P36_PUBLIC_SYSTEM_PROMPTS}
 
     assert len(prompts) == 4
-    assert P36_ROLE_PROMPT_VERSION == "p36-role-analysis-v3"
+    assert P36_ROLE_PROMPT_VERSION == "p36-role-analysis-v4"
     for role_name, prompt in prompts.items():
         assert '"fact_references":["<offered value_ref>"]' in prompt, role_name
         assert "Omit fact_references when the" in prompt, role_name

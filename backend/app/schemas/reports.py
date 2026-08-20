@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 
 from app.observability import log_pipeline_stage
 from app.schemas.specialist_analysis import (
@@ -150,6 +150,42 @@ P36MeasuredAnalystRole = Literal[
     "fundamentals_analyst",
     "news_analyst",
 ]
+# N4 §4.1. This is intentionally narrower than the full agent-team role union:
+# the private evidence basis is only for the four analyst roles, never PM.
+N4RoleEvidenceFunction = Literal[
+    "scope_coverage",
+    "input_vintage",
+    "dominant_limitation",
+    "verification",
+    "structure_shape",
+    "concentration_context",
+    "window_adequacy",
+    "recency_against_review",
+    "range_context",
+    "volatility_context",
+    "record_coverage",
+    "record_recency",
+    "profile_statement_relation",
+    "record_composition",
+    "record_absence",
+    "timing_against_review",
+]
+# Frozen-carrier shape vocabulary. This is intentionally a closed persisted
+# contract, not a read-time derivation from current auditor bindings.
+N4_ROLE_EVIDENCE_FUNCTION_VOCABULARY: dict[str, frozenset[str]] = {
+    "risk_management_agent": frozenset(
+        {"scope_coverage", "input_vintage", "dominant_limitation", "verification", "structure_shape", "concentration_context"}
+    ),
+    "technical_analyst": frozenset(
+        {"window_adequacy", "recency_against_review", "dominant_limitation", "verification", "range_context", "volatility_context"}
+    ),
+    "fundamentals_analyst": frozenset(
+        {"record_coverage", "record_recency", "dominant_limitation", "verification", "profile_statement_relation"}
+    ),
+    "news_analyst": frozenset(
+        {"record_composition", "record_absence", "dominant_limitation", "verification", "timing_against_review"}
+    ),
+}
 # The reviewed role order, taken from the Literal itself so the two cannot drift.
 P36_MEASURED_ANALYST_ROLE_ORDER: tuple[str, ...] = get_args(P36MeasuredAnalystRole)
 # MEASURE-2 section 4. One closed union with four classes. The persisted value is
@@ -1217,6 +1253,45 @@ class SavedN4FactContractFailureCountRead(BaseModel):
         return self
 
 
+class SavedN4RoleEvidenceBasisRead(BaseModel):
+    """Private, run-owned basis for one analyst's final note request.
+
+    The originating run computes these tuples. Read/freeze validation only checks
+    the closed shape and uniqueness; artifact-local pointer and same-role checks
+    happen when the complete frozen tool-result tuple is available.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    basis_version: Literal["p36_n4_role_evidence_basis_v1"] = "p36_n4_role_evidence_basis_v1"
+    role_name: P36MeasuredAnalystRole
+    served_tool_result_indices: tuple[StrictInt, ...]
+    eligible_functions: tuple[N4RoleEvidenceFunction, ...]
+    required_functions: tuple[N4RoleEvidenceFunction, ...]
+
+    @model_validator(mode="after")
+    def basis_shape_must_be_closed(self) -> "SavedN4RoleEvidenceBasisRead":
+        allowed_functions = N4_ROLE_EVIDENCE_FUNCTION_VOCABULARY.get(self.role_name)
+        if allowed_functions is None:
+            raise ValueError("N4 evidence basis role is not in the closed vocabulary")
+        if not set(self.eligible_functions) <= allowed_functions:
+            raise ValueError("N4 evidence basis eligible function is not valid for its role")
+        if not set(self.required_functions) <= allowed_functions:
+            raise ValueError("N4 evidence basis required function is not valid for its role")
+        if not set(self.required_functions) <= set(self.eligible_functions):
+            raise ValueError("N4 evidence basis required functions must be eligible")
+        if any(index < 0 for index in self.served_tool_result_indices):
+            raise ValueError("N4 evidence basis pointers must be non-negative")
+        if len(set(self.served_tool_result_indices)) != len(self.served_tool_result_indices):
+            raise ValueError("N4 evidence basis pointers must be unique")
+        if len(set(self.eligible_functions)) != len(self.eligible_functions):
+            raise ValueError("N4 evidence basis eligible functions must be unique")
+        if len(set(self.required_functions)) != len(self.required_functions):
+            raise ValueError("N4 evidence basis required functions must be unique")
+        validate_saved_tool_freeze_payload(self.model_dump(mode="python"))
+        return self
+
+
 class SavedToolMediatedRoleFindingSetRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
@@ -1234,9 +1309,14 @@ class SavedToolMediatedRoleFindingSetRead(BaseModel):
     # Additive and historical-safe: an artifact frozen before this contract has no
     # field and reads as an empty tuple, with no migration or backfill.
     fact_contract_failure_counts: tuple[SavedN4FactContractFailureCountRead, ...] = ()
+    # Additive and historical-safe: older role findings omit the run-owned basis.
+    # None means historical omission; it is never reconstructed at read time.
+    evidence_basis: SavedN4RoleEvidenceBasisRead | None = None
 
     @model_validator(mode="after")
     def role_finding_set_must_be_safe(self) -> "SavedToolMediatedRoleFindingSetRead":
+        if self.evidence_basis is not None and self.evidence_basis.role_name != self.role_name:
+            raise ValueError("N4 evidence basis role must match its containing role finding set")
         # TOTAL invariant, both directions, enforced HERE so direct construction,
         # the auditor rebuild and deserialization all obey the same rule.
         #
@@ -1671,6 +1751,14 @@ class SavedToolMediatedRunArtifactRead(BaseModel):
     @model_validator(mode="after")
     def tool_run_artifact_must_be_safe(self) -> "SavedToolMediatedRunArtifactRead":
         try:
+            from app.services.agent_team.n4_basis import validate_n4_role_evidence_basis_pointers
+
+            for finding_set in self.audited_findings:
+                if finding_set.evidence_basis is not None:
+                    validate_n4_role_evidence_basis_pointers(
+                        finding_set.evidence_basis,
+                        tool_results=self.tool_results,
+                    )
             validate_p36_measurement_attempt_joins(self.live_run_measurement, self.provider_runs)
             if self.tool_result_count != len(self.tool_results):
                 raise ValueError("tool_result_count must match frozen tool results")

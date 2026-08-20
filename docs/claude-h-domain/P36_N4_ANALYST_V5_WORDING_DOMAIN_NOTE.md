@@ -214,11 +214,17 @@ unchanged and are now the *whole* explanation.
 
 **The live prompt already forbade what the model did.** `P36_N4_ANALYST_CORE`
 says "Do not name an issuer, symbol, source, filing, **calculation**, or evidence
-label," and the model wrote "Missing quantitative calculations reduce the scope
-of record evaluation" anyway. That is a compliance failure against an existing
-instruction, not a missing instruction. It raises the expected value of the basis
-work and lowers the expected value of any further prompt wording, including §2's
-— §2 is worth shipping, but it is reinforcement, not the fix.
+label" — verified present in all four rendered prompts — and the model wrote
+"Missing quantitative calculations reduce the scope of record evaluation" anyway.
+That is a compliance failure against an existing instruction, not a missing
+instruction.
+
+**This is the argument for why the guarantee cannot live in the prompt.** An
+instruction the model has already been observed to break is not a control. It
+raises the expected value of the basis, which refuses a function whose anchor
+cannot resolve regardless of what the model attempts, and lowers the expected
+value of any further wording — including §2's. Ship §2 as reinforcement, and do
+not count it as the fix.
 
 **This is the third time this slice that an unwired constant has been mistaken
 for a live one** — `deterministic_standalone.py` twice (two reviewers), and now
@@ -228,13 +234,53 @@ on the rendered output, not to read the constant that looks right.
 
 ## 8. The dead constants
 
-`P36_PUBLIC_ROLE_BLOCKS` and `P36_PUBLIC_ROLE_SHAPES` should go, but removing
-them is **not** free and is not this note's call.
-`test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document`
-(`:5015-5029`) pins `P36_PUBLIC_ROLE_BLOCKS` byte-for-byte against
-`PHASE_36_T7_ANALYST_GATE_SURVIVAL_TUNING_DESIGN.md`. Deleting the constant
-retires a K2A-R2 parity surface, which is Claude G's decision.
+**Done, 2026-08-20.** `P36_PUBLIC_ROLE_BLOCKS` and `P36_PUBLIC_ROLE_SHAPES` are
+deleted. `test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document`
+is re-pointed from those constants to the rendered `P36_PUBLIC_SYSTEM_PROMPTS`
+and `P36_RISK_SYSTEM_PROMPT`.
 
-Until then the constants are a live hazard: they read as the prompt, they are
-byte-pinned to a design document, and editing them produces a green suite and no
-behaviour change.
+### 8.1 The re-pointed test fails, and the failure is the finding
+
+All four reviewed K2A-R2 blocks are absent from the rendered prompts — not one
+line survives, risk included. They are **not merely absent; they are
+contradicted.** Each block instructs the model to attribute in the way N4
+forbids:
+
+| Reviewed K2A-R2 block requires | Every live prompt says |
+| --- | --- |
+| technical: "name the calculation in that sentence" | "Do not name an issuer, symbol, source, filing, calculation, or evidence label" |
+| risk: "sentences that name the calculation or saved source they come from" | same prohibition |
+| news: 'Refer to filings as "the 8-K filing" or "form type 10-Q"' | same prohibition, filings included |
+| fundamentals: "Every figure you write must be one the … calculations returned … restated at the same or fewer decimal places" | the model writes no figures at all; atom text is fact-free and the backend owns every value |
+
+**Domain answer to the question this raises: the reviewed text should not be made
+live.** It is K2-era guidance for a model that wrote section prose carrying its
+own figures. N4 moved figure-carrying, attribution and labelling to the backend.
+Restoring that wording would re-authorize the model to name calculations and
+filings in its text, reversing the N4 boundary. The design document
+`PHASE_36_T7_ANALYST_GATE_SURVIVAL_TUNING_DESIGN.md` needs amending to record
+that its §3.3/§3.4 wording was superseded by N4 — the prompt does not.
+
+Recorded as `xfail(strict=True)` with that reasoning, not adjusted to pass.
+Strict means it cannot heal silently: if the wording ever does appear in a
+rendered prompt, the suite fails and someone looks.
+
+### 8.2 The dead-constant class is larger than two
+
+A sweep of both prompt modules against `render_p36_public_system_prompt` and
+`render_p36_risk_system_prompt` — the only two assemblers — shows the live set is
+just `P36_CORE_A`, `P36_N4_*_ROLE_BLOCK(S)`, `P36_N4_ATOM_SHAPE` and
+`P36_N4_ANALYST_CORE`. Everything else is unread by any renderer:
+
+| Constant | Status |
+| --- | --- |
+| `P36_PUBLIC_ROLE_BLOCKS`, `P36_PUBLIC_ROLE_SHAPES` | **deleted** |
+| `P36_RISK_ROLE_BLOCK`, `P36_RISK_SHAPE_A` | dead, still present |
+| `P36_K3_PUBLIC_ROLE_BLOCKS`, `P36_K3_RISK_ROLE_BLOCK`, `P36_K3_NOTE_SHAPE`, `P36_K3_ANALYST_CORE` | dead, still present, pinned by the K3B doc-parity test |
+| `P36_CORE_B` | dead, still present |
+| `P36_ANALYST_GATE_DISCIPLINE` | deliberately unused — a negative control asserted *absent* from every prompt. Keep. |
+
+The four K3 constants are the same hazard as the two just removed: byte-pinned to
+a design document, so they read as maintained. Not deleted here — that is a
+separate ruling, and the K3B parity test would need the same re-point treatment
+with the same likely outcome.

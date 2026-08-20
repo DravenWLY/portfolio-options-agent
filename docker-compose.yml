@@ -20,7 +20,14 @@ services:
       start_period: 10s
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        # Installs the live-llm extra (google-genai, openai). Having the SDK
+        # present does NOT enable live calls -- POA_LLM_MODE and the lane flags
+        # still gate that. Without it, every live provider call fails at import
+        # and is reported as sdk_not_installed.
+        INSTALL_LIVE_LLM: "true"
     container_name: portfolio-options-agent-backend
     restart: unless-stopped
     env_file: .env

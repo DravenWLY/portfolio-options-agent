@@ -284,3 +284,93 @@ The four K3 constants are the same hazard as the two just removed: byte-pinned t
 a design document, so they read as maintained. Not deleted here — that is a
 separate ruling, and the K3B parity test would need the same re-point treatment
 with the same likely outcome.
+
+
+## 9. Supersession wording for the K2A-R2 design document
+
+Claude G's ruling, 2026-08-20: the reviewed wording is **superseded, not deleted**.
+The K2-era reasoning was correct for a model that carried its own figures; N4 moved
+figure-carrying, attribution and labelling to the backend and the guidance stopped
+applying. A document that quietly loses that cannot explain why the constraint
+changed, and someone will re-derive the old rule in a year.
+
+**Owner: Claude E** — the file is `docs/claude-e-agentic/PHASE_36_T7_ANALYST_GATE_SURVIVAL_TUNING_DESIGN.md`.
+The wording below is supplied by Claude H because the domain reasoning is; the
+edit is Claude E's.
+
+**Scope correction.** The ruling named §3.3 and §3.4. It is three sections, not
+two: the fundamentals and news blocks live in **§3.2** ("Fundamentals + News
+(F-5 survivors)"). §3.1 `P36_ANALYST_GATE_DISCIPLINE` is **not** superseded — it
+is a live negative control, asserted absent from every prompt, and stays.
+
+Insert once at the head of §3, before §3.1:
+
+```
+> **SUPERSEDED BY N4, 2026-08-20 — §3.2, §3.3 and §3.4 only.** The per-role
+> role-block deltas below are no longer in any prompt a model receives, and must
+> not be restored. They were written for the K2 contract, where an analyst wrote
+> its own section prose and carried its own figures; per-sentence attribution
+> naming the calculation was the right rule for that contract, and the reasoning
+> stands for it. N4 changed the contract underneath: the model now emits fact-free
+> atoms and the backend owns every value, date, label, source and reference. Every
+> rendered analyst prompt therefore carries the opposite instruction — "Do not
+> name an issuer, symbol, source, filing, calculation, or evidence label" — so
+> restoring this wording would re-authorise the model to name calculations and
+> filings in its own text and reverse the N4 boundary.
+>
+> §3.1 `P36_ANALYST_GATE_DISCIPLINE` is unaffected and remains live as a negative
+> control: it is asserted ABSENT from every rendered prompt.
+>
+> The parity test that pinned these blocks
+> (`test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document`) was
+> re-pointed from the constants to the rendered prompts and now records this
+> divergence as `xfail(strict=True)`. Strict, so that if the wording ever does
+> reappear in a rendered prompt the suite fails and someone reads this notice.
+```
+
+And one line at the head of each of §3.2, §3.3 and §3.4:
+
+```
+> Superseded by N4 — see the supersession notice at the head of §3. Retained as
+> the reviewed reasoning for the K2 contract, not as text to restore.
+```
+
+## 10. Deferred: the remaining seven dead constants
+
+Claude G's ruling: same treatment — delete, re-point the parity test at rendered
+output, expect the same divergence, `xfail(strict=True)` with the reasoning. But
+**deferred behind the v5 activation**, and the deferral is the point: Claude E is
+mid-integration in these same files on a shared bind-mounted tree, and a second
+deletion sweep landing across an in-flight slice is how §11 happens again with
+less luck. It is its own slice.
+
+Queued: `P36_RISK_ROLE_BLOCK`, `P36_RISK_SHAPE_A`, `P36_CORE_B`,
+`P36_K3_PUBLIC_ROLE_BLOCKS`, `P36_K3_RISK_ROLE_BLOCK`, `P36_K3_NOTE_SHAPE`,
+`P36_K3_ANALYST_CORE`. Not queued: `P36_ANALYST_GATE_DISCIPLINE`, which stays.
+
+**One line worth keeping.** `P36_RISK_ROLE_BLOCK` being dead means the risk half
+of the K2A-R2 assertion was certifying nothing either — the test was green on all
+four roles while proving nothing about any of them. That doubles the evidence for
+the general lesson: **byte-pinning a constant proves only that the constant is
+unchanged.** It says nothing about whether the constant is read. Assert on
+rendered output.
+
+## 11. Two standing rules
+
+**NO `git stash` ON THIS TREE.** Not for baselines, not briefly. `backend/` is
+bind-mounted with `--reload`, so a stash does not merely hide changes — it
+**reverts the running application** for its duration, and a pop can clobber
+another agent's in-flight work. This rule exists because I stashed a shared test
+file twice to establish a baseline while Claude E had 260 uncommitted lines in it.
+It restored intact and all thirteen of their tests were verified present, but only
+by luck. It also produced a false measurement I nearly reported: +8 passed / +4
+skipped attributed to deleting two unused constants, which is impossible — the
+stash had removed Claude E's tests from the baseline side.
+
+To establish a baseline, **diff collected test ids** (`pytest --collect-only`) or
+read `git show HEAD:<path>`. Diffing collected ids is what finally explained the
+false number.
+
+**UNCOMMITTED IS DEPLOYED.** The same bind mount means work held back is running,
+not held. Anything that must not run has to be inert by construction, not merely
+uncommitted.

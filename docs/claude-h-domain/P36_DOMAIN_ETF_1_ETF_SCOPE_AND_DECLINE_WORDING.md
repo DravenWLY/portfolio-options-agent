@@ -309,3 +309,112 @@ that the shared sentence leaks no mechanism.
   frontend table now both carry the fund sentence. Backend wording wins when
   present, so they cannot disagree at render time, but they can drift in source.
   Worth collapsing to one owner when someone next touches this path.
+
+
+## 9. Option (b) ADOPTED — the reduced evidence contract
+
+**Decision: the founder adopted option (b) on 2026-08-20.** Funds are analyzed
+with a reduced evidence contract instead of refused. §2 is the reasoning; this
+section is the specification, and it exists so that nobody has to re-derive the
+boundaries from the argument.
+
+Domain specification only. The contract is Codex B's and the implementation is
+Codex C's.
+
+### 9.1 Three changes, in dependency order
+
+**(1) Construct the company lanes as `not_applicable` for a fund.** This is the
+one that is not obvious and it must land first.
+
+`_build_prepared_public_evidence` (`services/reports/public_evidence.py:753`)
+builds `public_fundamentals_snapshot` from the FMP provider with **no
+instrument-kind check**. For a fund it will attempt a company-fundamentals fetch
+and record whatever comes back — `not_reviewed` or `not_available`, never
+`not_applicable`. Two things then go wrong, and both are silent:
+
+- The fundamentals section reports an **absence** where the truth is a
+  **category fact**. A fund has no issuer financials. Saying they "were not
+  reviewed" implies they exist and we skipped them.
+- `_calc_freshness_inventory` skips a section only when it is `not_applicable`
+  or policy-marked (`tools/calculations.py:1161`). A lane marked `not_reviewed`
+  stays in the inventory, and since `fundamentals_analyst` ranks
+  `public_fundamentals_snapshot` **first** in its materiality order, Tier-1
+  `not_reviewed` wins the ranking. **A fund report's stated primary limitation
+  would be "public fundamentals snapshot was not reviewed for this report"** —
+  which is false for a fund. It is not unreviewed; it does not exist.
+
+So `company_profile`, `company_recent_filings` and `company_fundamentals` must be
+constructed `not_applicable` for `etf_or_fund`, matching what the readiness
+projection already claims about them.
+
+**(2) Downgrade `etf_profile` and `etf_holdings` from `required` to `optional`,
+keeping their caveat.** The schema currently pins them `required` +
+`not_reviewed`, so any honest readiness derivation counts them unavailable and
+readiness can never leave `not_ready`. Option (b) is unreachable without this.
+
+The ruling: **`required` means the report cannot be honest without the lane.**
+That was true when the alternative was silence. It is not true now. A review that
+reports portfolio impact, concentration and price context, and *names the
+holdings lane as not reviewed*, is honest without holdings. Holdings **upgrade**
+the review — that is option (c), look-through — they are not a precondition for
+it.
+
+The caveat `etf_evidence_contract_not_available` stays on both lanes. Optional
+must not become invisible: §2's boundary is that the fund-specific gap is
+**named, never silently omitted**. When the holdings contract lands they may
+return to `required`, or stay optional and simply become available.
+
+**(3) Remove the blanket refusal and derive readiness.** Delete the ETF branch at
+`services/reports/agent_team_report.py:357` so a fund flows into
+`_public_evidence_preparation_readiness` like an operating company, and replace
+the `readiness != "not_ready"` raise in the ETF branch of `schemas/reports.py`
+with a derivation over the fund's **applicable required** set, which after (2) is
+`eod_history` alone.
+
+### 9.2 Per-role disposition on a fund
+
+| Role | Disposition | Requirement |
+| --- | --- | --- |
+| Risk Manager | runs, fully supported | needs no issuer evidence — portfolio snapshot and trade intent only |
+| Technical Analyst | runs, fully supported | `eod_history` required and present |
+| Fundamentals Analyst | **not applicable** | must render as a category fact, never as a gap; excluded from limitations per §9.1 of the evidence-binding tables |
+| News Analyst | runs, partial | FRED macro lane is instrument-agnostic; EDGAR is issuer-oriented, so fund filings degrade to an honest named gap |
+
+**The agent-team runner has no instrument-kind awareness whatsoever** — `grep -rn
+"etf_or_fund" backend/app/services/agent_team/` returns nothing. Every gate is
+upstream in `agent_team_report.py`. So once the refusal is removed the runner will
+plan and run all four roles on a fund, fundamentals included. Either the runner
+learns the fund case, or change (1) must make the fundamentals lane
+`not_applicable` convincingly enough that the role's own absence handling
+produces the right answer. **(1) is the cheaper and more honest route** — the fact
+belongs in the evidence, not in a role rule — but somebody must verify the
+fundamentals role actually renders `not_applicable` as a category fact rather
+than composing a section about it.
+
+### 9.3 Reader wording switches from §7.1 to §7.2
+
+The interim full-refusal sentence (§7.1) is retired the moment (b) ships;
+`TradeReviewPage.tsx` `AGENT_TEAM_DECLINE_SENTENCES` and the backend
+`AgentTeamGenerationLimitationNotice` literal both carry it today and both change
+together. A fund that now produces a report must not also carry a sentence saying
+reviews of funds are unavailable.
+
+### 9.4 What must never be claimed
+
+Unchanged from §2 and binding on (b):
+
+- **No look-through, stated or implied,** until constituents exist. The honest
+  sentence is the one already designed and backend-rendered at
+  `P35_T1_TRADE_IMPACT_METHODOLOGY.md` §2.4: *"its holdings were not reviewed."*
+- **No inference from the fund's name or theme map to its contents.** The theme
+  map places a fund in one bucket; it does not tell us what the fund holds.
+- **The fund-specific gap is always named.** A report that quietly omits it is
+  worse than the refusal it replaced.
+
+### 9.5 Acceptance
+
+A fund review is correct when: the fundamentals lane renders as not applicable
+rather than unavailable; the stated primary limitation is not the fundamentals
+lane; portfolio impact, concentration and price context are present; the holdings
+gap is named exactly once and not as a defect of the trade; and no sentence
+implies anything about what the fund holds.

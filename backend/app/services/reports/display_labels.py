@@ -106,6 +106,7 @@ CAVEAT_WARNING_DISPLAY_LABELS: dict[str, str] = {
     "display_token_blocked": "internal display token was blocked",
     "economic_awareness_snapshot_unavailable": "FRED macro calendar metadata was unavailable",
     "eod_not_live_prices": "end-of-day prices are not live prices",
+    "etf_evidence_contract_not_available": "fund holdings and fund profile evidence are not connected to this product",
     "fmp_eod_history_not_available": "FMP end-of-day history was unavailable",
     "fred_economic_awareness_context_only": "FRED macro calendar metadata is economic context only",
     "fred_economic_awareness_not_available": "FRED macro calendar metadata was unavailable",

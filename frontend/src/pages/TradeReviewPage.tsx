@@ -3,6 +3,7 @@ import {
   generateAgentTeamReport,
   getReportThread,
   listReportThreads,
+  prepareReportEvidence,
   saveReviewSnapshotFromTradeReview,
 } from "../api/reports";
 import { tradeReviewsApi } from "../api/tradeReviews";
@@ -37,7 +38,12 @@ type ChainStage =
   | "specialist_unavailable"
   | "complete"
   | "failed";
-type FailureStage = "deterministic review" | "snapshot save" | "Agent Team analysis" | "report loading";
+type FailureStage =
+  | "deterministic review"
+  | "snapshot save"
+  | "evidence preparation"
+  | "Agent Team analysis"
+  | "report loading";
 
 interface ChainFailure {
   stage: FailureStage;
@@ -198,6 +204,17 @@ export default function TradeReviewPage() {
     }
 
     setReportThread(thread);
+    try {
+      await prepareReportEvidence(userId, thread.id);
+    } catch (err) {
+      setFailure({
+        stage: "evidence preparation",
+        message: safeChainError("evidence preparation", err),
+      });
+      setStage("failed");
+      return;
+    }
+
     setStage("generating");
     try {
       const generated = await generateAgentTeamReport(userId, thread.id);
@@ -359,15 +376,37 @@ function findCreatedThread(threads: ReportThreadRead[], saved: SavedReviewArtifa
  * reads as a malfunction. Add a code here and it is surfaced — the table is the
  * extension point, not a special case.
  *
- * Partial by design: Claude H owns the remaining six sentences as domain
- * wording. Unmapped codes fall through to the generic sentence below, which is
- * honest if unspecific. A raw code is never rendered.
+ * Complete: every reason code answers. Four rules govern this wording — name the
+ * evidence lane and never the trade, state what WAS reviewed and not only what
+ * was not, say the neutrality disclaimer explicitly, and never use cannot /
+ * unsupported / insufficient / failed / incomplete about the trade. Each is true
+ * of our data and would be read as true of the idea. A raw code is never
+ * rendered.
+ *
+ * The last three share one string DELIBERATELY, and it must stay identical. They
+ * are our own faults, not scope boundaries: distinguishing them would tell a
+ * reader that a privacy validator rejected their artifact, or that a source
+ * replacement was attempted against their frozen evidence. Neither is actionable,
+ * both are alarming, and the second is internal mechanism a reader should never
+ * see. The reason codes are already on the wire; rendering one sentence for all
+ * three keeps the reader boundary that api/routes/reports.py:138 keeps on the
+ * saved-artifact path.
  */
-const AGENT_TEAM_DECLINE_SENTENCES: Partial<
-  Record<AgentTeamGenerationNotReadyReasonCode, string>
-> = {
+const OUR_SIDE_SENTENCE =
+  "This review could not be prepared for analysis. Nothing about the trade was assessed, and nothing about it went wrong. You can try again.";
+
+const AGENT_TEAM_DECLINE_SENTENCES: Record<AgentTeamGenerationNotReadyReasonCode, string> = {
   etf_evidence_contract_not_available:
     "This is a fund or ETF. Reviews of funds are not available yet, because fund holdings and fund profile evidence are not connected to this product. Nothing was reviewed for this symbol. This is a limit of the evidence connected to this product, not an assessment of the trade.",
+  instrument_kind_unresolved:
+    "This symbol was not matched in the reviewed symbol directory, so no evidence was gathered for it. Nothing was reviewed. Check the symbol, or try again later. This is a limit of the directory connected to this product, not an assessment of the trade.",
+  instrument_kind_not_confirmed:
+    "The instrument type for this symbol came from your entry and was not confirmed against the reviewed symbol directory. Because the evidence gathered depends on the instrument type, the review was not run. This is a limit of what the product has confirmed, not an assessment of the trade.",
+  required_evidence_unavailable:
+    "Some of the evidence this review requires was not available for this symbol. Portfolio impact and concentration were still reviewed from your saved snapshot; the public evidence was not. This describes the evidence available to this review, not the merits of the trade.",
+  public_evidence_not_prepared: OUR_SIDE_SENTENCE,
+  evidence_privacy_validation_failed: OUR_SIDE_SENTENCE,
+  frozen_evidence_replacement_forbidden: OUR_SIDE_SENTENCE,
 };
 
 /** Narrow an error body to the refusal contract. Shape-checked, never trusted. */
@@ -391,7 +430,9 @@ function agentTeamDeclineSentence(body: unknown): string | null {
   if (!detail) return null;
   if (detail.limitation_notice) return detail.limitation_notice;
   for (const code of detail.reason_codes) {
-    const sentence = AGENT_TEAM_DECLINE_SENTENCES[code];
+    // reason_codes crosses the wire shape-checked but not value-checked, so an
+    // unrecognised string must miss the table rather than index into it blindly.
+    const sentence: string | undefined = AGENT_TEAM_DECLINE_SENTENCES[code];
     if (sentence) return sentence;
   }
   return null;
@@ -414,6 +455,9 @@ function safeChainError(stage: FailureStage, error: unknown): string {
   }
   if (stage === "snapshot save") {
     return "The deterministic review is ready, but the evidence snapshot could not be saved for analysis.";
+  }
+  if (stage === "evidence preparation") {
+    return "The evidence snapshot was saved, but its public evidence could not be prepared for Agent Team analysis.";
   }
   if (stage === "report loading") {
     return "The Agent Team analysis completed, but the saved report could not be opened yet.";

@@ -240,6 +240,60 @@ Lower-case, no terminal period, matching the surrounding entries in
 Under the interim (a) state, replace the second sentence of 7.4 and 7.5 with:
 "Reviews of funds are not available yet."
 
+## 7.6 — the remaining six reason codes (added 2026-08-20)
+
+`etf_evidence_contract_not_available` is one of seven members of
+`AgentTeamGenerationNotReadyReasonCode`. A mapping table with one entry leaves six
+codes reporting what reads as a malfunction, so all seven now answer. The four
+rules in §3 govern every one of them.
+
+**Three name a scope or evidence fact the reader can act on.**
+
+- `instrument_kind_unresolved` — "This symbol was not matched in the reviewed
+  symbol directory, so no evidence was gathered for it. Nothing was reviewed.
+  Check the symbol, or try again later. This is a limit of the directory
+  connected to this product, not an assessment of the trade."
+- `instrument_kind_not_confirmed` — "The instrument type for this symbol came
+  from your entry and was not confirmed against the reviewed symbol directory.
+  Because the evidence gathered depends on the instrument type, the review was
+  not run. This is a limit of what the product has confirmed, not an assessment
+  of the trade."
+- `required_evidence_unavailable` — "Some of the evidence this review requires
+  was not available for this symbol. Portfolio impact and concentration were
+  still reviewed from your saved snapshot; the public evidence was not. This
+  describes the evidence available to this review, not the merits of the trade."
+
+The middle sentence of the third is only true because this gate runs after the
+deterministic review is saved. If that ordering ever changes, drop it — rule 2
+says state what *was* reviewed, and claiming a review that did not happen breaks
+the same rule from the other side.
+
+**Three share one string, and it must stay identical.**
+
+`public_evidence_not_prepared`, `evidence_privacy_validation_failed` and
+`frozen_evidence_replacement_forbidden` all render:
+
+> "This review could not be prepared for analysis. Nothing about the trade was
+> assessed, and nothing about it went wrong. You can try again."
+
+These are our own faults, not scope boundaries. Distinguishing them would tell a
+reader that a privacy validator rejected their artifact, or that a source
+replacement was attempted against their frozen evidence. Neither is actionable,
+both are alarming, and the second is internal mechanism a reader should never
+see. Rendering one sentence for all three keeps the reader boundary that
+`api/routes/reports.py:138` already keeps on the saved-artifact path, even though
+the codes themselves are on the wire.
+
+"Nothing about it went wrong" is doing real work: it is the rule-3 disclaimer for
+the case where a user has the strongest reason to assume their trade tripped
+something.
+
+**Shipped and guarded.** `TradeReviewPage.tsx` `AGENT_TEAM_DECLINE_SENTENCES` is
+now a total `Record`, not a `Partial`, so a new reason code cannot be added
+without wording. Tests assert that no sentence uses *cannot / unsupported /
+insufficient / failed / incomplete*, that no raw code reaches the reader, and
+that the shared sentence leaks no mechanism.
+
 ## 8. Open items
 
 - **Founder / Codex A:** adopt (b)? It changes what the product does, so it is a
@@ -248,7 +302,10 @@ Under the interim (a) state, replace the second sentence of 7.4 and 7.5 with:
   lane matrix already exists, so the change is that the report-level gate stops
   treating unbuilt fund lanes as a whole-report refusal — then Codex C
   implements.
-- **Independent of that decision:** §7.1 wiring (Gap A) and §7.3 (Gap B). Gap B
-  rides along with the §10.7 caveat-label slice.
-- **Deferred:** wording for the other six not-ready reason codes; option (c)
-  source selection between N-PORT and a static map.
+- **DONE 2026-08-20:** Gap A wiring (§7.1), Gap B display label (§7.3), and the
+  six remaining reason-code sentences (§7.6). All seven codes now answer.
+- **Deferred:** option (c) source selection between N-PORT and a static map.
+- **Watch:** the backend `AgentTeamGenerationLimitationNotice` literal and the
+  frontend table now both carry the fund sentence. Backend wording wins when
+  present, so they cannot disagree at render time, but they can drift in source.
+  Worth collapsing to one owner when someone next touches this path.

@@ -16,6 +16,7 @@ const mockPreview = vi.hoisted(() => vi.fn());
 const mockPortfolioPreview = vi.hoisted(() => vi.fn());
 const mockSaveReviewSnapshot = vi.hoisted(() => vi.fn());
 const mockListReportThreads = vi.hoisted(() => vi.fn());
+const mockPrepareReportEvidence = vi.hoisted(() => vi.fn());
 const mockGenerateAgentTeamReport = vi.hoisted(() => vi.fn());
 const mockGetReportThread = vi.hoisted(() => vi.fn());
 const mockSubmissionKind = vi.hoisted(() => ({ current: "synthetic" as "synthetic" | "portfolio" }));
@@ -29,6 +30,7 @@ vi.mock("../api/tradeReviews", () => ({
 vi.mock("../api/reports", () => ({
   saveReviewSnapshotFromTradeReview: mockSaveReviewSnapshot,
   listReportThreads: mockListReportThreads,
+  prepareReportEvidence: mockPrepareReportEvidence,
   generateAgentTeamReport: mockGenerateAgentTeamReport,
   getReportThread: mockGetReportThread,
 }));
@@ -124,6 +126,7 @@ describe("TradeReviewPage deterministic-only states", () => {
     expect(mockPreview).toHaveBeenCalledWith({});
     expect(mockPortfolioPreview).not.toHaveBeenCalled();
     expect(mockSaveReviewSnapshot).not.toHaveBeenCalled();
+    expect(mockPrepareReportEvidence).not.toHaveBeenCalled();
     expect(mockGenerateAgentTeamReport).not.toHaveBeenCalled();
     expect(screen.queryByText("Saved report reader")).toBeNull();
 
@@ -138,6 +141,7 @@ describe("TradeReviewPage deterministic-only states", () => {
     mockPortfolioPreview.mockResolvedValue(deterministicResult);
     mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
     mockListReportThreads.mockResolvedValue([reportThread]);
+    mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
     mockGenerateAgentTeamReport.mockRejectedValue(new Error("provider details"));
 
     render(<TradeReviewPage />);
@@ -149,6 +153,7 @@ describe("TradeReviewPage deterministic-only states", () => {
     expect(screen.getByRole("alert").textContent).toContain("Agent Team analysis did not complete");
     expect(screen.queryByText("Saved report reader")).toBeNull();
     expect(mockGetReportThread).not.toHaveBeenCalled();
+    expect(mockPrepareReportEvidence).toHaveBeenCalledWith("user-1", "thread-1");
     expect(screen.getByText("Deterministic review rendered")).toBeTruthy();
   });
 
@@ -195,6 +200,7 @@ describe("TradeReviewPage deterministic-only states", () => {
       mockPortfolioPreview.mockResolvedValue(deterministicResult);
       mockSaveReviewSnapshot.mockResolvedValue(pendingSavedArtifact);
       mockListReportThreads.mockResolvedValue([reportThread]);
+      mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
       mockGenerateAgentTeamReport.mockResolvedValue({
         ...pendingSavedArtifact,
         specialist_analysis_state: state,
@@ -208,6 +214,9 @@ describe("TradeReviewPage deterministic-only states", () => {
 
       expect(await screen.findByText("Deterministic review rendered")).toBeTruthy();
       await waitFor(() => expect(mockGetReportThread).toHaveBeenCalledWith("user-1", "thread-1"));
+      expect(mockPrepareReportEvidence.mock.invocationCallOrder[0]).toBeLessThan(
+        mockGenerateAgentTeamReport.mock.invocationCallOrder[0],
+      );
 
       if (state === "available") {
         expect(await screen.findByText("Saved report reader")).toBeTruthy();
@@ -244,6 +253,7 @@ describe("TradeReviewPage deterministic-only states", () => {
     mockPortfolioPreview.mockResolvedValue(deterministicResult);
     mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
     mockListReportThreads.mockResolvedValue([reportThread]);
+    mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
     mockGenerateAgentTeamReport.mockImplementation(() => new Promise<SavedReviewArtifactRead>(() => {}));
 
     render(<TradeReviewPage />);
@@ -342,6 +352,7 @@ describe("TradeReviewPage deterministic-only states", () => {
       mockPortfolioPreview.mockResolvedValue(deterministicResult);
       mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
       mockListReportThreads.mockResolvedValue([reportThread]);
+      mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
       // A post-save failure that does not depend on the separately owned
       // evidence-preparation stage, so this test stands alone.
       mockGenerateAgentTeamReport.mockRejectedValue(new Error("provider details"));
@@ -361,6 +372,7 @@ describe("TradeReviewPage deterministic-only states", () => {
     mockPortfolioPreview.mockResolvedValue(deterministicResult);
     mockSaveReviewSnapshot.mockResolvedValue(pendingSavedArtifact);
     mockListReportThreads.mockResolvedValue([reportThread]);
+    mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
     mockGenerateAgentTeamReport.mockResolvedValue({
       ...pendingSavedArtifact,
       specialist_analysis_state: "limited",
@@ -402,6 +414,7 @@ describe("TradeReviewPage deterministic-only states", () => {
       mockPortfolioPreview.mockResolvedValue(deterministicResult);
       mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
       mockListReportThreads.mockResolvedValue([reportThread]);
+      mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
       mockGenerateAgentTeamReport.mockRejectedValue(error);
 
       render(<TradeReviewPage />);
@@ -427,11 +440,18 @@ describe("TradeReviewPage deterministic-only states", () => {
       expect(alert.textContent).toContain(FUND_SENTENCE);
     });
 
-    it("picks the first mapped code when several are reported", async () => {
+    it("answers on the first reported code when several are reported", async () => {
       const alert = await renderWithRefusal(
         refusal(["instrument_kind_unresolved", "etf_evidence_contract_not_available"]),
       );
-      expect(alert.textContent).toContain(FUND_SENTENCE);
+      expect(alert.textContent).toContain("not matched in the reviewed symbol directory");
+      expect(alert.textContent).not.toContain(FUND_SENTENCE);
+    });
+
+    it("falls back to the generic sentence when no reported code is recognised", async () => {
+      const alert = await renderWithRefusal(refusal(["not_a_real_reason_code"]));
+      expect(alert.textContent).toContain(GENERIC);
+      expect(alert.textContent).not.toContain("not_a_real_reason_code");
     });
 
     it.each([
@@ -439,13 +459,32 @@ describe("TradeReviewPage deterministic-only states", () => {
       "instrument_kind_not_confirmed",
       "instrument_kind_unresolved",
       "required_evidence_unavailable",
+      "etf_evidence_contract_not_available",
       "evidence_privacy_validation_failed",
       "frozen_evidence_replacement_forbidden",
-    ])("falls back to the generic sentence for the unmapped code %s", async (code) => {
+    ])("names the evidence limit rather than a malfunction for %s", async (code) => {
       const alert = await renderWithRefusal(refusal([code]));
-      expect(alert.textContent).toContain(GENERIC);
+      expect(alert.textContent).not.toContain(GENERIC);
       // A raw code must never reach the reader.
       expect(alert.textContent).not.toContain(code);
+      // Never our data's fault stated as the trade's. See the four wording rules.
+      for (const banned of ["cannot", "unsupported", "insufficient", "failed", "incomplete"]) {
+        expect(alert.textContent?.toLowerCase()).not.toContain(banned);
+      }
+    });
+
+    it.each([
+      "public_evidence_not_prepared",
+      "evidence_privacy_validation_failed",
+      "frozen_evidence_replacement_forbidden",
+    ])("gives our-side fault %s one shared sentence that reveals no mechanism", async (code) => {
+      const alert = await renderWithRefusal(refusal([code]));
+      expect(alert.textContent).toContain(
+        "This review could not be prepared for analysis. Nothing about the trade was assessed, and nothing about it went wrong. You can try again.",
+      );
+      for (const mechanism of ["privacy", "validator", "replacement", "frozen"]) {
+        expect(alert.textContent?.toLowerCase()).not.toContain(mechanism);
+      }
     });
 
     it("falls back when the 409 body is absent or the wrong shape", async () => {
@@ -470,6 +509,7 @@ describe("TradeReviewPage deterministic-only states", () => {
       mockPortfolioPreview.mockResolvedValue(deterministicResult);
       mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
       mockListReportThreads.mockResolvedValue([reportThread]);
+      mockPrepareReportEvidence.mockResolvedValue({ readiness: "ready" });
       mockGenerateAgentTeamReport.mockImplementation(
         () => new Promise<SavedReviewArtifactRead>(() => {}),
       );
@@ -505,4 +545,24 @@ describe("TradeReviewPage deterministic-only states", () => {
     expect(progress.textContent).toContain("deterministic review did not complete.");
   });
 
+  it("does not request Agent Team generation when public evidence preparation fails", async () => {
+    mockSubmissionKind.current = "portfolio";
+    mockPortfolioPreview.mockResolvedValue(deterministicResult);
+    mockSaveReviewSnapshot.mockResolvedValue(savedArtifact);
+    mockListReportThreads.mockResolvedValue([reportThread]);
+    mockPrepareReportEvidence.mockRejectedValue(new Error("source details"));
+
+    render(<TradeReviewPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Generate analysis" }));
+
+    expect(
+      await screen.findByText(
+        "The evidence snapshot was saved, but its public evidence could not be prepared for Agent Team analysis.",
+      ),
+    ).toBeTruthy();
+    expect(mockPrepareReportEvidence).toHaveBeenCalledWith("user-1", "thread-1");
+    expect(mockGenerateAgentTeamReport).not.toHaveBeenCalled();
+    expect(mockGetReportThread).not.toHaveBeenCalled();
+    expect(screen.getByText("Deterministic review rendered")).toBeTruthy();
+  });
 });

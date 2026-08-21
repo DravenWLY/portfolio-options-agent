@@ -311,20 +311,48 @@ that the shared sentence leaks no mechanism.
   Worth collapsing to one owner when someone next touches this path.
 
 
-## 9. Option (b) ADOPTED — the reduced evidence contract
+## 9. Option (b) — ADOPTED, THEN HELD. DO NOT BUILD THIS YET.
 
-**Decision: the founder adopted option (b) on 2026-08-20.** Funds are analyzed
-with a reduced evidence contract instead of refused. §2 is the reasoning; this
-section is the specification, and it exists so that nobody has to re-derive the
-boundaries from the argument.
+> ## ⛔ HELD — this is a specification, not an assignment
+>
+> **The entire ETF track is held, contract included, until the analyst pipeline
+> produces.** Claude G, 2026-08-20, reversing an earlier assignment to Codex B
+> that should not be acted on. Read this box before reading anything below it: a
+> spec this detailed invites being mistaken for a work order.
+>
+> **Why.** Option (b) removes the refusal so a fund gets a report. That report
+> runs through the same four analysts, which today produce `offered=0` and are
+> refused. So (b) shipped now would replace an honest "fund reviews are not
+> available yet" with a page carrying no analysis. **That is worse than the
+> refusal it removes**, in exactly the dimension the product is being judged on.
+>
+> **And it would be unverifiable.** The test of a good fund implementation is
+> whether a fund report says something a stock report does not. With the analysts
+> silent, a correct implementation and a broken one render the same empty page.
+> Nobody could review it. See §9.6.
+>
+> **Release condition:** the v5 analyst activation is through and analysts are
+> producing. Everything below then applies unchanged.
+
+**Decision: the founder adopted option (b) on 2026-08-20**, and Claude G held it
+the same day for the reason above. The adoption stands; the build does not start.
+§2 is the reasoning; this section is the specification, and it exists so that
+nobody has to re-derive the boundaries from the argument when the hold lifts.
 
 Domain specification only. The contract is Codex B's and the implementation is
-Codex C's.
+Codex C's. **Neither is assigned.**
 
 ### 9.1 Three changes, in dependency order
 
 **(1) Construct the company lanes as `not_applicable` for a fund.** This is the
 one that is not obvious and it must land first.
+
+> **RECORDED AS A DEFECT, not as ETF scope** (Claude G, 2026-08-20). This is not
+> a thing (b) needs built; it is a thing that is already wrong. The system
+> records `not_reviewed` for a lane it cannot have reviewed, which asserts
+> something it does not know. `not_applicable` is the true state. It is dormant
+> only because the refusal hides it, and it bites the day (b) ships — so it
+> survives the hold as a defect even though (b) itself does not survive as work.
 
 `_build_prepared_public_evidence` (`services/reports/public_evidence.py:753`)
 builds `public_fundamentals_snapshot` from the FMP provider with **no
@@ -380,6 +408,12 @@ with a derivation over the fund's **applicable required** set, which after (2) i
 | Fundamentals Analyst | **not applicable** | must render as a category fact, never as a gap; excluded from limitations per §9.1 of the evidence-binding tables |
 | News Analyst | runs, partial | FRED macro lane is instrument-agnostic; EDGAR is issuer-oriented, so fund filings degrade to an honest named gap |
 
+**Open question against defect (1), unowned and unanswerable today.** Does the
+fundamentals role render `not_applicable` as a category fact, or does it compose
+a section *about* the not-applicability? Recorded here against the defect rather
+than as its own thread, because it cannot be answered until the analysts produce
+— which is the same gate the hold turns on.
+
 **The agent-team runner has no instrument-kind awareness whatsoever** — `grep -rn
 "etf_or_fund" backend/app/services/agent_team/` returns nothing. Every gate is
 upstream in `agent_team_report.py`. So once the refusal is removed the runner will
@@ -418,3 +452,29 @@ rather than unavailable; the stated primary limitation is not the fundamentals
 lane; portfolio impact, concentration and price context are present; the holdings
 gap is named exactly once and not as a defect of the trade; and no sentence
 implies anything about what the fund holds.
+
+
+### 9.6 The unverifiability test — why this is held, generalised
+
+The reason this track is held is worth stating as a rule, because it is not about
+ETFs:
+
+> **If a correct implementation and a broken one would render the same output,
+> the work cannot be reviewed, and "the suite is green" becomes the only
+> available evidence.**
+
+Build in that state and nobody — not the reviewer, not the founder, not the agent
+who wrote it — can tell the two apart. This slice produced three misdiagnoses
+that a rendered-output check would have caught and a green suite did not, so that
+is the evidence to trust least.
+
+Applied forward, it also gives the release condition a shape: **(b) is ready to
+build when a fund report would visibly differ from a stock report.** Until a
+fundamentals section carries its named lane instead of prose about missing
+calculations, that difference does not exist to observe.
+
+Companion rule from the same reversal: **file independence is not task
+independence.** The ETF track and the activation track touch different files,
+which is why they looked parallel. The ETF track's *output* depends on the
+analyst pipeline, so it is downstream. Non-collision is not the axis that decides
+sequencing.

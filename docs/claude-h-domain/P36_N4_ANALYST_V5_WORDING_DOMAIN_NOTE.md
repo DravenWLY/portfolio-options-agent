@@ -383,3 +383,44 @@ false number.
 **UNCOMMITTED IS DEPLOYED.** The same bind mount means work held back is running,
 not held. Anything that must not run has to be inert by construction, not merely
 uncommitted.
+
+
+## 12. The prompt-version pin on frozen readback (verified by Claude G)
+
+Recorded here because it is a consequence of bumping `P36_ROLE_PROMPT_VERSION`,
+which §2 requires. Claude G verified the sites at source after I lost read access;
+the correction to my own earlier report is included.
+
+**The sites.** Both `has_p36_risk_live_run` and `has_p36_pm_live_run` are built
+with `==` against the *current* constant (`v3_value_gates.py:469`, `:474`) and used
+at `:496` (risk) and `:510` (PM). So every version bump makes an
+artifact frozen under the previous version stop matching.
+
+**Correction to my earlier report.** I described it as falling through to a weaker
+check, and separately summarised it as a downgrade without qualification. The
+selection at `:494-503` is three-way, and a risk section on an older artifact still
+lands on `validate_v3_value_bearing_markdown`. **It loses the risk-specific checks,
+not all checks.** Direction right, magnitude smaller than I conveyed.
+
+**The one-token fix is withdrawn.** Swapping `==` for `in
+_P36_ROLE_PROMPT_VERSIONS` would make an old artifact take the *current* risk
+validator, and revalidating old prose against newer gates can reject text that was
+legitimately accepted when it was frozen. That trades a silent weakening for a
+possible false rejection on readback, and neither is obviously the safer failure.
+
+**Claude G's finding, which reframes it.** The public branch at `:502` selects on
+`role_name in P36_PUBLIC_ANALYST_ROLES` with **no version test at all**. Public
+analyst sections are already always revalidated against the current public
+validator, whatever version froze them. So the hazard is already accepted for three
+of four roles. **Risk is the anomaly, not the protected case**, and the version gate
+on it is the oddity rather than the safeguard.
+
+That turns a question about frozen semantics into a checkable one. Claude G's
+recommendation to Claude E: drop the version gate at `:496` so risk matches public,
+and pin historical risk readback with a test. If the test fails, the validators are
+not version-tolerant and the deeper design question is real — known from a failure
+rather than from an argument. **PM at `:510` is a different shape**:
+`has_p36_pm_live_run` gates whether PM synthesis is validated *at all*, with no
+fallback branch, and is scoped separately.
+
+Owner: Claude E, inside the v5 activation slice.

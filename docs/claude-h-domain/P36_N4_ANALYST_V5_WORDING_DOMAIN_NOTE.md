@@ -298,10 +298,17 @@ changed, and someone will re-derive the old rule in a year.
 The wording below is supplied by Claude H because the domain reasoning is; the
 edit is Claude E's.
 
-**Scope correction.** The ruling named §3.3 and §3.4. It is three sections, not
-two: the fundamentals and news blocks live in **§3.2** ("Fundamentals + News
-(F-5 survivors)"). §3.1 `P36_ANALYST_GATE_DISCIPLINE` is **not** superseded — it
-is a live negative control, asserted absent from every prompt, and stays.
+**Scope: exactly §3.2, §3.3, §3.4.** The ruling first named §3.3 and §3.4; it is
+three sections, because the fundamentals and news blocks live in **§3.2**
+("Fundamentals + News (F-5 survivors)") with "Fundamentals:" and "News:" as
+subheadings inside it. Amending only §3.3 and §3.4 would leave the two roles the
+founder's report actually failed on carrying unmarked superseded wording.
+
+Two sections are deliberately **not** marked. §3.1 `P36_ANALYST_GATE_DISCIPLINE`
+is a live negative control, asserted absent from every prompt. §3.5 is rejected
+alternatives — reasoning about a decision, not role-block text the parity test
+pinned. Scope confirmed by Claude G 2026-08-20 against the document itself
+(lines 185, 190, 201).
 
 Insert once at the head of §3, before §3.1:
 
@@ -319,7 +326,9 @@ Insert once at the head of §3, before §3.1:
 > filings in its own text and reverse the N4 boundary.
 >
 > §3.1 `P36_ANALYST_GATE_DISCIPLINE` is unaffected and remains live as a negative
-> control: it is asserted ABSENT from every rendered prompt.
+> control: it is asserted ABSENT from every rendered prompt. §3.5 is also
+> unaffected: rejected alternatives are reasoning about a decision, not role-block
+> text the parity test pinned, and marking them would blur what this notice is for.
 >
 > The parity test that pinned these blocks
 > (`test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document`) was

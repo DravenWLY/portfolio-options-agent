@@ -124,8 +124,10 @@ def test_full_calculation_prefix_observes_reviewed_figure_counts() -> None:
     rows = p36_deterministic_figure_rows(results)
 
     assert len(results) == 19
-    assert len(rows) == 95
-    assert len(p36_contributing_calculation_results(results)) == 17
+    # C11-C13 are source-rights-dormant V2 unavailable envelopes and therefore
+    # contribute no value rows to the deterministic figures table.
+    assert len(rows) == 74
+    assert len(p36_contributing_calculation_results(results)) == 14
     assert any(row.startswith("| Event-window recency |") for row in rows)
     assert any(row.startswith("| Cash impact |") for row in rows)
 

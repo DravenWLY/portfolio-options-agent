@@ -16,6 +16,7 @@ from app.schemas.reports import (
     SavedN4RoleEvidenceBasisRead,
     SavedToolMediatedToolResultRead,
 )
+from app.services.agent_team.dormant_rights import P36_DORMANT_RIGHTS_POLICY
 
 P36_N4_BASIS_VERSION = "p36_n4_role_evidence_basis_v1"
 P36_N4_ANALYST_ROLES: tuple[P36MeasuredAnalystRole, ...] = (
@@ -88,9 +89,7 @@ P36_N4_PUBLIC_CALCULATION_MANIFEST: tuple[P36N4PublicCalculationInvocation, ...]
     P36N4PublicCalculationInvocation("fundamentals_analyst", "C15", "calc_freshness_inventory"),
     P36N4PublicCalculationInvocation("news_analyst", "C15", "calc_freshness_inventory"),
 )
-P36_N4_DORMANT_CALCULATION_TOOLS = frozenset(
-    {"calc_financial_ratios", "calc_period_change", "calc_macro_series_change"}
-)
+P36_N4_DORMANT_CALCULATION_TOOLS = frozenset(P36_DORMANT_RIGHTS_POLICY)
 
 # One leading value row is the offerability anchor for each function. This is a
 # copy of the reviewed binding table, kept here so the pure basis seam does not

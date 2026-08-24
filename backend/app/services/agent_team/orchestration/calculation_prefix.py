@@ -27,6 +27,10 @@ from app.services.agent_team.orchestration.deterministic_standalone import (
     _CALC_TOOL_NAMES,
     _FRESHNESS_INVENTORY_ROLES,
 )
+from app.services.agent_team.dormant_rights import (
+    P36_DORMANT_RIGHTS_POLICY,
+    p36_dormant_rights_result,
+)
 from app.services.agent_team.tools import (
     ToolRegistryEntry,
     ToolRequest,
@@ -93,15 +97,25 @@ def build_p36_calculation_prefix(
     """
 
     active_registry = registry or default_tool_registry()
-    return tuple(
-        execute_tool_request(
-            ToolRequest(tool_name=invocation.tool_name, requesting_role=invocation.role_name),
-            evidence=evidence,
-            registry=active_registry,
-            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+    results: list[ToolResult] = []
+    for invocation in p36_reviewed_calculation_invocations():
+        if invocation.tool_name in P36_DORMANT_RIGHTS_POLICY:
+            results.append(
+                p36_dormant_rights_result(
+                    tool_name=invocation.tool_name,
+                    role_name=invocation.role_name,
+                )
+            )
+            continue
+        results.append(
+            execute_tool_request(
+                ToolRequest(tool_name=invocation.tool_name, requesting_role=invocation.role_name),
+                evidence=evidence,
+                registry=active_registry,
+                contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+            )
         )
-        for invocation in p36_reviewed_calculation_invocations()
-    )
+    return tuple(results)
 
 
 def p36_canonical_invocation_args(result: ToolResult) -> tuple[tuple[str, str], ...]:

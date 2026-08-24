@@ -1,147 +1,179 @@
-# Portfolio Options Agent / Portfolio Copilot
+# Portfolio Copilot
 
-Portfolio Copilot is a full-stack, read-only **portfolio-aware trade review and risk copilot for manual investors**.
+Portfolio Copilot is a full-stack, read-only, portfolio-aware trade-review desk
+for manual investment decisions. It helps a user understand what a proposed
+stock, ETF, or basic options trade could change in their portfolio before they
+act manually outside the app.
 
-The product goal is not to become a brokerage dashboard, market-data viewer, option-chain browser, wheel-strategy app, options-income screener, AI stock picker, automated trading system, or thin TradingAgents wrapper. Before a user manually places a stock, ETF, or options trade outside this app, Portfolio Copilot should help them understand how that proposed action affects portfolio context, cash, collateral, exposures, data freshness, and risk rules.
+The product's guiding question is:
 
-Options remain a strong wedge because they make collateral, assignment, payoff, and freshness issues obvious. Covered calls and cash-secured puts are early high-value workflows, not the product identity.
+> What might a user be overlooking before acting manually?
 
-## Safety Boundaries
+This repository is an internal validation prototype, not a public or commercial
+beta.
 
-- Manual decision support only.
-- No automatic trading.
-- No broker order placement, cancellation, disconnect, or destructive brokerage actions in normal app runtime.
-- No broker password storage, MFA bypass, or broker scraping.
-- SnapTrade is used only through read-only connection and sync flows.
-- Broker portfolio freshness and market quote freshness are separate.
-- Market quotes are not connected yet; current portfolio values are broker/manual/CSV snapshots, not live market prices.
-- No guaranteed-return language.
-- Avoid "you should buy/sell" advice wording.
-- Deterministic Python services calculate financial metrics; LLMs may explain structured results but must not invent metrics.
-- Real brokerage data, secrets, `.env` files, broker CSVs, statements, reports, exports, PDFs, XLS/XLSX files, and private configs must stay out of git and out of agent prompts unless explicitly scoped and sanitized.
+## What It Does
 
-## Current Status
+The application combines:
 
-The project is past initial scaffold. It currently includes:
+- read-only portfolio and account context;
+- manual or CSV portfolio input, with a SnapTrade read-only sync foundation;
+- stock/ETF and simple-options trade-intent review;
+- deterministic portfolio and risk calculations;
+- freshness, scope, provenance, and caveat handling;
+- immutable saved evidence and historical report readback; and
+- a bounded, role-separated Agent Team briefing path over approved structured
+  evidence.
 
-- FastAPI backend with PostgreSQL, SQLAlchemy, Alembic, and pytest.
-- Users and multi-account portfolio system of record.
-- Cash, stock/ETF, option contract, and option position storage.
-- Portfolio summary and broker-data warning logic.
-- SnapTrade read-only broker sync foundation and connection flow.
-- Encrypted SnapTrade user-secret storage and local-dev access guard.
-- Manual entry and Fidelity CSV preview fallback.
-- Report and agent history foundation.
-- Market data contracts with manual/mock provider only.
-- Generic deterministic options/risk services and risk report contract.
-- React/Vite dashboard shell with broker connection, portfolio summary, positions, freshness, warnings, report placeholder, market-data status, risk-review stub, collapsible sidebar, and System/Light/Dark appearance mode.
+Covered calls and cash-secured puts are early options workflows because they
+make collateral, assignment, payoff, and freshness limitations visible; they
+are not the whole product identity.
 
-The next backend direction is the trade-review foundation: `TradeIntent`, `StockTradeIntent`, `ETFTradeIntent`, `OptionStrategyIntent`, `OptionLeg`, portfolio context resolution, market snapshot resolution, deterministic portfolio-impact review, and risk-rule evaluation.
+## Prototype Boundary
+Portfolio Copilot is manual decision support only, not investment, tax, or legal
+advice, a trading bot, automated portfolio manager, stock picker, brokerage
+dashboard, or order-execution platform. It does not place, cancel, modify, or
+execute orders, perform destructive broker actions, store passwords, bypass MFA,
+scrape broker sites, or call broker or market-data providers from browser code.
 
-## Current Manual UI Workflow
+The backend owns financial calculations. Model or agent prose may explain
+approved results and public evidence, but it must not invent metrics, replace
+deterministic calculations, or become a trade instruction. Decisions outside the
+app remain the user's responsibility.
 
-Local UI routes:
+Broker snapshot freshness and market quote freshness are separate concepts.
+Current local demos use synthetic data and mock/offline providers by default.
+They must not be described as live market data or real portfolio state.
 
-- `/` - portfolio dashboard with user/account selector, portfolio summary, cash/stock/option positions, broker freshness, and warnings.
-- `/broker` - read-only broker connection and account sync flow.
-- `/market-data` - manual/mock market-data status slice; no real provider calls.
-- `/risk` - deterministic risk review slice using synthetic stubbed data until backend risk APIs are wired.
+## Demo
 
-Typical local workflow:
+The synthetic seed and mock-default report flow make no broker, market-data,
+public-evidence, LLM, or TradingAgents calls. This claim applies to the seeded
+demo flow only; broader Docker startup behavior can be configured separately.
 
-1. Start Postgres, backend, and frontend.
-2. Select the local user in the top bar.
-3. Open `/broker`.
-4. Connect through the SnapTrade portal in a new browser tab. Do not enter broker credentials into this app.
-5. Refresh broker connections.
-6. Sync a broker account.
-7. Use "View Portfolio" or return to `/` to inspect the account snapshot.
-8. Review broker freshness and warnings before taking any manual action outside the app.
+Current demo flow:
 
-The UI is intentionally read-only. It should never show order tickets, buy/sell execution buttons, broker disconnect buttons, or language that implies automated portfolio management.
+1. Select the seeded review account and scope.
+2. Enter a proposed synthetic stock/ETF or simple-options trade.
+3. Run the deterministic portfolio-backed review.
+4. Save the reviewed evidence snapshot.
+5. Open Reports and explicitly generate the Agent Team briefing.
+6. Reopen the historical report and inspect its saved scope, freshness,
+   deterministic facts, role-separated analysis, provenance, and caveats.
 
-## Architecture Direction
+The current prototype requires explicit generation. The intended future workflow
+is a single `Run Pre-Trade Check` action that freezes evidence, invokes bounded
+specialist review, and presents the result in the same workspace. That workflow
+is a target contract; the current demo retains intermediate routes.
 
-The core architecture is layered:
+## What the Prototype Demonstrates
+The synthetic demo covers scope selection, proposed trade, deterministic review,
+frozen evidence, bounded briefing, and historical report readback.
 
-1. **Portfolio System of Record** - users, accounts, broker/manual/CSV input, cash balances, stock/ETF positions, option positions, broker sync status, and broker freshness.
-2. **Report and Agent History** - report threads, report messages, agent runs, agent steps, input/output snapshots, calculation version, and data freshness snapshots.
-3. **Dashboard Shell** - cockpit for portfolio review, broker sync, freshness, warnings, report placeholders, market-data status, and risk review.
-4. **Market Data Layer** - provider-agnostic stock quotes, option quotes, option chains, IV/Greeks, data mode, quote freshness, and actionability. Manual/mock only for now.
-5. **Trade Intent Review Layer** - `TradeIntent`, `StockTradeIntent`, `ETFTradeIntent`, `OptionStrategyIntent`, and `OptionLeg`.
-6. **Deterministic Trade/Risk Engine** - payoff scenarios, portfolio impact, cash/collateral impact, assignment/exercise scenarios, allocation/concentration impact, and risk-rule violations.
-7. **Strategy Evaluators** - stock buy/sell/trim, ETF review, long call, long put, cash-secured put, covered call first; collars, spreads, hedges, and other strategies later.
-8. **Custom Portfolio-Aware Agents** - deterministic-first agents that consume structured outputs and optionally use LLMs for explanation.
-9. **TradingAgents Adapter** - optional asynchronous stock/company research evidence stream, not the fast-path decision engine.
+## Engineering Decisions
 
-TradingAgents should not receive account holdings, account values, cash balances, broker account ids, trade journal entries, or account-specific risk thresholds by default. It should be used later for public ticker/company research evidence only.
+- **Deterministic-first calculations.** Python services own cash impact,
+  collateral and exposure context, allocation and concentration analysis,
+  scenario outputs, freshness classification, and risk-rule findings.
+- **Frozen evidence.** Saved reports preserve generation-time scope, evidence,
+  caveats, freshness, and deterministic summaries. Readback does not silently
+  recompute from mutable current account state.
+- **Separated report layers.** The deterministic `Calculated figures` layer is
+  backend-owned. Specialist analysis may be unavailable or withheld; deterministic
+  evidence may remain visible only as an explicitly labelled limited state.
+  Deterministic-only output is not a completed Agent Team report and never
+  silently substitutes for analysis the team did not perform.
+- **Role boundaries.** The specialist team receives approved, role-specific
+  evidence projections rather than raw broker payloads or unrestricted private
+  account data.
+- **Safe external seams.** Broker, market-data, public-evidence, and LLM
+  integrations are adapter boundaries with mock or synthetic defaults and
+  explicit opt-in gates for any external path.
+- **Read-contract discipline.** Frontend surfaces consume backend-owned fields;
+  they do not calculate financial metrics or infer report scope from mutable UI
+  state.
+- **Historical reproducibility.** Reports are read from their saved evidence
+  package and retain provenance and timestamps for later inspection.
 
-## Documentation Map
+## Architecture
 
-- `docs/README.md` - documentation map and role-folder layout.
-- `docs/shared/current_roadmap.md` - short current direction and active phase.
-- `docs/codex-a-product/PRD.md` - PM definition of the MVP product promise.
-- `docs/codex-b-architecture/architecture.md` - product and technical architecture.
-- `docs/shared/implementation_plan.md` - active and future task plan.
-- `docs/shared/completed_phases_log.md` - archived completed phase history and verification notes.
-- `docs/shared/deferred_items.md` - known non-blocking follow-up work.
-- `docs/codex-c-backend/WORKING_CONTEXT.md` - short backend implementation context.
+```mermaid
+flowchart LR
+    U[Manual investor] --> UI[React and TypeScript workspace]
+    UI --> API[FastAPI API]
+    API --> PORT[Portfolio system of record]
+    PORT --> DB[(PostgreSQL)]
+    API --> REVIEW[Deterministic trade and risk engine]
+    REVIEW --> EVIDENCE[Frozen evidence package]
+    EVIDENCE --> TEAM[Bounded role-separated Agent Team]
+    TEAM --> REPORT[Saved report artifact]
+    EVIDENCE --> REPORT
+    REPORT --> UI
+    API --> BROKER[Read-only broker or manual/CSV adapters]
+    API --> MARKET[Provider-neutral market-data boundary]
+```
 
-## Relationship to `../TradingAgents`
+TradingAgents is an architectural reference for optional public ticker/company
+research. It remains a separate repository. This project does not modify it,
+copy its source, vendor it, or use it as the portfolio-aware decision engine.
 
-`../TradingAgents` is a separate repository and should remain separate. This project may later integrate with it through an optional adapter layer or editable Python dependency, but this repository must not modify TradingAgents core files, copy its source code, vendor it as a subfolder, or add it as a git submodule.
+## Tech Stack
 
-## Local Development
+- Python 3.11+
+- FastAPI and Uvicorn
+- SQLAlchemy and Alembic
+- PostgreSQL
+- pytest with synthetic, mocked default tests
+- React 18 and TypeScript
+- Vite and React Router
+- Vitest and Testing Library for focused frontend tests
+- Docker Compose for the local full stack
 
-Keep `.env` private. Use `.env.example` only for placeholder variable names. Do not paste secrets into prompts, logs, commits, screenshots, or issue text.
+Live LLM SDKs are optional. The normal application and default test suite do not
+require provider credentials; the local stack defaults to mock/offline behavior.
+Live provider testing is separately authorized.
 
-For the normal local stack, run Docker Compose from the repo root:
+## Run Locally
+
+Keep `.env` private. Start from the committed placeholder template:
+
+```bash
+cp .env.example .env
+```
+
+Review the local placeholder values in `.env`; do not add real credentials or
+private account data to git, prompts, logs, screenshots, or reports. Start the
+full stack with:
 
 ```bash
 docker compose up --build -d
 ```
 
-Then open:
+Open `http://localhost:5173`.
 
-```text
-http://localhost:5173
+To load the reproducible synthetic Golden Path demo, run:
+
+```bash
+docker compose exec backend python3 scripts/manual/seed_golden_path_demo.py --apply --reset-saved-outputs
 ```
 
-Stop the local stack with:
+Then use the seeded local user to exercise one stock/ETF flow and one
+cash-secured-put flow through Trade Review and Reports. The seed is local-only,
+idempotent, synthetic, and does not make broker, market-data, EDGAR, LLM,
+TradingAgents, or other external calls.
+
+Stop the stack with:
 
 ```bash
 docker compose down
 ```
 
-Plain `docker compose down` keeps the local Postgres volume. Use `docker compose down -v` only when you intentionally want to delete local database state.
+This keeps the local PostgreSQL volume. Use `docker compose down -v` only when
+you intentionally want to delete local database state.
 
-For backend-only or frontend-only development, you can still run services directly:
+## Validation
 
-```bash
-cd backend
-./.venv/bin/alembic upgrade head
-uvicorn app.main:app --reload
-```
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-The Docker Compose path is the preferred all-in-one startup flow.
-
-The frontend proxies `/api` requests to the backend. Browser code must never call SnapTrade, market-data providers, LLM APIs, or TradingAgents directly.
-
-## Local Access Guard
-
-The backend uses a local development access guard for data routes. The frontend dev proxy injects the local token server-side. The token is a local secret and must not be committed, displayed in the browser, or stored in frontend code.
-
-If a direct API request returns 401/503 from protected routes, check the local backend/frontend configuration rather than weakening the guard.
-
-## Validation Commands
-
-Backend:
+Backend tests:
 
 ```bash
 cd backend
@@ -149,7 +181,7 @@ cd backend
 ./.venv/bin/alembic current
 ```
 
-Frontend:
+Frontend checks:
 
 ```bash
 cd frontend
@@ -158,23 +190,61 @@ npm run lint
 npm run build
 ```
 
-Documentation-only changes can be checked with:
+The default test suite is synthetic and excludes external or slow tests. Live
+provider smoke tests, if separately authorized, are not part of the default
+validation command.
 
-```bash
-git diff --check
-```
+## Current Status And Roadmap
 
-## Current Roadmap
+Working prototype capabilities include:
 
-Near-term phases are organized so backend contracts and frontend slices grow together:
+- PostgreSQL-backed users and multi-account portfolio foundations;
+- cash, stock/ETF, option-contract, and option-position storage;
+- read-only broker foundations, freshness warnings, manual entry, and CSV
+  fallback;
+- deterministic stock/ETF and simple-options review services;
+- saved evidence artifacts with generation-time scope and historical Reports
+  readback; and
+- a five-role, role-separated Agent Team briefing boundary over approved
+  evidence projections, with mock/default behavior and provider gates.
 
-1. Keep Phase 10/11/12/13 foundations stable: reports, dashboard, market-data contracts, and generic risk services.
-2. Build Phase 14: Trade Intent Review Foundation.
-3. Build Phase 15: Deterministic Trade Review Engine MVP.
-4. Add custom portfolio-aware agents after deterministic outputs are stable.
-5. Add TradingAgents later as optional async ticker/company research evidence.
-6. Add the frontend trade review workspace after backend trade-review contracts are stable.
+The prototype still has important limitations:
 
-## Disclaimer
+- the current demo uses synthetic data rather than a production data service;
+- official current market-quote coverage is not a production dependency;
+- the one-action Pre-Trade Check orchestration remains the target workflow and
+  the interactive Agent Console composer remains disabled; and
+- broader public evidence, real-time streaming, advanced options strategies,
+  production authentication, billing, and deployment are not included.
 
-This project is not financial advice and is not an automated trading system. It does not execute trades. Outputs are scenario analysis and decision support for a human investor, who remains responsible for any real-world action taken outside the app.
+Near-term roadmap: make the saved-review path useful, safe, and reproducible
+before expanding providers or surface area.
+
+1. Keep portfolio, account scope, deterministic review, and frozen report
+   contracts stable.
+2. Close the one-action Pre-Trade Check command and same-workspace report path.
+3. Validate bounded specialist analysis on approved evidence with explicit
+   provider, privacy, source-rights, and cost gates.
+4. Improve the frontend only over stable reviewed read contracts.
+5. Revisit production market data, richer public evidence, realtime behavior,
+   and commercial packaging only after the internal report loop is useful and
+   safe.
+
+## Safety And Privacy
+
+Do not commit or expose:
+
+- API keys, access tokens, broker credentials, or private configuration;
+- real holdings, balances, positions, transactions, reports, or broker files;
+- raw provider payloads, account identifiers, prompts, traces, or secrets; or
+- private account values and thresholds in agent prompts by default.
+
+## Documentation
+
+- [Documentation map](docs/README.md)
+- [Current roadmap](docs/shared/current_roadmap.md)
+- [Product requirements](docs/codex-a-product/PRD.md)
+- [Architecture reference](docs/codex-b-architecture/architecture.md)
+- [Implementation plan](docs/shared/implementation_plan.md)
+- [Golden Path demo script](docs/shared/PHASE_30B_FOUNDER_DEMO_SCRIPT.md)
+- [Backend working context](docs/codex-c-backend/WORKING_CONTEXT.md)

@@ -24,11 +24,23 @@ from app.schemas.reports import (
     SavedAgentTeamRoleSummaryRead,
     SavedAgentTeamSummaryRead,
     SavedEvidencePackageRead,
+    SavedN4RoleEvidenceBasisRead,
     SavedP36LiveRunMeasurementRead,
     SavedToolMediatedRunArtifactRead,
+    SavedToolMediatedToolResultRead,
     p36_pm_gate_failure_code,
     validate_p36_measurement_attempt_joins,
     validate_saved_tool_freeze_payload,
+)
+from app.services.agent_team.dormant_rights import (
+    P36_DORMANT_RIGHTS_POLICY,
+    p36_dormant_rights_result,
+)
+from app.services.agent_team.n4_basis import (
+    P36_N4_ANALYST_ROLES,
+    P36N4OfferedRegistryEntry,
+    P36N4RoleEvidenceBasisBuild,
+    build_n4_role_evidence_basis,
 )
 from app.services.agent_team.orchestration.live_run_measurement import (
     P36LiveRunMeasurementRecorder,
@@ -515,14 +527,54 @@ def run_tool_mediated_agent_team(
         # so every prefix result is frozen whether or not a role consumed it. The
         # count rises because more tools genuinely ran.
         tool_results.extend(calculation_prefix)
-    seeded = {id(result) for result in tool_results}
+    # id() keys are safe ONLY because tool_results holds a strong reference to every
+    # registered result for the whole run. Do not "optimise" by dropping those
+    # references: a freed object's id can be reused, and a reused id here would
+    # silently alias one result onto another's artifact index.
+    index_by_id: dict[int, int] = {id(result): index for index, result in enumerate(tool_results)}
+    frozen_by_index: dict[int, SavedToolMediatedToolResultRead] = {}
 
-    def _record(result: ToolResult) -> None:
-        # A reused prefix result is the SAME object, so recording it again would
-        # inflate tool_result_count with work that never happened twice.
-        if id(result) not in seeded:
-            seeded.add(id(result))
-            tool_results.append(result)
+    def _record(result: ToolResult) -> int:
+        """Append once and return this exact object's ARTIFACT-LOCAL index.
+
+        Keyed by identity, never by value. Two calculations can be field-identical
+        -- same tool, same role, same empty args, same unavailable payload -- and a
+        value key would collapse them onto one index, which is position deciding
+        identity one layer up from where p36_calculation_prefix_index already
+        refuses it. Identity keying also preserves the existing behaviour: a reused
+        prefix result is the SAME object, keeps its first index, and does not
+        inflate tool_result_count with work that never happened twice.
+        """
+
+        existing = index_by_id.get(id(result))
+        if existing is not None:
+            return existing
+        index = len(tool_results)
+        index_by_id[id(result)] = index
+        tool_results.append(result)
+        return index
+
+    def _frozen_at(index: int) -> SavedToolMediatedToolResultRead:
+        """The ONE frozen projection of a registered result, memoised on its index.
+
+        The basis seam needs frozen-shaped results during the run and the artifact
+        needs them at the end. Projecting twice is two objects that can disagree.
+        Built once, through the same _frozen_tool_result the artifact uses, so both
+        consumers receive the IDENTICAL object rather than an equal one.
+        """
+
+        cached = frozen_by_index.get(index)
+        if cached is None:
+            cached = SavedToolMediatedToolResultRead(**_frozen_tool_result(tool_results[index]))
+            frozen_by_index[index] = cached
+        return cached
+
+    registrar = _P36ToolResultRegistrar(
+        register=_record,
+        index_of=lambda result: index_by_id.get(id(result)),
+        frozen_at=_frozen_at,
+        frozen_tool_results=lambda: tuple(_frozen_at(index) for index in range(len(tool_results))),
+    )
 
     def _deterministic_or_execute(*, tool_name: str, role_name: str, args: dict | None = None) -> ToolResult:
         if prefix_index is not None and tool_name.startswith("calc_"):
@@ -581,6 +633,31 @@ def run_tool_mediated_agent_team(
                 _record(result)
             by_role[role_name] = tuple(role_results)
 
+    if calculation_prefix is not None:
+        # Serve each P36 analyst its OWN reviewed calculations from the prefix,
+        # reusing the same ToolResult objects so the artifact index the registrar
+        # already assigned is the index the basis points at. The legacy planner
+        # never chooses a calc_* for any role -- usable_content_by_role filters on
+        # content refs and no calculation has one -- so a role that is not seeded
+        # here has no calculations at all unless it asks, which is exactly the
+        # state that produced fact-free notes.
+        seeded_roles = tuple(
+            role
+            for role in P36_N4_ANALYST_ROLES
+            if (role == "risk_management_agent" and p36_risk_live_enabled)
+            or (role in P36_PUBLIC_ROLE_CALC_TOOL_IDS and p36_public_live_enabled)
+        )
+        for role_name in seeded_roles:
+            existing = by_role.get(role_name, ())
+            present = {id(result) for result in existing}
+            role_prefix = tuple(
+                result
+                for result in calculation_prefix
+                if result.role_name == role_name and id(result) not in present
+            )
+            if role_prefix:
+                by_role[role_name] = (*existing, *role_prefix)
+
     raw_findings = tuple(
         build_role_findings(role, by_role.get(role, ()), evidence) for role in AGENT_TEAM_ROLES if role != "portfolio_manager_agent"
     )
@@ -598,6 +675,7 @@ def run_tool_mediated_agent_team(
                     registry=registry,
                     provider=llm_provider,
                     market_context=active_market_context,
+                    registrar=registrar,
                     measurement=measurement,
                     )
             elif finding.role_name in P36_PUBLIC_ROLE_CALC_TOOL_IDS and p36_public_live_enabled:
@@ -608,6 +686,7 @@ def run_tool_mediated_agent_team(
                     registry=registry,
                     provider=llm_provider,
                     market_context=active_market_context,
+                    registrar=registrar,
                     measurement=measurement,
                     )
             else:
@@ -624,7 +703,15 @@ def run_tool_mediated_agent_team(
             p36_findings.append(live_finding)
             if loop_results:
                 by_role[finding.role_name] = (*by_role.get(finding.role_name, ()), *loop_results)
-                tool_results.extend(loop_results)
+                # Registered rather than extended, so every loop result has an
+                # ARTIFACT-LOCAL index the basis seam can point at. Both loops
+                # already register through _p36_keep the moment a result exists --
+                # they have to, because the basis needs the index mid-loop. This
+                # pass is the BACKSTOP: registration is identity keyed and
+                # idempotent, so an append inside a loop that forgot _p36_keep
+                # still reaches the artifact here instead of vanishing from it.
+                for result in loop_results:
+                    _record(result)
             provider_runs.extend(loop_runs)
         raw_findings = tuple(p36_findings)
     elif live_provider_enabled and llm_provider is not None:
@@ -830,11 +917,11 @@ P36_PUBLIC_BASELINE_TOOLS: dict[str, tuple[str, ...]] = {
     "fundamentals_analyst": ("trade_intent_summary", "public_company_profile"),
     "news_analyst": ("trade_intent_summary", "economic_awareness_context", "sec_recent_filings_metadata"),
 }
-P36_PUBLIC_DORMANT_CALC_CAVEATS = {
-    "calc_financial_ratios": "source_rights_not_approved",
-    "calc_period_change": "source_rights_not_approved",
-    "calc_macro_series_change": "source_rights_not_approved",
-}
+# ONE declaration of source-rights dormancy, in dormant_rights.py. This was a
+# second copy of the same three names plus its own caveat code, and a second copy
+# is a second thing to update when a lane is approved -- lighting a calculation in
+# one module and not the other is the exact drift the shared seam removes.
+P36_PUBLIC_DORMANT_CALC_TOOLS = frozenset(P36_DORMANT_RIGHTS_POLICY)
 P36_PUBLIC_MAX_PROVIDER_CALLS = 3
 P36_PUBLIC_MAX_TOOL_REQUESTS = 8
 P36_PUBLIC_WALL_CLOCK_SECONDS = 90
@@ -1116,6 +1203,7 @@ def _run_p36_risk_loop(
     registry: dict[str, ToolRegistryEntry],
     provider: LLMProvider,
     market_context: MarketContextExecutionContext,
+    registrar: _P36ToolResultRegistrar | None = None,
     measurement: P36LiveRunMeasurementRecorder | None = None,
 ) -> tuple[RoleFindingSet, tuple[ToolResult, ...], tuple[ProviderRunMeta, ...]]:
     """Run the bounded, backend-mediated P36 Risk loop without tool bindings."""
@@ -1155,6 +1243,21 @@ def _run_p36_risk_loop(
 
     loop_results: list[ToolResult] = []
     provider_runs: list[ProviderRunMeta] = []
+    latest_basis: SavedN4RoleEvidenceBasisRead | None = None
+
+    def _final(finding_set: RoleFindingSet) -> RoleFindingSet:
+        """Stamp the latest computed basis on ANY terminal finding.
+
+        The public loop's helper, for the same reason: every exit after a basis
+        exists carries it, so a return added later cannot forget a rule it never
+        saw. An exit that fires before a basis is addressable keeps None, which is
+        honest -- there was nothing to describe.
+        """
+
+        if latest_basis is None or finding_set.evidence_basis is not None:
+            return finding_set
+        return replace(finding_set, evidence_basis=latest_basis)
+
     consecutive_refusals = 0
     reserved_tokens = 0
     recovery_instruction: str | None = None
@@ -1163,8 +1266,44 @@ def _run_p36_risk_loop(
     tool_request_cap = min(P36_RISK_MAX_TOOL_REQUESTS, P36_TOOL_REQUESTS_HARD_CAP)
     for iteration in range(1, provider_call_cap + 1):
         if monotonic() - started_at > P36_RISK_WALL_CLOCK_SECONDS:
-            return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
+            return _final(_live_provider_fallback(deterministic, "unavailable")), tuple(loop_results), tuple(provider_runs)
         role_results = (*initial_results, *loop_results)
+        fetch_only = registrar is not None and p36_requires_calculation_turn(
+            fetchable_calculation_ids=p36_authorized_fetchable_calculation_ids(role_name, registry=registry),
+            role_results=role_results,
+            iteration=iteration,
+            max_provider_calls=provider_call_cap,
+        )
+        # Computed even on a fetch-only turn, exactly as in the public loop: that
+        # turn ignores the no_evidence OUTCOME -- the role has not been served
+        # anything yet, so an empty basis means "not yet", not "never" -- but the
+        # basis still describes what was served, and every exit from here carries
+        # it.
+        basis_build = (
+            None
+            if registrar is None
+            else p36_role_evidence_basis(
+                role_name=role_name,
+                role_results=role_results,
+                offered=n4_offered_facts(
+                    role_name, role_results, n4_role_request_alias_registry(role_results)
+                ),
+                registrar=registrar,
+            )
+        )
+        if basis_build is not None and basis_build.basis is not None:
+            latest_basis = basis_build.basis
+        if not fetch_only and basis_build is not None and basis_build.outcome == "no_evidence":
+            # BEFORE dispatch. With today's evidence this is where risk always
+            # ends: no brokerage result carries a genuine observation date, so no
+            # required function has a dated anchor and there is nothing to write.
+            # Zero provider calls, and the frozen basis says WHICH functions had
+            # no anchor rather than merely that the role produced nothing.
+            return (
+                replace(_k3_no_evidence(deterministic), evidence_basis=basis_build.basis),
+                tuple(loop_results),
+                tuple(provider_runs),
+            )
         request: LLMProviderRequest | None = None
         # The turn holds this iteration's provider run until its KIND is known, so
         # the attempt index is final when the run is constructed and no frozen
@@ -1183,7 +1322,7 @@ def _run_p36_risk_loop(
             recovery_instruction = None
             reserved_tokens += request.max_tokens
             if reserved_tokens > P36_RISK_TOKEN_CEILING:
-                return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
             # Held BEFORE the call so a pre-response timeout still has the request
             # the backend constructed. It is the only thing that path can freeze.
             turn.request = request
@@ -1200,7 +1339,7 @@ def _run_p36_risk_loop(
                     p36_measurement_provider_status_code(status),
                     counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
                 )
-                return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "unavailable")), tuple(loop_results), tuple(provider_runs)
             if response_payload.get("finish_reason") == "length":
                 attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
                 _record_attempt_measurement(
@@ -1210,7 +1349,7 @@ def _run_p36_risk_loop(
                     "note_incomplete_response",
                     counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
                 )
-                return _k3_incomplete_response(deterministic), tuple(loop_results), tuple(provider_runs)
+                return _final(_k3_incomplete_response(deterministic)), tuple(loop_results), tuple(provider_runs)
             content = str(response_payload.get("content_markdown") or "").strip()
             tool_requests, note, parse_failure, parse_cause = _parse_p36_analyst_response_with_failure(content)
             if parse_failure == _N4_FACT_CONTRACT_WITHHELD_CODE and parse_cause is not None:
@@ -1228,7 +1367,7 @@ def _run_p36_risk_loop(
                     causes=((parse_cause, 1),),
                 )
                 withheld, _code = _n4_fact_contract_withheld(deterministic, parse_cause)
-                return withheld, tuple(loop_results), tuple(provider_runs)
+                return _final(withheld), tuple(loop_results), tuple(provider_runs)
             if parse_failure is not None:
                 attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
                 _record_attempt_measurement(
@@ -1253,10 +1392,12 @@ def _run_p36_risk_loop(
                     recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[parse_failure]
                     continue
                 return (
-                    _k3_note_withheld(
-                        deterministic,
-                        ANALYST_NOTE_STRUCTURE_FLAG,
-                        analyst_note_failure_code=parse_failure,
+                    _final(
+                        _k3_note_withheld(
+                            deterministic,
+                            ANALYST_NOTE_STRUCTURE_FLAG,
+                            analyst_note_failure_code=parse_failure,
+                        )
                     ),
                     tuple(loop_results),
                     tuple(provider_runs),
@@ -1287,46 +1428,52 @@ def _run_p36_risk_loop(
                     # new information, and the retry is how an ungrounded second
                     # attempt gets accepted in place of a grounded first one. The
                     # completed result already carries its attributed cause.
-                    return completed, tuple(loop_results), tuple(provider_runs)
+                    return _final(completed), tuple(loop_results), tuple(provider_runs)
                 if recovery_code is not None and iteration < provider_call_cap:
                     recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[recovery_code]
                     continue
                 return (
-                    completed,
+                    _final(completed),
                     tuple(loop_results),
                     tuple(provider_runs),
                 )
             turn.freeze_calculation_turn(provider_runs)
             if iteration == provider_call_cap:
-                return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
             executed = 0
             for raw_request in tool_requests:
                 if len(loop_results) >= tool_request_cap:
-                    return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                    return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
                 validated = _validate_p36_risk_calc_request(raw_request, registry=registry)
                 if validated is None:
                     tool_name = str(raw_request.get("tool_id") if isinstance(raw_request, dict) else "calc_request_refused")
                     loop_results.append(
-                        blocked_tool_result(
-                            tool_name=tool_name,
-                            role_name="risk_management_agent",
-                            evidence_tier="agent_safe",
+                        _p36_keep(
+                            registrar=registrar,
+                            result=blocked_tool_result(
+                                tool_name=tool_name,
+                                role_name="risk_management_agent",
+                                evidence_tier="agent_safe",
+                            ),
                         )
                     )
                     continue
                 loop_results.append(
-                    execute_tool_request(
-                        validated,
-                        evidence=evidence,
-                        registry=registry,
-                        market_context=market_context,
-                        contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+                    _p36_keep(
+                        registrar=registrar,
+                        result=execute_tool_request(
+                            validated,
+                            evidence=evidence,
+                            registry=registry,
+                            market_context=market_context,
+                            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+                        ),
                     )
                 )
                 executed += 1
             consecutive_refusals = consecutive_refusals + 1 if executed == 0 else 0
             if consecutive_refusals >= 2:
-                return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
         except TimeoutError:
             # MEASURE-2 4.4 option B. A pre-response timeout freezes one static
             # request-backed provider run and one attempt joined to it, so the
@@ -1339,7 +1486,7 @@ def _run_p36_risk_loop(
                 "provider_timeout",
                 counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
             )
-            return _live_provider_fallback(deterministic, "provider_timeout"), tuple(loop_results), tuple(provider_runs)
+            return _final(_live_provider_fallback(deterministic, "provider_timeout")), tuple(loop_results), tuple(provider_runs)
         except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
             # The response could not be read as the contract's shape. That is
             # response formatting, not provider capacity, and 4.5 keeps the two in
@@ -1352,12 +1499,12 @@ def _run_p36_risk_loop(
                 "invalid_response",
                 counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
             )
-            return _live_provider_fallback(
+            return _final(_live_provider_fallback(
                 deterministic,
                 "safety_fallback",
                 eval_flag="live_provider_validation_failed",
-            ), tuple(loop_results), tuple(provider_runs)
-    return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+            )), tuple(loop_results), tuple(provider_runs)
+    return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
 
 
 def _record_note_attempt_measurement(
@@ -1405,6 +1552,180 @@ def _record_note_attempt_measurement(
         outcome_code,
         counts=counts,
         causes=causes,
+    )
+
+
+# --- N4 EVIDENCE BASIS SEAM --------------------------------------------------
+#
+# ACTIVE. The P36 analyst loops call these on every iteration. The runtime still
+# advertises the unconditional either/or response contract and emits
+# p36-role-analysis-v4; the basis governs whether a role has anything to write,
+# not what the prompt asks for.
+
+
+def p36_authorized_fetchable_calculation_ids(
+    role_name: str,
+    *,
+    registry: dict[str, ToolRegistryEntry] | None = None,
+) -> tuple[str, ...]:
+    """The calculation ids a role may request AND that can resolve.
+
+    Two filters. AUTHORIZED: the registry entry admits this role. FETCHABLE: the
+    tool is not dormant. Risk is included as well as the public analysts: the risk
+    loop advertises tuple(P36_RISK_CALC_TOOL_IDS) with no fetchable filter, which
+    is harmless while C1-C5 and C15 are live and becomes role-silencing the first
+    time one of them goes dormant.
+
+    Dormancy is a SOURCE-RIGHTS state and is knowable here. Whether a live
+    calculation resolves depends on the data window and is deliberately not
+    guessed: guessing wrong in the strict direction silences a role that had
+    evidence.
+    """
+
+    declared = (
+        P36_PUBLIC_ROLE_CALC_TOOL_IDS.get(role_name)
+        if role_name in P36_PUBLIC_ROLE_CALC_TOOL_IDS
+        else (P36_RISK_CALC_TOOL_IDS if role_name == "risk_management_agent" else None)
+    )
+    if declared is None:
+        return ()
+    active_registry = registry or default_tool_registry()
+    return tuple(
+        tool_id
+        for tool_id, tool_name in declared.items()
+        if tool_name not in P36_PUBLIC_DORMANT_CALC_TOOLS
+        and (entry := active_registry.get(tool_name)) is not None
+        and entry.allows_role(role_name)
+    )
+
+
+@dataclass(frozen=True)
+class _P36ToolResultRegistrar:
+    """The run's one view of registered results: index, and frozen projection.
+
+    Passed into the analyst loops because the basis needs ARTIFACT-LOCAL indices
+    while the loop is still running. Registration itself stays at the caller, so
+    no append inside a loop can bypass it.
+    """
+
+    register: Callable[[ToolResult], int]
+    index_of: Callable[[ToolResult], int | None]
+    frozen_at: Callable[[int], SavedToolMediatedToolResultRead]
+    frozen_tool_results: Callable[[], tuple[SavedToolMediatedToolResultRead, ...]]
+
+
+def p36_requires_calculation_turn(
+    *,
+    fetchable_calculation_ids: tuple[str, ...],
+    role_results: tuple[ToolResult, ...],
+    iteration: int,
+    max_provider_calls: int,
+) -> bool:
+    """Whether a turn may offer the fetch form only.
+
+    Three conditions, each preventing a deadlock rather than tuning behaviour:
+      - NOT THE LAST CALL. The loops refuse tool requests on the final iteration,
+        so demanding a fetch there would guarantee the role produces nothing.
+      - THE ROLE CAN ACTUALLY FETCH SOMETHING. A role whose whole calculation set
+        is dormant would otherwise be told to request what cannot resolve.
+      - NO CALCULATION ATTEMPT HAS BEEN SERVED YET. ANY calc_-named result ends
+        the fetch-only state -- unavailable, dormant, undated, and the refusal
+        marker for a request the backend would not run. A served result is an
+        answered question, and asking it again cannot change the answer.
+
+    Ending the fetch-only state does NOT release a note. The basis decides which
+    functions are eligible from what was actually served, and an empty basis
+    terminates the role as no_evidence before dispatch. Fetch-only governs the
+    SHAPE of the turn; the basis governs whether there is anything to write.
+    """
+
+    if iteration >= max_provider_calls:
+        return False
+    if not fetchable_calculation_ids:
+        return False
+    return not any(result.tool_name.startswith("calc_") for result in role_results)
+
+
+def _p36_index_for_fact(
+    fact: N4OfferedFact,
+    role_results: tuple[ToolResult, ...],
+    index_of: Callable[[ToolResult], int | None],
+) -> int | None:
+    """The artifact index of the result an offered fact came from.
+
+    Matched on the SAME identity the offer used -- role, tool and canonical
+    invocation args -- never on position in role_results.
+    """
+
+    for result in role_results:
+        if (
+            result.role_name == fact.role_name
+            and result.tool_name == fact.tool_name
+            and _p36_canonical_invocation_key(result) == fact.invocation_key
+        ):
+            index = index_of(result)
+            if index is not None:
+                return index
+    return None
+
+
+def _p36_keep(result: ToolResult, registrar: "_P36ToolResultRegistrar | None" = None) -> ToolResult:
+    """Register a loop result the moment it exists, and hand it straight back.
+
+    The basis needs an ARTIFACT-LOCAL index while the loop is still running, so
+    waiting for the caller's registration is too late -- the role's own results
+    would have no index at the exact moment the basis is built from them. The
+    caller still registers whatever the loop returns; registration is identity
+    keyed and idempotent, so that stays a no-op backstop against any append here
+    that forgets to call this.
+    """
+
+    if registrar is not None:
+        registrar.register(result)
+    return result
+
+
+def p36_role_evidence_basis(
+    *,
+    role_name: str,
+    role_results: tuple[ToolResult, ...],
+    offered: dict[str, N4OfferedFact],
+    registrar: _P36ToolResultRegistrar,
+) -> P36N4RoleEvidenceBasisBuild | None:
+    """Build the run-owned basis from the EXACT registry used for this request.
+
+    The served subset is this role's registered results by artifact-local index. A
+    computed-but-unserved result never enters it: role_results is what built the
+    envelope the model saw, so nothing the role was not shown can point into it.
+    """
+
+    if role_name not in P36_N4_ANALYST_ROLES:
+        return None
+    served: list[int] = []
+    for result in role_results:
+        if result.role_name != role_name:
+            continue
+        index = registrar.index_of(result)
+        if index is not None and index not in served:
+            served.append(index)
+    served_indices = tuple(served)
+    entries = tuple(
+        P36N4OfferedRegistryEntry(
+            role_name=role_name,  # type: ignore[arg-type]
+            tool_name=fact.tool_name,
+            tool_result_index=index,
+            fact_key=fact.fact_key,
+            slot_id=fact.slot_id,
+        )
+        for fact in offered.values()
+        for index in (_p36_index_for_fact(fact, role_results, registrar.index_of),)
+        if index is not None and index in served_indices
+    )
+    return build_n4_role_evidence_basis(
+        role_name=role_name,  # type: ignore[arg-type]
+        offered_registry=entries,
+        served_tool_result_indices=served_indices,
+        tool_results=registrar.frozen_tool_results(),
     )
 
 
@@ -1501,6 +1822,7 @@ def _run_p36_public_role_loop(
     registry: dict[str, ToolRegistryEntry],
     provider: LLMProvider,
     market_context: MarketContextExecutionContext,
+    registrar: _P36ToolResultRegistrar | None = None,
     measurement: P36LiveRunMeasurementRecorder | None = None,
 ) -> tuple[RoleFindingSet, tuple[ToolResult, ...], tuple[ProviderRunMeta, ...]]:
     """Run one sequential, bounded public-analyst loop over frozen evidence."""
@@ -1540,14 +1862,72 @@ def _run_p36_public_role_loop(
 
     loop_results: list[ToolResult] = []
     provider_runs: list[ProviderRunMeta] = []
+    latest_basis: SavedN4RoleEvidenceBasisRead | None = None
+
+    def _final(finding_set: RoleFindingSet) -> RoleFindingSet:
+        """Stamp the latest computed basis on ANY terminal finding.
+
+        Every exit after a basis exists carries it -- ceiling, provider failure,
+        incomplete response, parse failure, refusal, timeout, exhaustion, and the
+        accepted note alike. One helper rather than one attachment per return,
+        because a return added later cannot remember a rule it never saw. An exit
+        that fires before a basis is addressable keeps None, which is honest:
+        there was nothing to describe.
+        """
+
+        if latest_basis is None or finding_set.evidence_basis is not None:
+            return finding_set
+        return replace(finding_set, evidence_basis=latest_basis)
+
     consecutive_refusals = 0
     reserved_tokens = 0
     recovery_instruction: str | None = None
     started_at = monotonic()
     for iteration in range(1, P36_PUBLIC_MAX_PROVIDER_CALLS + 1):
         if monotonic() - started_at > P36_PUBLIC_WALL_CLOCK_SECONDS:
-            return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
+            return _final(_live_provider_fallback(deterministic, "unavailable")), tuple(loop_results), tuple(provider_runs)
         role_results = (*initial_results, *loop_results)
+        fetch_only = registrar is not None and p36_requires_calculation_turn(
+            fetchable_calculation_ids=p36_authorized_fetchable_calculation_ids(role_name, registry=registry),
+            role_results=role_results,
+            iteration=iteration,
+            max_provider_calls=P36_PUBLIC_MAX_PROVIDER_CALLS,
+        )
+        # Computed even on a fetch-only turn. That turn ignores the no_evidence
+        # OUTCOME -- the role has not been served anything yet, so an empty basis
+        # there means "not yet", not "never" -- but the basis still describes what
+        # was served, and every exit from this point carries it.
+        basis_build = (
+            None
+            if registrar is None
+            else p36_role_evidence_basis(
+                role_name=role_name,
+                role_results=role_results,
+                offered=n4_offered_facts(
+                    role_name, role_results, n4_role_request_alias_registry(role_results)
+                ),
+                registrar=registrar,
+            )
+        )
+        if basis_build is not None and basis_build.basis is not None:
+            latest_basis = basis_build.basis
+        if not fetch_only and basis_build is not None and basis_build.outcome == "no_evidence":
+            # BEFORE dispatch. A role with no offerable required function cannot
+            # produce a grounded note, and asking it to try buys one more turn of
+            # provider-authored status prose -- the output this slice exists to
+            # remove. The basis is frozen on the no_evidence outcome too: a reader
+            # of the artifact should be able to see WHICH functions had no anchor,
+            # not merely that the role produced nothing.
+            return (
+                replace(_k3_no_evidence(deterministic), evidence_basis=basis_build.basis),
+                tuple(loop_results),
+                tuple(provider_runs),
+            )
+        required_functions = (
+            basis_build.basis.required_functions
+            if basis_build is not None and basis_build.basis is not None
+            else ()
+        )
         request: LLMProviderRequest | None = None
         # The turn holds this iteration's provider run until its KIND is known, so
         # the attempt index is final when the run is constructed and no frozen
@@ -1566,7 +1946,7 @@ def _run_p36_public_role_loop(
             recovery_instruction = None
             reserved_tokens += request.max_tokens
             if reserved_tokens > P36_PUBLIC_TOKEN_CEILING:
-                return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
             # Held BEFORE the call so a pre-response timeout still has the request
             # the backend constructed.
             turn.request = request
@@ -1582,7 +1962,7 @@ def _run_p36_public_role_loop(
                     p36_measurement_provider_status_code(status),
                     counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
                 )
-                return _live_provider_fallback(deterministic, "unavailable"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "unavailable")), tuple(loop_results), tuple(provider_runs)
             if response_payload.get("finish_reason") == "length":
                 attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
                 _record_attempt_measurement(
@@ -1592,7 +1972,7 @@ def _run_p36_public_role_loop(
                     "note_incomplete_response",
                     counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
                 )
-                return _k3_incomplete_response(deterministic), tuple(loop_results), tuple(provider_runs)
+                return _final(_k3_incomplete_response(deterministic)), tuple(loop_results), tuple(provider_runs)
             tool_requests, note, parse_failure, parse_cause = _parse_p36_analyst_response_with_failure(
                 str(response_payload.get("content_markdown") or "").strip()
             )
@@ -1608,7 +1988,7 @@ def _run_p36_public_role_loop(
                     causes=((parse_cause, 1),),
                 )
                 withheld, _code = _n4_fact_contract_withheld(deterministic, parse_cause)
-                return withheld, tuple(loop_results), tuple(provider_runs)
+                return _final(withheld), tuple(loop_results), tuple(provider_runs)
             if parse_failure is not None:
                 attempt_index = turn.freeze_note_attempt(provider_runs, measurement, role_name)
                 _record_attempt_measurement(
@@ -1633,10 +2013,12 @@ def _run_p36_public_role_loop(
                     recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[parse_failure]
                     continue
                 return (
-                    _k3_note_withheld(
-                        deterministic,
-                        ANALYST_NOTE_STRUCTURE_FLAG,
-                        analyst_note_failure_code=parse_failure,
+                    _final(
+                        _k3_note_withheld(
+                            deterministic,
+                            ANALYST_NOTE_STRUCTURE_FLAG,
+                            analyst_note_failure_code=parse_failure,
+                        )
                     ),
                     tuple(loop_results),
                     tuple(provider_runs),
@@ -1648,6 +2030,11 @@ def _run_p36_public_role_loop(
                     note,
                     role_results,
                 )
+                # Every new-path finding set carries its basis, accepted or not.
+                # Attached once here so each downstream return carries it rather
+                # than each return remembering to.
+                if basis_build is not None and basis_build.basis is not None:
+                    completed = replace(completed, evidence_basis=basis_build.basis)
                 _record_note_attempt_measurement(
                     measurement,
                     role_name,
@@ -1667,48 +2054,55 @@ def _run_p36_public_role_loop(
                     # new information, and the retry is how an ungrounded second
                     # attempt gets accepted in place of a grounded first one. The
                     # completed result already carries its attributed cause.
-                    return completed, tuple(loop_results), tuple(provider_runs)
+                    return _final(completed), tuple(loop_results), tuple(provider_runs)
                 if recovery_code is not None and iteration < P36_PUBLIC_MAX_PROVIDER_CALLS:
                     recovery_instruction = _N4_RECOVERY_INSTRUCTIONS[recovery_code]
                     continue
                 return (
-                    completed,
+                    _final(completed),
                     tuple(loop_results),
                     tuple(provider_runs),
                 )
             turn.freeze_calculation_turn(provider_runs)
             if iteration == P36_PUBLIC_MAX_PROVIDER_CALLS:
-                return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
             executed = 0
             for raw_request in tool_requests:
                 if len(loop_results) >= P36_PUBLIC_MAX_TOOL_REQUESTS:
-                    return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                    return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
                 validated = _validate_p36_public_calc_request(raw_request, role_name=role_name, registry=registry)
                 if validated is None:
-                    loop_results.append(blocked_tool_result(tool_name="calc_request_refused", role_name=role_name, evidence_tier="public"))
+                    loop_results.append(_p36_keep(registrar=registrar, result=blocked_tool_result(tool_name="calc_request_refused", role_name=role_name, evidence_tier="public")))
                     continue
-                if validated.tool_name in P36_PUBLIC_DORMANT_CALC_CAVEATS:
+                if validated.tool_name in P36_PUBLIC_DORMANT_CALC_TOOLS:
+                    # The SHARED envelope: V2 and value-free. The local copy this
+                    # replaces stamped the bare P36_CALC_TOOL_CONTRACT_VERSION
+                    # alias, which resolves to V1 -- so a dormant result reached
+                    # the artifact at a version the offer seam then refused, and
+                    # the reason read as a version problem rather than as source
+                    # rights. Same refusal, stated as what it is.
                     loop_results.append(
-                        _p36_dormant_public_calculation_result(
-                            tool_name=validated.tool_name,
-                            role_name=role_name,
-                            caveat_code=P36_PUBLIC_DORMANT_CALC_CAVEATS[validated.tool_name],
+                        _p36_keep(
+                            registrar=registrar,
+                            result=p36_dormant_rights_result(
+                                tool_name=validated.tool_name,
+                                role_name=role_name,  # type: ignore[arg-type]
+                            ),
                         )
                     )
                 else:
-                    loop_results.append(
-                        execute_tool_request(
+                    loop_results.append(_p36_keep(registrar=registrar, result=execute_tool_request(
                             validated,
                             evidence=evidence,
                             registry=registry,
                             market_context=market_context,
                             contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
                         )
-                    )
+                    ))
                 executed += 1
             consecutive_refusals = consecutive_refusals + 1 if executed == 0 else 0
             if consecutive_refusals >= 2:
-                return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+                return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
         except TimeoutError:
             # MEASURE-2 4.4 option B, identical to the risk loop: one static
             # request-backed provider run and one attempt joined to it.
@@ -1719,7 +2113,7 @@ def _run_p36_public_role_loop(
                 "provider_timeout",
                 counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
             )
-            return _live_provider_fallback(deterministic, "provider_timeout"), tuple(loop_results), tuple(provider_runs)
+            return _final(_live_provider_fallback(deterministic, "provider_timeout")), tuple(loop_results), tuple(provider_runs)
         except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
             # Response formatting, not provider capacity: 4.5 keeps them in separate
             # populations so neither is read as the other.
@@ -1730,12 +2124,12 @@ def _run_p36_public_role_loop(
                 "invalid_response",
                 counts=_n4_attempt_reference_counts(role_name, role_results, None, accepted=False),
             )
-            return _live_provider_fallback(
+            return _final(_live_provider_fallback(
                 deterministic,
                 "safety_fallback",
                 eval_flag="live_provider_validation_failed",
-            ), tuple(loop_results), tuple(provider_runs)
-    return _live_provider_fallback(deterministic, "safety_fallback"), tuple(loop_results), tuple(provider_runs)
+            )), tuple(loop_results), tuple(provider_runs)
+    return _final(_live_provider_fallback(deterministic, "safety_fallback")), tuple(loop_results), tuple(provider_runs)
 
 
 def _p36_public_provider_request(
@@ -3082,39 +3476,6 @@ def _validate_p36_public_calc_request(
         return None
 
 
-def _p36_dormant_public_calculation_result(
-    *,
-    tool_name: str,
-    role_name: str,
-    caveat_code: str,
-) -> ToolResult:
-    evidence_ref = "public_fundamentals_snapshot" if tool_name in {"calc_financial_ratios", "calc_period_change"} else "fred_macro_series_snapshot"
-    return ToolResult(
-        tool_name=tool_name,
-        role_name=role_name,  # type: ignore[arg-type]
-        status="unavailable",
-        evidence_tier="public",
-        data_mode="public",
-        source_key="frozen_saved_evidence_calculations",
-        source_label="Frozen saved-evidence calculations",
-        availability="not_available",
-        caveat_codes=(caveat_code,),
-        evidence_refs=(evidence_ref,),
-        summary_payload={
-            "calc_name": tool_name,
-            "inputs_used": (evidence_ref,),
-            "value_labels": (),
-            "method_label": "Frozen saved-evidence calculation",
-            "as_of_labels": ("saved review time",),
-            "caveats": (caveat_code,),
-            "outcome": "unable_to_verify",
-        },
-        provenance="frozen_saved_evidence",
-        is_mock=True,
-        contract_version=P36_CALC_TOOL_CONTRACT_VERSION,
-    )
-
-
 def _run_p36_pm_loop(
     audited_findings: tuple[RoleFindingSet, ...],
     initial_results: tuple[ToolResult, ...],
@@ -3876,18 +4237,30 @@ def _live_provider_warning_code(status: str) -> str:
 
 
 
-def _p36_deterministic_figures_carrier(calculation_prefix: tuple[ToolResult, ...]) -> dict[str, object]:
-    """Compose the frozen figures carrier once, from the same prefix tuple.
+def _p36_deterministic_figures_carrier(run_tool_results: tuple[ToolResult, ...]) -> dict[str, object]:
+    """Compose the frozen figures carrier once, from the WHOLE-RUN result tuple.
+
+    The parameter was named calculation_prefix and it never held one. The single
+    caller passes run_state.tool_results -- every result the review produced,
+    including tool results that are not calculations at all -- and on live lanes
+    the prefix is not built, so the name described a tuple that does not exist on
+    the path that matters. A reader of `calc_at_v2=0` would reasonably conclude
+    the prefix was empty rather than that no role requested a calculation.
+
+    The counts on the figures trace line are exactly what they were: calc_results
+    counts calc_-prefixed results present in the run, and calc_at_v2 counts how
+    many of those carry the v2 envelope. Neither is a manifest of what the review
+    COULD have computed, and neither is a quality measure.
 
     Composed BEFORE persistence and stored as a value. Nothing here is a
     read-time view: a later label correction changes future reports and leaves
     saved ones exactly as the reader saw them.
     """
 
-    section_markdown, figure_row_count = p36_deterministic_figures_markdown(calculation_prefix)
-    contributing = p36_contributing_calculation_results(calculation_prefix)
-    empty_reason = p36_deterministic_figures_empty_reason(calculation_prefix)
-    calc_results = tuple(r for r in calculation_prefix if r.tool_name.startswith("calc_"))
+    section_markdown, figure_row_count = p36_deterministic_figures_markdown(run_tool_results)
+    contributing = p36_contributing_calculation_results(run_tool_results)
+    empty_reason = p36_deterministic_figures_empty_reason(run_tool_results)
+    calc_results = tuple(r for r in run_tool_results if r.tool_name.startswith("calc_"))
     log_deterministic_figures_outcome(
         figure_row_count=figure_row_count,
         empty_reason=empty_reason,
@@ -3935,23 +4308,24 @@ def build_tool_mediated_agent_team_summary(
         # legacy report onto the P36 contract -- a gate change, which this slice is
         # not authorized to make. Legacy runs therefore carry no prefix and no
         # figures carrier, and their behaviour is unchanged.
-        # Seed the prefix ONLY where the calculation baselines do
-        # not run. The prefix exists because the deterministic path executes no
-        # calc_* at all; on live paths the baselines already execute them, so
-        # seeding there is redundant and its only effect is coupling. Calculation
-        # AVAILABILITY is an input to STRUCTURE -- v3_value_gates.py:857 derives
-        # the expected heading set from it -- so making a previously-absent
-        # calculation available changes the section shape the model already wrote
-        # atoms for, and the structure gate rejects the run. The prefix is not
-        # additive; what reads as additive is load-bearing three modules away.
-        live_lane_enabled = (
-            live_provider_enabled
-            or p36_risk_live_enabled
-            or p36_public_live_enabled
-            or p36_pm_live_enabled
+        # The exclusion is LEGACY-ONLY. The earlier reading -- "on live paths the
+        # baselines already execute them, so seeding is redundant" -- was wrong on
+        # its facts: P36_RISK_BASELINE_TOOLS, P36_PM_BASELINE_TOOLS and every
+        # P36_PUBLIC_BASELINE_TOOLS entry contain ZERO calc_* tools. Nothing on a
+        # P36 live path executes a calculation unless a role asks for one, which is
+        # how a role reached its note with no facts at all.
+        #
+        # The heading coupling that argument rested on is real and is closed at the
+        # other end: headings derive from the SERVED subset, so a calculation the
+        # review computed and served to nobody cannot move a section's shape.
+        p36_live_lane_enabled = (
+            p36_risk_live_enabled or p36_public_live_enabled or p36_pm_live_enabled
         )
+        legacy_live_lane_enabled = live_provider_enabled and not p36_live_lane_enabled
         calculation_prefix = (
-            None if live_lane_enabled else build_p36_calculation_prefix(evidence, registry=active_registry)
+            None
+            if legacy_live_lane_enabled
+            else build_p36_calculation_prefix(evidence, registry=active_registry)
         )
         # Keep the owning store at the composition boundary and hand only its
         # write-only recorder to the bounded analyst loops.  The loops must not
@@ -3971,29 +4345,27 @@ def build_tool_mediated_agent_team_summary(
             market_context=market_context,
             report_generated_at=generated_at,
             calculation_prefix=calculation_prefix,
-            # On a live lane the prefix is not seeded, so the only source of a
-            # calculation was a model-requested tool call and a provider outage
-            # took the deterministic figures with it. Frozen for provenance only
-            # and never offered to a role.
             measurement=measurement,
         )
-        # Composed from whatever calculation results the run actually produced --
-        # seeded on the deterministic path, baseline-executed on live paths. The
-        # composer is a pure function of ToolResults, so both paths yield the same
-        # section without either one depending on how the results got there.
+        # Composed from the calculation results the run actually produced, which on
+        # every P36 path now includes the reviewed deterministic prefix. The
+        # composer is a pure function of ToolResults, so the section does not
+        # depend on how the results got there.
         #
-        # KNOWN DEFECT, NOT FIXED HERE (P36-CALC-FIX-1): on a live lane this makes
-        # the calculated figures depend on provider outcome. The seeded prefix is
-        # disabled just above, and the Risk and public baselines execute
-        # evidence-summary tools rather than calc_* ones, so the only remaining
-        # source of a calculation is a MODEL-REQUESTED tool call. A total provider
-        # outage therefore produces 21 tool results, 0 calculations and 0 figures --
-        # measured, not inferred. Composing the figures from a separately built
-        # prefix fixes the symptom and then fails the artifact's provenance rule
-        # ("calculated figures claim more contributing results than the artifact
-        # holds"), which is correct and must not be weakened. See the report: the
-        # fix needs the frozen artifact to record deterministic calculations that
-        # the model never requested, and that is a contract decision.
+        # P36-CALC-FIX-1 IS FIXED, and the three statements this comment used to
+        # make are all false now:
+        #   - the prefix IS seeded on P36 live lanes; only the legacy lane is
+        #     excluded, because it freezes legacy prompt versions;
+        #   - the figures therefore no longer depend on provider outcome. A total
+        #     provider outage leaves them intact, because the prefix is built
+        #     before any provider request exists;
+        #   - the artifact provenance rule is satisfied rather than weakened: the
+        #     prefix results ARE in the frozen tool_results, so the figures claim
+        #     no more contributing results than the artifact holds.
+        # The contract decision the old comment was waiting on was taken: the
+        # frozen artifact records deterministic calculations the model never
+        # requested, and headings derive from the SERVED subset so a computed but
+        # unserved result cannot change a section's shape.
         figures = _p36_deterministic_figures_carrier(tuple(run_state.tool_results))
         # MEASURE-2 section 6: the floor is taken from the SAME composition that
         # produced the frozen figures, in the same breath, so the witness cannot
@@ -4209,6 +4581,7 @@ def _with_fundamentals_period_floor(
         # Named explicitly for the same reason as the auditor rebuild: a field-by-
         # field copy silently drops any carrier it does not list.
         fact_contract_failure_counts=finding_set.fact_contract_failure_counts,
+        evidence_basis=finding_set.evidence_basis,
     )
 
 
@@ -4607,6 +4980,13 @@ def _frozen_tool_result(result: ToolResult) -> dict:
         "source_label": result.source_label,
         "availability": result.availability,
         "freshness": result.freshness,
+        # One of the TWO freeze sites that keep the raw datetime; the other is
+        # deterministic_standalone._frozen_result. Every rendering path calls
+        # .date() first, so midnight is a widening there; here it is written to an
+        # immutable record and a later reader cannot tell a widened DATE from an
+        # observed TIME. A calculation only ever knows a date, and the invariant
+        # that keeps that readable -- calc as_of is always midnight UTC -- is
+        # pinned by test_every_calculation_as_of_is_a_widened_date_never_a_timestamp.
         "as_of": result.as_of,
         "scope": result.scope,
         "caveat_codes": result.caveat_codes,
@@ -4649,6 +5029,15 @@ def _frozen_finding_set(finding_set: RoleFindingSet) -> dict:
         # Private frozen audit metadata. This is the ONLY projection that carries
         # it; the reader-safe role summary, report projections and progress reads
         # deliberately do not.
+        # Frozen AS COMPUTED by the originating run. None means this role did not
+        # run the new path; a historical artifact simply has no field, reads as
+        # None, and is never given a reconstructed one -- a basis re-derived from
+        # today's role rules would describe a run that did not happen.
+        "evidence_basis": (
+            finding_set.evidence_basis.model_dump(mode="python")
+            if finding_set.evidence_basis is not None
+            else None
+        ),
         "fact_contract_failure_counts": tuple(
             {"cause": str(entry["cause"]), "count": int(entry["count"])}
             for entry in finding_set.fact_contract_failure_counts

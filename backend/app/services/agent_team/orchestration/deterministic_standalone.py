@@ -223,6 +223,8 @@ def _frozen_result(result: ToolResult) -> dict[str, object]:
         "source_label": result.source_label,
         "availability": result.availability,
         "freshness": result.freshness,
+        # The second freeze site, and it carries the raw datetime for the same
+        # reason and with the same caveat as tool_mediated_runner._frozen_tool_result.
         "as_of": result.as_of,
         "scope": result.scope,
         "caveat_codes": result.caveat_codes,

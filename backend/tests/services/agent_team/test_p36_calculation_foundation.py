@@ -2267,6 +2267,22 @@ def test_p36_v3_provenance_does_not_borrow_a_value_from_another_role() -> None:
 
 
 def test_p36_v3_frozen_role_text_allows_topic_vocabulary_but_blocks_compound_private_tokens() -> None:
+    """Subject: the private-token scanner. Vehicle: the role whose text the generic
+    value-bearing validator actually owns.
+
+    This used risk_management_agent, which worked only because the risk branch was
+    gated on a live risk run at the CURRENT prompt version -- a deterministic
+    artifact has no provider runs, so its risk text fell through to the generic
+    validator. Selecting risk by role closed that fallthrough, and the risk section
+    contract cannot be satisfied by a deterministic artifact at all: a valid risk
+    section fails numeric_provenance against v1 standalone results.
+
+    Public roles never had that fallthrough either -- a technical one-liner on a
+    deterministic artifact was already rejected. portfolio_manager_agent is the
+    remaining role the generic validator owns, so the two assertions below are
+    unchanged and now run against the validator they were always about.
+    """
+
     frozen = freeze_deterministic_standalone_summary_check(
         build_deterministic_standalone_summary_check(_calculation_evidence()),
         frozen_at=datetime(2026, 7, 12, tzinfo=UTC),
@@ -2274,7 +2290,7 @@ def test_p36_v3_frozen_role_text_allows_topic_vocabulary_but_blocks_compound_pri
     vocabulary_only = frozen.model_dump(mode="python")
     vocabulary_only["audited_findings"] = (
         {
-            "role_name": "risk_management_agent",
+            "role_name": "portfolio_manager_agent",
             "role_status": "completed",
             "findings": (),
             "warning_codes": (),
@@ -2288,7 +2304,7 @@ def test_p36_v3_frozen_role_text_allows_topic_vocabulary_but_blocks_compound_pri
     compound_token = frozen.model_dump(mode="python")
     compound_token["audited_findings"] = (
         {
-            "role_name": "risk_management_agent",
+            "role_name": "portfolio_manager_agent",
             "role_status": "completed",
             "findings": (),
             "warning_codes": (),
@@ -2323,6 +2339,134 @@ def test_p36_f6_vocabulary_import_does_not_change_numeric_or_identifier_gate_out
     ) == expected
 
 
+# --- risk is unreachable on today's evidence; the risk LOOP is not ----------
+#
+# No brokerage result carries a genuine observation date (P36-RISK-ASOF-2 is
+# BLOCKED for exactly that reason), so no required risk function has a dated
+# anchor, the run-owned basis is empty, and the risk loop terminates no_evidence
+# BEFORE its first provider call. That is the current contract, and it is pinned
+# permanently by test_p36_risk_makes_no_provider_call_on_current_evidence.
+#
+# The loop is not dead code. An approved observation-date carrier makes the basis
+# eligible and the loop reachable again, so its bounded mechanics stay under test
+# through the SYNTHETIC FUTURE-CONTRACT fixture below.
+#
+# Tests whose subject is GENERIC analyst behaviour -- note parsing, re-asks,
+# provider health, attempt bookkeeping -- take a dispatching public analyst as
+# their vehicle instead. The subject is unchanged; only the role that can still
+# reach it is.
+DISPATCHING_ROLE = "technical_analyst"
+P36_ANALYST_LOOP_TOOL_IDS: dict[str, tuple[str, ...]] = {
+    "risk_management_agent": ("C1", "C2", "C3", "C15"),
+    "technical_analyst": ("C6", "C7", "C8", "C9", "C10", "C15"),
+    "fundamentals_analyst": ("C11", "C12", "C15"),
+    "news_analyst": ("C13", "C14", "C15"),
+}
+
+# SYNTHETIC. This date represents the FUTURE approved broker-observation-date
+# contract. It is not a claim that current broker evidence carries an observation
+# date -- it does not, which is precisely why risk is unreachable today. Only the
+# date is synthetic: the prefix is built by the production builder from the same
+# frozen evidence, the run is the ordinary run with the registrar active, and the
+# artifact indices and basis construction are the ordinary ones.
+P36_FUTURE_BROKER_OBSERVATION_AT = datetime(2026, 7, 10, tzinfo=UTC)
+# C1-C3. Risk's three portfolio-derived calculations are the ones an approved
+# observation-date carrier would date. C15 is deliberately NOT stamped: its date
+# comes from section observation dates, a different mechanism this fixture does
+# not stand in for.
+P36_FUTURE_DATED_RISK_TOOLS = (
+    "calc_exposure_delta",
+    "calc_concentration_metrics",
+    "calc_cash_impact",
+)
+
+
+def _p36_future_dated_risk_prefix(evidence, *, registry=None):
+    """The production prefix with risk C1-C3 carrying the future observation date."""
+
+    from app.services.agent_team.orchestration.calculation_prefix import (
+        build_p36_calculation_prefix,
+    )
+
+    prefix = build_p36_calculation_prefix(evidence, registry=registry)
+    dated = tuple(
+        replace(result, as_of=P36_FUTURE_BROKER_OBSERVATION_AT)
+        if result.role_name == "risk_management_agent"
+        and result.tool_name in P36_FUTURE_DATED_RISK_TOOLS
+        and result.as_of is None
+        else result
+        for result in prefix
+    )
+    # Non-vacuity: if the reviewed manifest ever stops producing these three, the
+    # fixture must fail loudly rather than quietly hand back an undated prefix and
+    # let every risk mechanics test pass for the wrong reason.
+    stamped = {
+        result.tool_name
+        for result in dated
+        if result.as_of == P36_FUTURE_BROKER_OBSERVATION_AT
+        and result.role_name == "risk_management_agent"
+    }
+    assert stamped == set(P36_FUTURE_DATED_RISK_TOOLS), stamped
+    return dated
+
+
+@pytest.fixture
+def p36_future_dated_risk(monkeypatch):
+    """Serve the risk loop the future contract's dated C1-C3 through the real path.
+
+    Substituted at the seam the future contract would actually change -- where the
+    run's prefix comes from -- so the loop, the registrar, the offer seam, the
+    basis builder and the whole composition path run exactly as in production.
+    """
+
+    monkeypatch.setattr(runner, "build_p36_calculation_prefix", _p36_future_dated_risk_prefix)
+
+
+def _p36_bystander_content(request, turns: int) -> str:
+    """A bystander role's turn on a shared lane: fetch first, then a clean note.
+
+    The public lane runs three analysts through one provider. A fixture whose
+    subject is ONE role answers the other two healthily so the run still composes
+    normally instead of collapsing three roles into the same synthetic failure.
+    """
+
+    if turns == 1:
+        return json.dumps(
+            {
+                "tool_requests": [
+                    {"tool_id": tool_id, "args": {}}
+                    for tool_id in P36_ANALYST_LOOP_TOOL_IDS[request.role_name]
+                ]
+            }
+        )
+    return json.dumps(_p36_k3_note())
+
+
+def _p36_calls_for(provider, role_name: str = DISPATCHING_ROLE) -> list:
+    """This role's provider calls.
+
+    The public lane runs three analysts through one provider, so a bare len() over
+    every call would count two other roles' turns into an assertion about one.
+    """
+
+    return [request for request in provider.calls if request.role_name == role_name]
+
+
+def _p36_public_lane_summary(provider, *, report_generated_at, evidence=None):
+    """One ordinary public-lane run: the vehicle for generic analyst behaviour."""
+
+    return build_tool_mediated_agent_team_summary(
+        evidence if evidence is not None else _public_calculation_evidence(include_eod=True),
+        report_generated_at=report_generated_at,
+        llm_provider=provider,
+        p36_public_live_enabled=True,
+    )
+
+
+def _p36_role_summary(summary, role_name: str = DISPATCHING_ROLE):
+    return next(item for item in summary.role_summaries if item.role_name == role_name)
+
+
 class _P36RiskLoopProvider:
     provider_name = "p36-risk-loop-fake"
     model = "p36-risk-loop-model"
@@ -2340,8 +2484,14 @@ class _P36RiskLoopProvider:
         execution_phrase: bool = False,
         note_override: dict[str, list[str]] | None = None,
         note_sequence: tuple[str, ...] = (),
+        role_name: str = "risk_management_agent",
     ) -> None:
         self.calls = []
+        # WHICH role this fixture's behaviour under test belongs to. Every other
+        # role on the same lane is answered healthily, so a run driven for one
+        # analyst still composes normally instead of collapsing three roles into
+        # the same synthetic failure.
+        self.role_name = role_name
         self.invalid_requests = invalid_requests
         self.include_values = include_values
         self.request_forever = request_forever
@@ -2353,8 +2503,30 @@ class _P36RiskLoopProvider:
         self.note_override = note_override
         self.note_sequence = list(note_sequence)
 
+    def _tool_request_content(self, role_name: str) -> str:
+        return json.dumps(
+            {
+                "tool_requests": [
+                    {"tool_id": tool_id, "args": {"scope_category": "industry"} if tool_id == "C1" else {}}
+                    for tool_id in P36_ANALYST_LOOP_TOOL_IDS[role_name]
+                ]
+            }
+        )
+
+    def _turns_for(self, role_name: str) -> int:
+        return sum(item.role_name == role_name for item in self.calls)
+
     def complete(self, request):
         self.calls.append(request)
+        if request.role_name != self.role_name:
+            # A bystander role on the same lane: fetch turn, then a clean note.
+            return self._response(
+                request,
+                self._tool_request_content(request.role_name)
+                if self._turns_for(request.role_name) == 1
+                else json.dumps(_p36_k3_note()),
+                finish_reason="stop",
+            )
         if self.truncate:
             content = json.dumps(_p36_k3_note())
         elif self.execution_phrase:
@@ -2372,19 +2544,15 @@ class _P36RiskLoopProvider:
                     ]
                 }
             )
-        elif self.request_forever or len(self.calls) == 1:
-            content = (
-                '{"tool_requests": ['
-                '{"tool_id": "C1", "args": {"scope_category": "industry"}}, '
-                '{"tool_id": "C2", "args": {}}, '
-                '{"tool_id": "C3", "args": {}}, '
-                '{"tool_id": "C15", "args": {}}'
-                ']}'
-            )
+        elif self.request_forever or self._turns_for(self.role_name) == 1:
+            content = self._tool_request_content(self.role_name)
         elif self.note_sequence:
             content = self.note_sequence.pop(0)
         else:
             content = json.dumps(self.note_override or _p36_k3_note(include_forbidden_digit=self.mutated_numeric))
+        return self._response(request, content, finish_reason="length" if self.truncate else "stop")
+
+    def _response(self, request, content: str | None, *, finish_reason: str) -> LLMProviderResponse:
         return LLMProviderResponse(
             request_id=request.request_id,
             role_name=request.role_name,
@@ -2394,7 +2562,7 @@ class _P36RiskLoopProvider:
             prompt_version=request.prompt_version,
             content_markdown=content,
             is_mock=True,
-            finish_reason="length" if self.truncate else "stop",
+            finish_reason=finish_reason,
         )
 
 
@@ -2472,7 +2640,157 @@ def _p36_risk_section(*, include_values: bool = False) -> str:
     )
 
 
-def test_p36_risk_loop_is_bounded_mediated_and_freezes_the_accepted_section() -> None:
+class _P36RiskTripwireProvider:
+    """Serves the public analysts normally and REFUSES to serve risk.
+
+    An assertion rather than a counter: if risk ever reaches the provider on
+    current evidence, this fails inside the run instead of being read back from a
+    tally afterwards.
+    """
+
+    provider_name = "p36-risk-tripwire"
+    model = "p36-risk-tripwire-model"
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    def complete(self, request):
+        self.calls.append(request)
+        assert request.role_name != "risk_management_agent", "risk dispatched on current evidence"
+        turns = sum(item.role_name == request.role_name for item in self.calls)
+        return LLMProviderResponse(
+            request_id=request.request_id,
+            role_name=request.role_name,
+            status="ok",
+            provider=self.provider_name,
+            model=self.model,
+            prompt_version=request.prompt_version,
+            content_markdown=_p36_bystander_content(request, turns),
+            is_mock=True,
+            finish_reason="stop",
+        )
+
+
+def test_p36_risk_makes_no_provider_call_on_current_evidence() -> None:
+    """The PERMANENT current-evidence contract, through the real summary path.
+
+    No brokerage result carries a genuine observation date, so no required risk
+    function has a dated anchor, the basis is empty, and the loop ends BEFORE it
+    constructs a request. Four things are pinned together because any one of them
+    alone can be true for the wrong reason: zero provider calls, the closed
+    no_evidence outcome, an empty attempt tuple, and a basis frozen on the finding
+    so a reader can see WHICH functions had no anchor rather than only that the
+    role produced nothing.
+    """
+
+    provider = _P36RiskTripwireProvider()
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+        p36_public_live_enabled=True,
+        measure_live_run=True,
+    )
+
+    assert _p36_calls_for(provider, "risk_management_agent") == []
+    # Non-vacuity: the lane really ran. Zero risk calls out of zero calls would
+    # prove nothing at all.
+    assert _p36_calls_for(provider, DISPATCHING_ROLE)
+
+    assert summary.tool_run_artifact is not None
+    carrier = summary.tool_run_artifact.live_run_measurement
+    assert carrier is not None
+    risk = next(role for role in carrier.roles if role.role_name == "risk_management_agent")
+    assert risk.final_outcome_code == "no_evidence"
+    assert risk.attempts == ()
+    assert risk.final_attempt_index is None
+
+    frozen_risk = next(
+        item
+        for item in summary.tool_run_artifact.audited_findings
+        if item.role_name == "risk_management_agent"
+    )
+    assert frozen_risk.evidence_basis is not None
+    assert frozen_risk.evidence_basis.role_name == "risk_management_agent"
+    assert frozen_risk.evidence_basis.eligible_functions == ()
+    assert frozen_risk.evidence_basis.required_functions == ()
+    # The basis points at results the role was actually served, so the empty
+    # eligibility is a statement about DATES, not about an empty run.
+    assert frozen_risk.evidence_basis.served_tool_result_indices
+
+
+def test_p36_risk_loop_is_reachable_under_the_future_observation_date_contract(
+    p36_future_dated_risk,
+) -> None:
+    """The other half of the pair: the loop is unreachable, not dead.
+
+    With the synthetic dated C1-C3 anchor in place, the same run dispatches, the
+    frozen basis carries required functions, and the bounded mechanics the sibling
+    tests exercise are reachable again. Remove the anchor and this fails -- which
+    is what keeps those mechanics tests from passing for the wrong reason.
+    """
+
+    provider = _P36RiskLoopProvider()
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    assert len(_p36_calls_for(provider, "risk_management_agent")) == 2
+    assert summary.tool_run_artifact is not None
+    frozen_risk = next(
+        item
+        for item in summary.tool_run_artifact.audited_findings
+        if item.role_name == "risk_management_agent"
+    )
+    assert frozen_risk.evidence_basis is not None
+    assert frozen_risk.evidence_basis.required_functions
+    assert frozen_risk.analysis_status == "accepted"
+
+
+def test_a_risk_calculation_fetched_inside_the_loop_reaches_its_own_basis(
+    p36_future_dated_risk,
+) -> None:
+    """A. In-loop registration (_p36_keep), on the future-contract fixture.
+
+    The basis needs an ARTIFACT-LOCAL index while the loop is still running. The
+    caller registers whatever the loop returns, but only AFTER the loop has ended
+    -- too late for the basis that was already built from those results. The
+    observable difference: the seeded calculation and the loop's own re-fetch of
+    the same tool occupy TWO distinct artifact indices, and the basis names both.
+    Without in-loop registration the second one has no index when the basis is
+    built and silently drops out of it.
+    """
+
+    provider = _P36RiskLoopProvider()
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(include_eod=True),
+        report_generated_at=datetime(2026, 7, 12, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    artifact = summary.tool_run_artifact
+    assert artifact is not None
+    frozen_risk = next(
+        item for item in artifact.audited_findings if item.role_name == "risk_management_agent"
+    )
+    assert frozen_risk.evidence_basis is not None
+    served = frozen_risk.evidence_basis.served_tool_result_indices
+    exposure_indices = [
+        index for index in served if artifact.tool_results[index].tool_name == "calc_exposure_delta"
+    ]
+    # One from the reviewed prefix, one the loop fetched for itself.
+    assert len(exposure_indices) == 2, exposure_indices
+    assert len(set(exposure_indices)) == 2
+
+
+def test_p36_risk_loop_is_bounded_mediated_and_freezes_the_accepted_section(p36_future_dated_risk) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
     provider = _P36RiskLoopProvider()
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -2488,7 +2806,9 @@ def test_p36_risk_loop_is_bounded_mediated_and_freezes_the_accepted_section() ->
     assert len(provider.calls) == 2
 
 
-def test_p36_risk_loop_accepts_only_frozen_calculation_values_in_live_prose() -> None:
+def test_p36_risk_loop_accepts_only_frozen_calculation_values_in_live_prose(p36_future_dated_risk) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
     provider = _P36RiskLoopProvider(include_values=True)
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -2510,7 +2830,9 @@ def test_p36_risk_loop_accepts_only_frozen_calculation_values_in_live_prose() ->
     assert len(provider.calls) == 2
 
 
-def test_p36_risk_loop_stops_after_two_refused_requests_and_keeps_floor() -> None:
+def test_p36_risk_loop_stops_after_two_refused_requests_and_keeps_floor(p36_future_dated_risk) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
     provider = _P36RiskLoopProvider(invalid_requests=True)
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -2527,7 +2849,11 @@ def test_p36_risk_loop_stops_after_two_refused_requests_and_keeps_floor() -> Non
     assert summary.tool_run_artifact.artifact_schema_version == "p36_tool_run_freeze_v1"
 
 
-def test_p36_risk_loop_uses_all_three_calls_for_malformed_note_recovery_then_keeps_floor() -> None:
+def test_p36_risk_loop_uses_all_three_calls_for_malformed_note_recovery_then_keeps_floor(
+    p36_future_dated_risk,
+) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
     provider = _P36RiskLoopProvider(malformed=True)
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -2542,7 +2868,12 @@ def test_p36_risk_loop_uses_all_three_calls_for_malformed_note_recovery_then_kee
     assert "live_provider_validation_failed" in risk.warning_codes
 
 
-def test_p36_risk_loop_enforces_tier_one_tool_token_and_wall_clock_budgets(monkeypatch) -> None:
+def test_p36_risk_loop_enforces_tier_one_tool_token_and_wall_clock_budgets(
+    monkeypatch,
+    p36_future_dated_risk,
+) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
     evidence = _public_calculation_evidence(include_eod=True)
 
     request_budget_provider = _P36RiskLoopProvider(excessive_requests=True)
@@ -2586,7 +2917,9 @@ def test_p36_risk_loop_enforces_tier_one_tool_token_and_wall_clock_budgets(monke
     assert wall_clock_provider.calls == []
 
 
-def test_p36_risk_loop_forces_the_floor_when_iteration_three_requests_again() -> None:
+def test_p36_risk_loop_forces_the_floor_when_iteration_three_requests_again(p36_future_dated_risk) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
     provider = _P36RiskLoopProvider(request_forever=True)
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -2601,10 +2934,17 @@ def test_p36_risk_loop_forces_the_floor_when_iteration_three_requests_again() ->
     assert "live_provider_safety_fallback" in risk.warning_codes
 
 
-def test_p36_risk_loop_drops_truncated_or_unproven_numeric_provider_output() -> None:
-    for provider, expected_status in (
-            (_P36RiskLoopProvider(truncate=True), "note_incomplete_response"),
-        (_P36RiskLoopProvider(include_values=True, mutated_numeric=True), "withheld_by_review"),
+def test_p36_risk_loop_drops_truncated_or_unproven_numeric_provider_output(p36_future_dated_risk) -> None:
+    """A. Risk mechanics, on the synthetic future-contract fixture."""
+
+    # The expected provider-call count is part of each case: the truncated
+    # response arrives on the FIRST turn, while the unproven-numeric note arrives
+    # after the fetch turn and is re-asked once before it is withheld. Pinning it
+    # here is the non-vacuity check -- a loop that terminated before dispatch would
+    # reach neither outcome.
+    for provider, expected_status, expected_calls in (
+        (_P36RiskLoopProvider(truncate=True), "note_incomplete_response", 1),
+        (_P36RiskLoopProvider(include_values=True, mutated_numeric=True), "withheld_by_review", 3),
     ):
         summary = build_tool_mediated_agent_team_summary(
             _public_calculation_evidence(include_eod=True),
@@ -2616,24 +2956,25 @@ def test_p36_risk_loop_drops_truncated_or_unproven_numeric_provider_output() -> 
         assert risk.live_report_markdown is None
         assert risk.analysis_status == expected_status
         assert risk.summary_markdown
+        assert len(_p36_calls_for(provider, "risk_management_agent")) == expected_calls
 
 
 def test_p36_execution_phrase_uses_one_whole_section_fallback_path() -> None:
-    provider = _P36RiskLoopProvider(execution_phrase=True)
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 12, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.live_report_markdown is None
-    assert "live_provider_safety_fallback" in risk.warning_codes
-    assert "live_advice_boundary_dropped" not in risk.warning_codes
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, execution_phrase=True)
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 12, tzinfo=UTC))
+
+    role = _p36_role_summary(summary)
+    assert role.live_report_markdown is None
+    assert "live_provider_safety_fallback" in role.warning_codes
+    assert "live_advice_boundary_dropped" not in role.warning_codes
+    assert _p36_calls_for(provider)
 
 
-def test_p36_risk_dynamic_prompt_uses_opaque_calculation_ids_only() -> None:
+def test_p36_risk_dynamic_prompt_uses_opaque_calculation_ids_only(p36_future_dated_risk) -> None:
+    """A. The RISK prompt's own opaque ids, on the synthetic future-contract fixture."""
+
     provider = _P36RiskLoopProvider()
     build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -2866,7 +3207,9 @@ def test_p36_n4_prompts_require_distinct_redundant_required_atoms() -> None:
     assert all("claim-type variation is not a substitute for the required count" in prompt for prompt in prompts)
 
 
-def test_p36_n4_risk_runtime_path_accepts_the_atom_contract() -> None:
+def test_p36_n4_risk_runtime_path_accepts_the_atom_contract(p36_future_dated_risk) -> None:
+    """A. The RISK runtime atom contract, on the synthetic future-contract fixture."""
+
     atoms = _n4_atoms_for_role("risk_management_agent", 13)
     provider = _P36RiskLoopProvider(
         note_override={
@@ -2993,15 +3336,13 @@ def test_p36_m2_parser_discards_nested_url_extra_before_composition() -> None:
     assert completed.live_report_markdown is not None
     assert "example.invalid" not in completed.live_report_markdown
 
-    provider = _P36RiskLoopProvider(note_override=payload)
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 21, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    # D. The runtime half of this test moves to a dispatching public analyst; the
+    # composition half above stays on risk, where it needs no provider at all.
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, note_override=payload)
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 21, tzinfo=UTC))
     assert "example.invalid" not in summary.model_dump_json()
-    assert len(provider.calls) == 2
+    assert _p36_role_summary(summary).analysis_status == "accepted"
+    assert len(_p36_calls_for(provider)) == 2
 
 
 def test_p36_m2_provider_boundary_rejects_nested_secret_extra_before_parser() -> None:
@@ -3145,11 +3486,13 @@ def test_p36_n4_duplicate_atoms_preserve_diagnostics_and_suppress_only_exact_row
 
 
 def test_p36_n4_redundancy_floor_reasks_with_static_instruction_then_withholds() -> None:
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
+
     under_supplied = json.dumps(
         {
             "atoms": [
                 {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
-                for atom in _n4_atoms_for_role("risk_management_agent", 4)
+                for atom in _n4_atoms_for_role(DISPATCHING_ROLE, 4)
             ]
         }
     )
@@ -3157,24 +3500,20 @@ def test_p36_n4_redundancy_floor_reasks_with_static_instruction_then_withholds()
         {
             "atoms": [
                 {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
-                for atom in _n4_atoms_for_role("risk_management_agent", 8)
+                for atom in _n4_atoms_for_role(DISPATCHING_ROLE, 8)
             ]
         }
     )
-    provider = _P36RiskLoopProvider(note_sequence=(under_supplied, recovered))
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, note_sequence=(under_supplied, recovered))
 
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
 
-    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
-    assert risk.analysis_status == "accepted"
-    assert risk.analyst_note_failure_code is None
-    assert len(provider.calls) == 3
-    assert provider.calls[-1].messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS["note_redundancy_floor"]
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "accepted"
+    assert role.analyst_note_failure_code is None
+    calls = _p36_calls_for(provider)
+    assert len(calls) == 3
+    assert calls[-1].messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS["note_redundancy_floor"]
 
 
 def test_p36_n4_under_supplied_required_function_withholds_without_atom_processing() -> None:
@@ -3365,35 +3704,38 @@ def test_p36_n4_invalid_optional_atom_is_dropped_without_retaining_its_text() ->
 
 
 def test_p36_n4_invalid_optional_atom_freezes_only_its_closed_outcome() -> None:
+    """D. Generic analyst behaviour, on a dispatching public analyst.
+
+    The OPTIONAL function is the vehicle role's own -- range_context for the
+    technical analyst -- not risk's structure_shape. An optional function is
+    role-scoped, so borrowing another role's name would test nothing.
+    """
+
     optional_failure = AnalystAtom(
-        function="structure_shape",
+        function="range_context",
         claim_type="evidential",
         text="the saved structure contains 4 unreviewed elements",
     )
-    atoms = (*_n4_atoms_for_role("risk_management_agent", 13), optional_failure)
+    atoms = (*_n4_atoms_for_role(DISPATCHING_ROLE, 13), optional_failure)
     provider = _P36RiskLoopProvider(
+        role_name=DISPATCHING_ROLE,
         note_override={
             "atoms": [
                 {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
                 for atom in atoms
             ]
-        }
+        },
     )
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
 
-    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
-    assert risk.analysis_status == "accepted"
-    assert risk.live_report_markdown is not None
-    assert "saved structure contains" not in risk.live_report_markdown
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "accepted"
+    assert role.live_report_markdown is not None
+    assert "saved structure contains" not in role.live_report_markdown
     assert summary.tool_run_artifact is not None
-    frozen_risk = next(role for role in summary.tool_run_artifact.audited_findings if role.role_name == "risk_management_agent")
-    assert frozen_risk.analyst_atom_outcomes[-1].model_dump() == {
-        "function": "structure_shape",
+    frozen_role = next(item for item in summary.tool_run_artifact.audited_findings if item.role_name == DISPATCHING_ROLE)
+    assert frozen_role.analyst_atom_outcomes[-1].model_dump() == {
+        "function": "range_context",
         "claim_type": "evidential",
         "outcome_code": "no_facts_number",
     }
@@ -3427,34 +3769,33 @@ def test_p36_n4_failed_required_atom_persists_its_closed_failure_signal_without_
 
 
 def test_p36_n4_required_atom_failure_freezes_its_closed_code_without_atom_text() -> None:
-    atoms = _n4_atoms_for_role("risk_management_agent", 8)
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
+
+    broken_function = sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS[DISPATCHING_ROLE])[0]
+    atoms = _n4_atoms_for_role(DISPATCHING_ROLE, 8)
     failed_payload = json.dumps(
         {
             "atoms": [
                 {
                     "function": atom.function,
                     "claim_type": atom.claim_type,
-                    "text": "the saved scope contains 4 elements" if atom.function == "scope_coverage" else atom.text,
+                    "text": "the saved scope contains 4 elements" if atom.function == broken_function else atom.text,
                 }
                 for atom in atoms
             ]
         }
     )
-    provider = _P36RiskLoopProvider(note_sequence=(failed_payload, failed_payload))
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, note_sequence=(failed_payload, failed_payload))
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
 
-    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
-    assert risk.analysis_status == "withheld_by_review"
-    assert risk.analyst_note_failure_code == "no_facts_number"
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "withheld_by_review"
+    assert role.analyst_note_failure_code == "no_facts_number"
     assert "saved scope contains" not in summary.model_dump_json()
+    assert len(_p36_calls_for(provider)) == 3
     assert summary.tool_run_artifact is not None
-    frozen_risk = next(role for role in summary.tool_run_artifact.audited_findings if role.role_name == "risk_management_agent")
-    assert frozen_risk.analyst_note_failure_code == "no_facts_number"
+    frozen_role = next(item for item in summary.tool_run_artifact.audited_findings if item.role_name == DISPATCHING_ROLE)
+    assert frozen_role.analyst_note_failure_code == "no_facts_number"
 
 
 @pytest.mark.parametrize(
@@ -3466,8 +3807,10 @@ def test_p36_n4_required_atom_failure_freezes_its_closed_code_without_atom_text(
 def test_p36_n4_required_atom_failures_recover_or_freeze_without_model_text(
     failure_kind: str,
 ) -> None:
-    required = tuple(sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS["risk_management_agent"]))
-    atoms = list(_n4_atoms_for_role("risk_management_agent", 8))
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
+
+    required = tuple(sorted(runner.N4_REQUIRED_ROLE_FUNCTIONS[DISPATCHING_ROLE]))
+    atoms = list(_n4_atoms_for_role(DISPATCHING_ROLE, 8))
     bad_atom = AnalystAtom(
         function=required[0],
         claim_type="evidential",
@@ -3487,20 +3830,16 @@ def test_p36_n4_required_atom_failures_recover_or_freeze_without_model_text(
             ]
         }
     )
-    provider = _P36RiskLoopProvider(note_sequence=(failed_payload, failed_payload))
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, note_sequence=(failed_payload, failed_payload))
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
 
-    risk = next(role for role in summary.role_summaries if role.role_name == "risk_management_agent")
-    assert risk.analysis_status == "withheld_by_review"
-    assert risk.live_report_markdown is None
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "withheld_by_review"
+    assert role.live_report_markdown is None
+    assert len(_p36_calls_for(provider)) == 3
     assert summary.tool_run_artifact is not None
-    frozen_risk = next(role for role in summary.tool_run_artifact.audited_findings if role.role_name == "risk_management_agent")
-    assert expected_outcome in tuple(item.model_dump() for item in frozen_risk.analyst_atom_outcomes)
+    frozen_role = next(item for item in summary.tool_run_artifact.audited_findings if item.role_name == DISPATCHING_ROLE)
+    assert expected_outcome in tuple(item.model_dump() for item in frozen_role.analyst_atom_outcomes)
     assert bad_atom.text not in summary.model_dump_json()
 
 
@@ -3938,6 +4277,855 @@ def test_the_event_window_row_reaches_the_reader_with_its_event_date() -> None:
     assert not any(build_date in row for row in rows), rows
 
 
+# --- fetch-turn preparation: reviewed, INACTIVE, and pinned as inactive --------
+
+_ACTIVATION_PENDING = "v5 activation: requires SavedN4RoleEvidenceBasisRead (Codex C)"
+
+
+def _contract_text(request) -> str:
+    return " ".join(message.content for message in request.messages)
+
+
+def _public_request(role_name: str, *, iteration: int, role_results=()):
+    return runner._p36_public_provider_request(
+        role_name,
+        role_results,
+        evidence_refs=("trade_intent_summary",),
+        provider=_P36PublicLoopProvider(),
+        iteration=iteration,
+    )
+
+
+def _risk_request(*, iteration: int, role_results=()):
+    return runner._p36_risk_provider_request(
+        role_results,
+        evidence_refs=("trade_intent_summary",),
+        provider=_P36RiskLoopProvider(note_sequence=("{}",)),
+        iteration=iteration,
+    )
+
+
+def test_every_live_request_still_advertises_both_response_forms() -> None:
+    """The load-bearing test of this checkpoint: nothing was activated.
+
+    An earlier revision wired the fetch requirement into these three builders and
+    Codex B refused it. The backend directory is volume-mounted into the running
+    container, so a builder left switched here is a builder switched on the next
+    live run -- the refused behaviour would ship without a commit.
+    """
+
+    requests = [
+        _risk_request(iteration=1),
+        _risk_request(iteration=runner.P36_RISK_MAX_PROVIDER_CALLS),
+        runner._p36_pm_provider_request((), (), provider=_P36PmLoopProvider(), iteration=1),
+    ]
+    requests.extend(
+        _public_request(role_name, iteration=iteration)
+        for role_name in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS
+        for iteration in (1, runner.P36_PUBLIC_MAX_PROVIDER_CALLS)
+    )
+
+    for request in requests:
+        contract = _contract_text(request)
+        assert "Return either JSON object" in contract, request.request_id
+        assert "Do not return an AnalystNote on this turn" not in contract, request.request_id
+        assert "Do not return a PmSynthesis on this turn" not in contract, request.request_id
+
+
+def test_every_live_request_still_advertises_the_unfiltered_manifest() -> None:
+    """The filtered helper exists and no live path uses it.
+
+    Advertising the filtered set is part of the refused change, not part of this
+    one: it alters what the model is offered, which is exactly what must not move
+    before the basis carrier exists.
+    """
+
+    for role_name, declared in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS.items():
+        contract = _contract_text(_public_request(role_name, iteration=1))
+        for tool_id in declared:
+            assert repr(tool_id) in contract, f"{role_name} stopped advertising {tool_id}"
+
+
+def test_the_authorized_fetchable_sets_are_exactly_these() -> None:
+    """Pinned values AND the reason for them, so a drift shows which half moved."""
+
+    assert runner.p36_authorized_fetchable_calculation_ids("technical_analyst") == (
+        "C6", "C7", "C8", "C9", "C10", "C15",
+    )
+    assert runner.p36_authorized_fetchable_calculation_ids("fundamentals_analyst") == ("C15",)
+    assert runner.p36_authorized_fetchable_calculation_ids("news_analyst") == ("C14", "C15")
+
+    # Derived independently of the literals above: every id kept is authorized for
+    # its role and not dormant, and every id dropped fails one of those two.
+    registry = default_tool_registry()
+    for role_name, declared in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS.items():
+        kept = set(runner.p36_authorized_fetchable_calculation_ids(role_name))
+        for tool_id, tool_name in declared.items():
+            entry = registry.get(tool_name)
+            eligible = (
+                entry is not None
+                and entry.allows_role(role_name)
+                and tool_name not in runner.P36_PUBLIC_DORMANT_CALC_TOOLS
+            )
+            assert (tool_id in kept) is eligible, f"{role_name}/{tool_id}"
+
+
+def test_the_filter_drops_only_source_rights_dormancy_today() -> None:
+    """Technical is unchanged, so the filter is not a blanket narrowing.
+
+    Fundamentals loses two of three and news one of three -- exactly the dormant
+    calculations, and exactly the ids whose prompts describe them as the role's job.
+    """
+
+    for role_name, declared in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS.items():
+        dropped = {
+            tool_name
+            for tool_id, tool_name in declared.items()
+            if tool_id not in runner.p36_authorized_fetchable_calculation_ids(role_name)
+        }
+        assert dropped <= set(runner.P36_PUBLIC_DORMANT_CALC_TOOLS), role_name
+
+    assert runner.p36_authorized_fetchable_calculation_ids("technical_analyst") == tuple(
+        runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS["technical_analyst"]
+    )
+
+
+def test_the_turn_predicate_holds_its_two_surviving_conditions() -> None:
+    """Unwired, so this pins the shape rather than any behaviour.
+
+    The third condition -- a refused result releasing the requirement -- is
+    SUPERSEDED by Codex B and is deliberately not asserted here. Reactivating this
+    function as written would reinstate it.
+    """
+
+    assert not runner.p36_requires_calculation_turn(
+        fetchable_calculation_ids=("C6",), role_results=(), iteration=3, max_provider_calls=3
+    ), "the last call refuses tool requests; demanding a fetch there deadlocks the role"
+    assert not runner.p36_requires_calculation_turn(
+        fetchable_calculation_ids=(), role_results=(), iteration=1, max_provider_calls=3
+    ), "a role with nothing fetchable must still be able to write"
+    assert runner.p36_requires_calculation_turn(
+        fetchable_calculation_ids=("C6",), role_results=(), iteration=1, max_provider_calls=3
+    )
+
+
+def test_the_readable_prompt_vocabulary_covers_every_frozen_version() -> None:
+    """Append-only. An artifact is immutable, so a version dropped from the
+    vocabulary makes a real saved report unreadable with no way to re-mint it.
+    """
+
+    from app.services.agent_team.auditing import v3_value_gates as gates
+
+    assert gates.P36_ROLE_PROMPT_VERSION in gates.P36_ROLE_PROMPT_VERSIONS
+    assert gates.P36_PM_PROMPT_VERSION in gates.P36_PM_PROMPT_VERSIONS
+    assert {
+        "p36-role-analysis-v1",
+        "p36-role-analysis-v2",
+        "p36-role-analysis-v3",
+        "p36-role-analysis-v4",
+    } <= gates.P36_ROLE_PROMPT_VERSIONS
+
+
+def _frozen_gate_artifact(*, risk_prompt_version: str, markdown: str, role_results):
+    """A duck-typed frozen artifact. validate_frozen_artifact_gate_set reads it
+    entirely through getattr, so this exercises the real selection.
+    """
+
+    from types import SimpleNamespace
+
+    from app.services.agent_team.auditing import v3_value_gates as gates
+
+    return SimpleNamespace(
+        artifact_schema_version=gates.P36_ARTIFACT_SCHEMA_VERSION,
+        tool_results=role_results,
+        provider_runs=(
+            SimpleNamespace(role_name="risk_management_agent", prompt_version=risk_prompt_version),
+        ),
+        audited_findings=(
+            SimpleNamespace(role_name="risk_management_agent", live_report_markdown=markdown),
+        ),
+        pm_synthesis=None,
+    )
+
+
+@pytest.mark.parametrize(
+    "risk_prompt_version",
+    ("p36-role-analysis-v3", "p36-role-analysis-v4", "p36-role-analysis-v5"),
+)
+def test_a_historical_risk_section_still_reads_back(risk_prompt_version: str) -> None:
+    """The go/no-go for selecting risk by role instead of by version.
+
+    If a risk section frozen under an older prompt version cannot pass today's risk
+    validator, the validators are not version-tolerant and the whole approach is
+    wrong. It passes: a valid section reads back under every readable version.
+    """
+
+    from app.services.agent_team.auditing.v3_value_gates import validate_frozen_artifact_gate_set
+
+    results = _p36_risk_gate_results()
+    artifact = _frozen_gate_artifact(
+        risk_prompt_version=risk_prompt_version,
+        markdown=_p36_risk_section(include_values=True),
+        role_results=results,
+    )
+
+    validate_frozen_artifact_gate_set(artifact)
+
+
+@pytest.mark.parametrize(
+    "risk_prompt_version",
+    ("p36-role-analysis-v3", "p36-role-analysis-v4", "p36-role-analysis-v5"),
+)
+def test_the_risk_validator_runs_whatever_version_froze_the_section(
+    risk_prompt_version: str,
+) -> None:
+    """The downgrade this closes, pinned as a rejection rather than an argument.
+
+    Comparing a frozen run's prompt_version against the CURRENT constant meant each
+    bump silently moved the previous version's risk sections onto the generic
+    value-bearing validator. Measured before the change: this bare section read back
+    CLEAN under v3 and was rejected under v4 — same section, same results, different
+    validator, no error to notice. The public branch never had a version test, so
+    three of four roles were already revalidated across versions.
+    """
+
+    from app.services.agent_team.auditing.v3_value_gates import (
+        validate_frozen_artifact_gate_set,
+        validate_p36_risk_analysis_section,
+        validate_v3_value_bearing_markdown,
+    )
+
+    results = _p36_risk_gate_results()
+    bare = "#### Risk\n\nnothing."
+
+    # The premise: these two validators disagree about this section, so which one
+    # runs is observable rather than a matter of opinion.
+    assert validate_p36_risk_analysis_section(markdown=bare, role_results=results) is not None
+    assert validate_v3_value_bearing_markdown(markdown=bare, role_results=results) is None
+
+    with pytest.raises(ValueError):
+        validate_frozen_artifact_gate_set(
+            _frozen_gate_artifact(
+                risk_prompt_version=risk_prompt_version,
+                markdown=bare,
+                role_results=results,
+            )
+        )
+
+
+def test_every_frozen_result_appears_exactly_once_and_keeps_its_order() -> None:
+    """The registrar's observable contract.
+
+    Loop results are now REGISTERED rather than extended onto the artifact, so
+    every result carries an artifact-local index the basis seam can point at. That
+    must not change what the artifact holds: same objects, same order, each exactly
+    once. Identity keying is what makes "exactly once" safe -- two calculations can
+    be field-identical, and a value key would collapse them onto one index.
+    """
+
+    evidence = _public_calculation_evidence(
+        include_eod=True, include_statement_prior=True, include_macro_prior=True
+    )
+    state = runner.run_tool_mediated_agent_team(
+        evidence,
+        registry=default_tool_registry(),
+        llm_provider=_P36GateSurvivalLoopProvider(),
+        p36_risk_live_enabled=True,
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+        report_generated_at=datetime(2026, 7, 20, tzinfo=UTC),
+    )
+
+    identities = [id(result) for result in state.tool_results]
+    assert len(identities) == len(set(identities)), "a result was registered twice"
+
+    # Field-identical results are common -- the same refusal carrier for two roles,
+    # the same unavailable envelope twice. They must stay distinct entries.
+    assert len(state.tool_results) >= len({
+        (r.tool_name, r.role_name, r.status, r.contract_version) for r in state.tool_results
+    })
+
+
+class _P36TotalOutageProvider:
+    """Every call fails. Nothing the model does can reach the figures section."""
+
+    provider_name = "p36-total-outage-fake"
+    model = "p36-total-outage-model"
+
+    def complete(self, request):
+        return LLMProviderResponse(
+            request_id=request.request_id, role_name=request.role_name,
+            status="provider_unavailable", provider=self.provider_name, model=self.model,
+            prompt_version=request.prompt_version, content_markdown=None, is_mock=True,
+            finish_reason="stop",
+        )
+
+
+def _figures_shape(summary) -> tuple[int, int, int]:
+    artifact = summary.tool_run_artifact
+    assert artifact is not None
+    figures = summary.deterministic_figures
+    assert figures is not None
+    calc_envelopes = sum(1 for r in artifact.tool_results if r.tool_name.startswith("calc_"))
+    return calc_envelopes, figures.figure_row_count, figures.contributing_tool_result_count
+
+
+def _seeded_summary(**kwargs):
+    return build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(
+            include_eod=True, include_statement_prior=True, include_macro_prior=True
+        ),
+        registry=default_tool_registry(),
+        report_generated_at=datetime(2026, 7, 20, tzinfo=UTC),
+        **kwargs,
+    )
+
+
+def test_the_deterministic_path_keeps_its_figures_shape() -> None:
+    assert _figures_shape(_seeded_summary()) == (19, 74, 14)
+
+
+def test_a_p36_live_path_freezes_the_same_figures() -> None:
+    """Seeded before any provider request exists, so the section is identical."""
+
+    live = _seeded_summary(
+        llm_provider=_P36GateSurvivalLoopProvider(),
+        p36_risk_live_enabled=True,
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+    deterministic_rows, live_rows = _figures_shape(_seeded_summary())[1], _figures_shape(live)[1]
+    assert live_rows == deterministic_rows == 74
+
+
+def test_a_total_provider_outage_cannot_remove_the_figures() -> None:
+    """P36-CALC-FIX-1, closed. The figures used to depend on provider outcome:
+    with no prefix on live lanes, a model-requested tool call was the only source
+    of a calculation, so an outage produced 0 calculations and 0 figures.
+    """
+
+    outage = _seeded_summary(
+        llm_provider=_P36TotalOutageProvider(),
+        p36_risk_live_enabled=True,
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+    envelopes, rows, contributors = _figures_shape(outage)
+    assert (envelopes, rows, contributors) == (19, 74, 14)
+
+
+def test_the_legacy_live_lane_still_receives_no_prefix() -> None:
+    """Legacy freezes legacy prompt versions; seeding it would force every legacy
+    report onto the P36 contract. That exclusion is preserved exactly.
+    """
+
+    legacy = _seeded_summary(
+        llm_provider=_P36GateSurvivalLoopProvider(), live_provider_enabled=True
+    )
+    artifact = legacy.tool_run_artifact
+    # Unconditional. Guarding on the artifact meant losing it entirely satisfied
+    # the test -- a run that froze nothing would have "proved" the exclusion.
+    assert artifact is not None
+    assert artifact.tool_results
+    assert not any(r.tool_name.startswith("calc_") for r in artifact.tool_results)
+
+
+class _P36NoteOnlyProvider:
+    """Never fetches. Whatever a role is served, it was served by seeding."""
+
+    provider_name = "p36-note-only-fake"
+    model = "p36-note-only-model"
+
+    def complete(self, request):
+        atoms = _n4_atoms_for_role(request.role_name, 13)
+        content = json.dumps(
+            {"atoms": [{"function": a.function, "claim_type": a.claim_type, "text": a.text} for a in atoms]}
+        )
+        return LLMProviderResponse(
+            request_id=request.request_id, role_name=request.role_name, status="ok",
+            provider=self.provider_name, model=self.model, prompt_version=request.prompt_version,
+            content_markdown=content, is_mock=True, finish_reason="stop",
+        )
+
+
+def test_each_enabled_analyst_is_served_exactly_its_reviewed_prefix_subset() -> None:
+    """EXACT equality per role, against the reviewed manifest.
+
+    The earlier version proved only that every pointer resolved to the same role
+    and that some calculation existed somewhere -- it would have passed with one
+    analyst served nothing, or served half its subset. The provider here never
+    fetches, so whatever a role holds was put there by seeding and can be compared
+    to the manifest directly.
+    """
+
+    from app.services.agent_team.orchestration.calculation_prefix import (
+        p36_reviewed_calculation_invocations,
+    )
+
+    artifact = _seeded_summary(
+        llm_provider=_P36NoteOnlyProvider(),
+        p36_public_live_enabled=True,
+    ).tool_run_artifact
+    assert artifact is not None
+    results = tuple(artifact.tool_results)
+
+    expected_by_role: dict[str, set[str]] = {}
+    for invocation in p36_reviewed_calculation_invocations():
+        expected_by_role.setdefault(invocation.role_name, set()).add(invocation.tool_name)
+
+    checked = 0
+    for finding_set in artifact.audited_findings:
+        role_name = finding_set.role_name
+        if role_name not in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS:
+            continue
+        basis = finding_set.evidence_basis
+        assert basis is not None, role_name
+        indices = basis.served_tool_result_indices
+        assert len(indices) == len(set(indices)), role_name
+        served_calcs = {
+            results[index].tool_name
+            for index in indices
+            if results[index].tool_name.startswith("calc_")
+        }
+        assert served_calcs == expected_by_role[role_name], (role_name, served_calcs)
+        checked += 1
+    assert checked == len(runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS), checked
+
+
+def test_a_served_prefix_result_keeps_the_index_it_was_registered_at() -> None:
+    """The SAME objects, located by identity.
+
+    The earlier version passed calculation_prefix=None, so it proved only that
+    unrelated results had distinct Python ids. This builds one explicit prefix,
+    hands that exact tuple to the run, and finds each object again with `is`.
+
+    If seeding reconstructed equal results instead of reusing these, the basis
+    would point at one object while the artifact froze another -- two answers to
+    which result grounded a claim.
+    """
+
+    from app.services.agent_team.orchestration.calculation_prefix import (
+        build_p36_calculation_prefix,
+    )
+
+    evidence = _public_calculation_evidence(
+        include_eod=True, include_statement_prior=True, include_macro_prior=True
+    )
+    prefix = build_p36_calculation_prefix(evidence, registry=default_tool_registry())
+    assert prefix
+
+    state = runner.run_tool_mediated_agent_team(
+        evidence,
+        registry=default_tool_registry(),
+        llm_provider=_P36NoteOnlyProvider(),
+        p36_public_live_enabled=True,
+        report_generated_at=datetime(2026, 7, 20, tzinfo=UTC),
+        calculation_prefix=prefix,
+    )
+
+    index_of: dict[int, int] = {}
+    for prefix_result in prefix:
+        occurrences = [
+            index for index, result in enumerate(state.tool_results) if result is prefix_result
+        ]
+        assert len(occurrences) == 1, (prefix_result.tool_name, len(occurrences))
+        index_of[id(prefix_result)] = occurrences[0]
+
+    enabled = set(runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS)
+    checked = 0
+    for finding_set in state.audited_findings:
+        if finding_set.role_name not in enabled:
+            continue
+        basis = finding_set.evidence_basis
+        assert basis is not None, finding_set.role_name
+        for prefix_result in prefix:
+            if prefix_result.role_name != finding_set.role_name:
+                continue
+            assert index_of[id(prefix_result)] in basis.served_tool_result_indices, (
+                finding_set.role_name,
+                prefix_result.tool_name,
+            )
+            checked += 1
+    assert checked, "no role-bound prefix object was checked against a basis"
+
+
+def test_a_disabled_analyst_is_not_served_its_prefix_subset() -> None:
+    """Risk's lane is off here, so its prefix results are frozen for provenance and
+    served to nobody -- present in tool_results, absent from every served subset.
+    """
+
+    artifact = _seeded_summary(
+        llm_provider=_P36GateSurvivalLoopProvider(),
+        p36_public_live_enabled=True,
+    ).tool_run_artifact
+    assert artifact is not None
+    results = tuple(artifact.tool_results)
+
+    assert any(
+        r.role_name == "risk_management_agent" and r.tool_name.startswith("calc_") for r in results
+    ), "risk prefix results must still be frozen for provenance"
+    for finding_set in artifact.audited_findings:
+        basis = finding_set.evidence_basis
+        if basis is None:
+            continue
+        for index in basis.served_tool_result_indices:
+            assert results[index].role_name != "risk_management_agent"
+
+
+class _P36BasisExitProvider:
+    """Fetch on turn one, then produce one chosen terminal condition."""
+
+    provider_name = "p36-basis-exit-fake"
+    model = "p36-basis-exit-model"
+
+    def __init__(self, *, exit_kind: str) -> None:
+        self.exit_kind = exit_kind
+        self.calls: list[str] = []
+
+    def complete(self, request):
+        self.calls.append(request.role_name)
+        first = self.calls.count(request.role_name) == 1
+        if first:
+            ids = runner.p36_authorized_fetchable_calculation_ids(request.role_name)
+            return self._ok(request, json.dumps({"tool_requests": [{"tool_id": i, "args": {}} for i in ids]}))
+        if self.exit_kind == "provider_unavailable":
+            return LLMProviderResponse(
+                request_id=request.request_id, role_name=request.role_name,
+                status="provider_unavailable", provider=self.provider_name, model=self.model,
+                prompt_version=request.prompt_version, content_markdown=None, is_mock=True,
+                finish_reason="stop",
+            )
+        if self.exit_kind == "incomplete_response":
+            return LLMProviderResponse(
+                request_id=request.request_id, role_name=request.role_name, status="ok",
+                provider=self.provider_name, model=self.model, prompt_version=request.prompt_version,
+                content_markdown="{", is_mock=True, finish_reason="length",
+            )
+        if self.exit_kind == "timeout":
+            raise TimeoutError
+        if self.exit_kind == "invalid_response":
+            raise ValueError("invalid")
+        if self.exit_kind == "note_unparseable":
+            return self._ok(request, "not json at all")
+        if self.exit_kind == "fact_contract":
+            atoms = _n4_atoms_for_role(request.role_name, 13)
+            payload = {"atoms": [
+                {"function": a.function, "claim_type": a.claim_type, "text": a.text,
+                 "fact_references": ["not a reference"]}
+                for a in atoms
+            ]}
+            return self._ok(request, json.dumps(payload))
+        if self.exit_kind == "repeated_refusal":
+            return self._ok(request, json.dumps({"tool_requests": [{"tool_id": "NOPE", "args": {}}]}))
+        raise AssertionError(f"unmapped exit kind {self.exit_kind}")
+
+    def _ok(self, request, content: str):
+        return LLMProviderResponse(
+            request_id=request.request_id, role_name=request.role_name, status="ok",
+            provider=self.provider_name, model=self.model, prompt_version=request.prompt_version,
+            content_markdown=content, is_mock=True, finish_reason="stop",
+        )
+
+
+@pytest.mark.parametrize(
+    "exit_kind",
+    (
+        "provider_unavailable",
+        "incomplete_response",
+        "timeout",
+        "invalid_response",
+        "note_unparseable",
+        "fact_contract",
+        "repeated_refusal",
+    ),
+)
+def test_every_terminal_exit_after_a_basis_carries_it(exit_kind: str) -> None:
+    """One helper, so a return added later cannot forget the carrier.
+
+    Each of these exits returns a different finding set from a different place in
+    the loop. Before the helper, the basis survived only the accepted path and the
+    pre-dispatch no_evidence path; every other way out froze a role finding with no
+    record of what it had been served.
+    """
+
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(
+            include_eod=True, include_statement_prior=True, include_macro_prior=True
+        ),
+        registry=default_tool_registry(),
+        report_generated_at=datetime(2026, 7, 20, tzinfo=UTC),
+        llm_provider=_P36BasisExitProvider(exit_kind=exit_kind),
+        p36_public_live_enabled=True,
+    )
+
+    artifact = summary.tool_run_artifact
+    assert artifact is not None
+    public = [
+        item
+        for item in artifact.audited_findings
+        if item.role_name in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS
+    ]
+    assert public, "no public role ran; this test would prove nothing"
+    for finding_set in public:
+        assert finding_set.evidence_basis is not None, (exit_kind, finding_set.role_name)
+        assert finding_set.evidence_basis.role_name == finding_set.role_name
+
+
+@pytest.mark.parametrize(
+    "exit_kind",
+    (
+        "provider_unavailable",
+        "incomplete_response",
+        "timeout",
+        "invalid_response",
+        "note_unparseable",
+        "fact_contract",
+        "repeated_refusal",
+    ),
+)
+def test_every_risk_terminal_exit_after_a_basis_carries_it(
+    exit_kind: str,
+    p36_future_dated_risk,
+) -> None:
+    """A. The risk loop's own _final helper, on the future-contract fixture.
+
+    The public sibling above proves the public loop's helper. Risk got the same
+    helper when its loop was threaded, and an unexercised helper is an unproven
+    one -- so the same seven exits are driven through the risk lane, where they
+    are reachable only once a dated anchor exists.
+    """
+
+    provider = _P36BasisExitProvider(exit_kind=exit_kind)
+    summary = build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(
+            include_eod=True, include_statement_prior=True, include_macro_prior=True
+        ),
+        registry=default_tool_registry(),
+        report_generated_at=datetime(2026, 7, 20, tzinfo=UTC),
+        llm_provider=provider,
+        p36_risk_live_enabled=True,
+    )
+
+    assert summary.tool_run_artifact is not None
+    # Non-vacuity: the exit was REACHED, not skipped by a role that never spoke.
+    assert provider.calls.count("risk_management_agent") >= 1
+    frozen_risk = next(
+        item
+        for item in summary.tool_run_artifact.audited_findings
+        if item.role_name == "risk_management_agent"
+    )
+    assert frozen_risk.evidence_basis is not None, exit_kind
+    assert frozen_risk.evidence_basis.role_name == "risk_management_agent"
+
+
+def _basis_run():
+    return build_tool_mediated_agent_team_summary(
+        _public_calculation_evidence(
+            include_eod=True, include_statement_prior=True, include_macro_prior=True
+        ),
+        registry=default_tool_registry(),
+        report_generated_at=datetime(2026, 7, 20, tzinfo=UTC),
+        llm_provider=_P36GateSurvivalLoopProvider(),
+        p36_risk_live_enabled=True,
+        p36_public_live_enabled=True,
+        p36_pm_live_enabled=True,
+    )
+
+
+def test_every_new_path_finding_set_freezes_its_basis() -> None:
+    """The carrier survives BOTH field-by-field rebuilds.
+
+    The auditor rebuild and the fundamentals-floor copy each list their fields, so
+    a new carrier is dropped unless it is named. This is the third carrier to meet
+    that rule and the second to be caught by it.
+    """
+
+    artifact = _basis_run().tool_run_artifact
+    assert artifact is not None
+    by_role = {item.role_name: item for item in artifact.audited_findings}
+
+    for role_name in ("technical_analyst", "fundamentals_analyst", "news_analyst"):
+        basis = by_role[role_name].evidence_basis
+        assert basis is not None, role_name
+        assert basis.role_name == role_name
+        assert basis.served_tool_result_indices, role_name
+        assert set(basis.required_functions) <= set(basis.eligible_functions)
+
+
+def test_a_frozen_basis_points_only_at_results_its_own_role_was_served() -> None:
+    """Computed-but-unserved results cannot enter the served subset.
+
+    Every index must resolve to a result belonging to that role. A calculation the
+    review computed for someone else, or computed and served to nobody, has no way
+    into this tuple -- it is built from the role_results that composed the request.
+    """
+
+    artifact = _basis_run().tool_run_artifact
+    assert artifact is not None
+    results = tuple(artifact.tool_results)
+
+    for finding_set in artifact.audited_findings:
+        basis = finding_set.evidence_basis
+        if basis is None:
+            continue
+        for index in basis.served_tool_result_indices:
+            assert results[index].role_name == finding_set.role_name
+        served = {results[index].tool_name for index in basis.served_tool_result_indices}
+        computed_for_role = {
+            result.tool_name for result in results if result.role_name == finding_set.role_name
+        }
+        assert served <= computed_for_role
+
+
+def test_a_dormant_calculation_never_becomes_eligible() -> None:
+    """C11-C13 are dark on source rights, and the basis must not launder that.
+
+    They are skipped before offerability is even consulted, so no amount of
+    available-looking payload can make one a required function.
+    """
+
+    from app.services.agent_team.dormant_rights import P36_DORMANT_RIGHTS_POLICY
+    from app.services.agent_team.n4_basis import _N4_FUNCTION_ANCHORS
+
+    artifact = _basis_run().tool_run_artifact
+    assert artifact is not None
+    results = tuple(artifact.tool_results)
+
+    # Per (role, function). A function name is not dormant on its own: news
+    # anchors `verification` on calc_event_window, which is live, while
+    # fundamentals anchors the same name on calc_period_change, which is not.
+    dormant_pairs = {
+        (role, function)
+        for (role, function), (tool_name, _anchor) in _N4_FUNCTION_ANCHORS.items()
+        if tool_name in P36_DORMANT_RIGHTS_POLICY
+    }
+    assert dormant_pairs, "no dormant-anchored function; this test would prove nothing"
+    for finding_set in artifact.audited_findings:
+        basis = finding_set.evidence_basis
+        if basis is None:
+            continue
+        for function in basis.eligible_functions:
+            assert (finding_set.role_name, function) not in dormant_pairs, (
+                finding_set.role_name,
+                function,
+            )
+
+    for result in results:
+        if result.tool_name in P36_DORMANT_RIGHTS_POLICY:
+            assert result.availability == "not_available", result.tool_name
+            assert result.contract_version == "p36_calc_envelope_v2", result.tool_name
+            assert not result.summary_payload.get("value_labels"), result.tool_name
+
+
+def test_a_historical_finding_set_without_a_basis_still_reads() -> None:
+    """Additive and historical-safe: omission reads as None and is never filled."""
+
+    from app.schemas.reports import SavedToolMediatedRoleFindingSetRead
+
+    historical = SavedToolMediatedRoleFindingSetRead.model_validate(
+        {
+            "role_name": "technical_analyst",
+            "role_status": "completed",
+            "findings": (),
+            "warning_codes": (),
+        }
+    )
+    assert historical.evidence_basis is None
+
+
+def test_v5_is_readable_before_it_is_ever_emitted() -> None:
+    """Readable ahead of emission, and that order is the point.
+
+    Adding v5 to the readable set AFTER activation would leave a window in which a
+    freshly minted report could not be read back. Adding it before costs nothing:
+    no artifact carries it yet, and the reader is ready when one does.
+    """
+
+    from app.services.agent_team.auditing import v3_value_gates as gates
+
+    assert "p36-role-analysis-v5" in gates.P36_ROLE_PROMPT_VERSIONS
+    assert gates.P36_ROLE_PROMPT_VERSION != "p36-role-analysis-v5", (
+        "emission must not advance to v5 until the reviewed v5 prompt sentence lands"
+    )
+
+
+def test_the_deterministic_figures_carrier_names_the_tuple_it_receives() -> None:
+    """The parameter was called calculation_prefix and never held one.
+
+    Its single caller passes the whole-run result tuple, and on live lanes no
+    prefix is built at all, so `calc_at_v2=0` read as "the prefix was empty" rather
+    than "no role requested a calculation". Counts are unchanged; only the name and
+    the docstring are.
+    """
+
+    import inspect
+
+    signature = inspect.signature(runner._p36_deterministic_figures_carrier)
+    assert tuple(signature.parameters) == ("run_tool_results",)
+    assert "calculation_prefix" not in (runner._p36_deterministic_figures_carrier.__doc__ or "").split("\n")[0]
+
+
+def test_the_runtime_still_emits_v4_and_pm_v1() -> None:
+    """The vocabulary is what is READABLE; these are what is EMITTED, and this
+    checkpoint moves neither.
+    """
+
+    from app.services.agent_team.auditing import v3_value_gates as gates
+
+    assert gates.P36_ROLE_PROMPT_VERSION == "p36-role-analysis-v4"
+    assert gates.P36_PM_PROMPT_VERSION == "p36-pm-synthesis-v1"
+    assert _risk_request(iteration=1).prompt_version == "p36-role-analysis-v4"
+    for role_name in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS:
+        assert _public_request(role_name, iteration=1).prompt_version == "p36-role-analysis-v4"
+    pm = runner._p36_pm_provider_request((), (), provider=_P36PmLoopProvider(), iteration=1)
+    assert pm.prompt_version == "p36-pm-synthesis-v1"
+
+
+@pytest.mark.skip(reason=_ACTIVATION_PENDING)
+def test_activation_the_first_turn_offers_only_the_fetch_form() -> None:
+    """Scaffolding. Passes only after the basis carrier exists and the builders are
+    wired against it -- left skipped rather than weakened to go green now.
+    """
+
+    assert "Do not return an AnalystNote on this turn" in _contract_text(_risk_request(iteration=1))
+    for role_name in runner.P36_PUBLIC_ROLE_CALC_TOOL_IDS:
+        assert "Do not return an AnalystNote on this turn" in _contract_text(
+            _public_request(role_name, iteration=1)
+        ), role_name
+
+
+@pytest.mark.skip(reason=_ACTIVATION_PENDING)
+def test_activation_the_last_turn_still_offers_the_note_form() -> None:
+    """Scaffolding for the deadlock guard."""
+
+    assert "Return either JSON object" in _contract_text(
+        _risk_request(iteration=runner.P36_RISK_MAX_PROVIDER_CALLS)
+    )
+
+
+@pytest.mark.skip(reason=_ACTIVATION_PENDING)
+def test_activation_advertises_only_the_authorized_fetchable_manifest() -> None:
+    """Scaffolding for the :1816/:1822 composition Codex B caught: filtering the
+    requirement while advertising the whole manifest forces fundamentals to ask for
+    a dormant calculation.
+    """
+
+    contract = _contract_text(_public_request("fundamentals_analyst", iteration=1))
+    assert repr("C15") in contract
+    assert repr("C11") not in contract
+    assert repr("C12") not in contract
+
+
+@pytest.mark.skip(reason=_ACTIVATION_PENDING)
+def test_activation_an_empty_offerable_basis_terminates_as_no_evidence() -> None:
+    """Scaffolding for Codex B's boundary: a refused, dormant or unavailable result
+    neither releases the grounding requirement nor creates an eligible function, and
+    an empty basis ends the role rather than spending a turn on status prose.
+    """
+
+    raise AssertionError("requires the basis carrier; asserted at activation")
+
+
 def test_p36_track2_risk_prompt_does_not_advertise_args_the_pin_rejects() -> None:
     """Prompt/pin parity: the contract must not invite an argument the backend
     then rejects. Before the pin, the prompt offered a three-value
@@ -4365,24 +5553,23 @@ def test_p36_track2_presence_classes_match_real_calculation_emission(row_count: 
 
 
 def test_p36_m2_reasks_with_static_instruction_without_echoing_failed_note() -> None:
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
+
     provider = _P36RiskLoopProvider(
+        role_name=DISPATCHING_ROLE,
         note_sequence=(
             "not strict json",
             json.dumps(_p36_k3_note()),
-        )
+        ),
     )
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 21, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 21, tzinfo=UTC))
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.analysis_status == "accepted"
-    assert risk.analyst_note_failure_code is None
-    assert len(provider.calls) == 3
-    recovery_messages = provider.calls[2].messages
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "accepted"
+    assert role.analyst_note_failure_code is None
+    calls = _p36_calls_for(provider)
+    assert len(calls) == 3
+    recovery_messages = calls[2].messages
     assert recovery_messages[-1].role == "user"
     assert recovery_messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS["note_unparseable"]
     assert "not strict json" not in recovery_messages[-1].content
@@ -4440,32 +5627,33 @@ def _p36_m2_recovery_failure_content(code: str) -> str:
     ),
 )
 def test_p36_n1_freezes_the_final_closed_analyst_note_failure_code(failure_code: str) -> None:
-    failed_note = _p36_m2_recovery_failure_content(failure_code)
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 22, tzinfo=UTC),
-        llm_provider=_P36RiskLoopProvider(note_sequence=(failed_note, failed_note)),
-        p36_risk_live_enabled=True,
-    )
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.analysis_status == "withheld_by_review"
-    assert risk.analyst_note_failure_code == failure_code
+    failed_note = _p36_m2_recovery_failure_content(failure_code)
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, note_sequence=(failed_note, failed_note))
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
+
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "withheld_by_review"
+    assert role.analyst_note_failure_code == failure_code
+    # Non-vacuity: the closed code came from two evaluated note turns after the
+    # fetch turn, not from a role that never dispatched.
+    assert len(_p36_calls_for(provider)) == 3
     assert summary.tool_run_artifact is not None
-    frozen_risk = next(
+    frozen_role = next(
         item
         for item in summary.tool_run_artifact.audited_findings
-        if item.role_name == "risk_management_agent"
+        if item.role_name == DISPATCHING_ROLE
     )
-    assert frozen_risk.analyst_note_failure_code == failure_code
+    assert frozen_role.analyst_note_failure_code == failure_code
 
     round_trip = SavedToolMediatedRunArtifactRead.model_validate(
         summary.tool_run_artifact.model_dump(mode="json")
     )
-    round_trip_risk = next(
-        item for item in round_trip.audited_findings if item.role_name == "risk_management_agent"
+    round_trip_role = next(
+        item for item in round_trip.audited_findings if item.role_name == DISPATCHING_ROLE
     )
-    assert round_trip_risk.analyst_note_failure_code == failure_code
+    assert round_trip_role.analyst_note_failure_code == failure_code
 
 
 @pytest.mark.parametrize(
@@ -4473,23 +5661,22 @@ def test_p36_n1_freezes_the_final_closed_analyst_note_failure_code(failure_code:
     tuple(code for code in runner._N4_RECOVERY_INSTRUCTIONS if code != "note_redundancy_floor"),
 )
 def test_p36_m2_each_closed_note_failure_reasks_once_with_its_static_instruction(failure_code: str) -> None:
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
+
     provider = _P36RiskLoopProvider(
+        role_name=DISPATCHING_ROLE,
         note_sequence=(
             _p36_m2_recovery_failure_content(failure_code),
             json.dumps(_p36_k3_note()),
-        )
+        ),
     )
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 21, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 21, tzinfo=UTC))
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.analysis_status == "accepted"
-    assert len(provider.calls) == 3
-    assert provider.calls[-1].messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS[failure_code]
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "accepted"
+    calls = _p36_calls_for(provider)
+    assert len(calls) == 3
+    assert calls[-1].messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS[failure_code]
 
 
 class _P36HealthFailureProvider:
@@ -4518,33 +5705,37 @@ class _P36HealthFailureProvider:
 
 @pytest.mark.parametrize("status", (None, "provider_auth_error", "provider_unavailable", "rate_limited", "quota_exceeded"))
 def test_p36_m2_provider_health_outcomes_never_trigger_note_reasks(status: str | None) -> None:
-    provider = _P36HealthFailureProvider(status)
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 21, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.analysis_status == "provider_unavailable"
-    assert len(provider.calls) == 1
+    provider = _P36HealthFailureProvider(status)
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 21, tzinfo=UTC))
+
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "provider_unavailable"
+    # ONE call for this role: a run-health outcome ends the loop where a note
+    # failure would have bought a re-ask.
+    assert len(_p36_calls_for(provider)) == 1
 
 
 class _P36TwoToolTurnsThenBadNoteProvider:
     provider_name = "p36-two-tool-turns"
     model = "p36-two-tool-turns-model"
 
-    def __init__(self) -> None:
+    def __init__(self, role_name: str = DISPATCHING_ROLE) -> None:
         self.calls = []
+        self.role_name = role_name
 
     def complete(self, request):
         self.calls.append(request)
-        content = (
-            json.dumps({"tool_requests": [{"tool_id": "C3", "args": {}}]})
-            if len(self.calls) < 3
-            else "not strict json"
-        )
+        turns = sum(item.role_name == request.role_name for item in self.calls)
+        if request.role_name != self.role_name:
+            content = _p36_bystander_content(request, turns)
+        else:
+            content = (
+                json.dumps({"tool_requests": [{"tool_id": P36_ANALYST_LOOP_TOOL_IDS[self.role_name][0], "args": {}}]})
+                if turns < 3
+                else "not strict json"
+            )
         return LLMProviderResponse(
             request_id=request.request_id,
             role_name=request.role_name,
@@ -4559,18 +5750,16 @@ class _P36TwoToolTurnsThenBadNoteProvider:
 
 
 def test_p36_m2_two_tool_request_turns_leave_no_reask_slot() -> None:
-    provider = _P36TwoToolTurnsThenBadNoteProvider()
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 21, tzinfo=UTC),
-        llm_provider=provider,
-        p36_risk_live_enabled=True,
-    )
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.analysis_status == "withheld_by_review"
-    assert len(provider.calls) == 3
-    assert len(provider.calls[-1].messages) == 2
+    provider = _P36TwoToolTurnsThenBadNoteProvider()
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 21, tzinfo=UTC))
+
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "withheld_by_review"
+    calls = _p36_calls_for(provider)
+    assert len(calls) == 3
+    assert len(calls[-1].messages) == 2
 
 
 def test_p36_m2_diagnostic_is_closed_codes_and_integers_only() -> None:
@@ -4612,20 +5801,19 @@ def test_p36_m2_diagnostic_normalizes_untrusted_role_and_provider_strings() -> N
 
 
 def test_p36_m2_length_finish_reason_uses_incomplete_status_only() -> None:
-    summary = build_tool_mediated_agent_team_summary(
-        _public_calculation_evidence(include_eod=True),
-        report_generated_at=datetime(2026, 7, 21, tzinfo=UTC),
-        llm_provider=_P36RiskLoopProvider(truncate=True),
-        p36_risk_live_enabled=True,
-    )
+    """D. Generic analyst behaviour, on a dispatching public analyst."""
 
-    risk = next(item for item in summary.role_summaries if item.role_name == "risk_management_agent")
-    assert risk.analysis_status == "note_incomplete_response"
-    assert "live_note_incomplete_response" in risk.warning_codes
+    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, truncate=True)
+    summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 21, tzinfo=UTC))
+
+    role = _p36_role_summary(summary)
+    assert role.analysis_status == "note_incomplete_response"
+    assert "live_note_incomplete_response" in role.warning_codes
+    assert _p36_calls_for(provider)
     rendered = _render_frozen_role_section(
         SavedAgentTeamRoleSummaryRead(
-            role_name="risk_management_agent",
-            display_name="Risk Manager",
+            role_name=DISPATCHING_ROLE,
+            display_name="Technical Analyst",
             role_status="completed",
             provider_status="ok",
             analysis_status="note_incomplete_response",
@@ -4723,7 +5911,12 @@ def test_p36_k3_runtime_matches_frozen_trade_intent_symbol_case_sensitively(
     symbol: str,
     expected_status: str,
     expected_warning: str | None,
+    p36_future_dated_risk,
 ) -> None:
+    """A. The frozen symbol comes from trade_intent_summary, a RISK-only tool, so
+    the subject cannot move to a public analyst. Future-contract fixture.
+    """
+
     note = _p36_k3_note()
     note["what_to_verify"][0] = f"Verify {symbol} evidence before relying on this section for the current review."
     provider = _P36RiskLoopProvider(note_override=note)
@@ -4739,6 +5932,8 @@ def test_p36_k3_runtime_matches_frozen_trade_intent_symbol_case_sensitively(
     assert (risk.live_report_markdown is None) is (expected_warning is not None)
     if expected_warning is not None:
         assert expected_warning in risk.warning_codes
+    # Non-vacuity: the loop reached a note turn rather than ending before dispatch.
+    assert len(_p36_calls_for(provider, "risk_management_agent")) >= 2
 
 
 @pytest.mark.parametrize(
@@ -4756,16 +5951,23 @@ def test_p36_k3_runtime_keeps_common_word_frozen_symbols_without_injected_labels
     note = _p36_k3_note()
     note["what_to_verify"][0] = verification_sentence
     provider = _P36RiskLoopProvider(note_override=note)
+    evidence = _public_calculation_evidence_for_symbol(symbol)
+    registry = default_tool_registry()
     state = run_tool_mediated_agent_team(
-        _public_calculation_evidence_for_symbol(symbol),
-        registry=default_tool_registry(),
+        evidence,
+        registry=registry,
         llm_provider=provider,
         p36_risk_live_enabled=True,
+        # A. This test drives the run directly, so the synthetic future-contract
+        # prefix is handed in explicitly rather than through the fixture. The
+        # registrar, the artifact indices and the basis are the ordinary ones.
+        calculation_prefix=_p36_future_dated_risk_prefix(evidence, registry=registry),
     )
 
     risk = next(role for role in state.audited_findings if role.role_name == "risk_management_agent")
     assert risk.analysis_status == "accepted"
     assert risk.live_report_markdown is not None
+    assert len(_p36_calls_for(provider, "risk_management_agent")) == 2
 
 
 @pytest.mark.xfail(
@@ -4906,7 +6108,13 @@ def test_p36_k2c_volatility_prompt_projection_uses_the_approved_display_label() 
     assert volatility_label["fact_key"] == "annualized_volatility_percent"
 
 
-def test_p36_k2b_guidance_compliant_fixtures_survive_all_analyst_gates_and_fake_loops() -> None:
+def test_p36_k2b_guidance_compliant_fixtures_survive_all_analyst_gates_and_fake_loops(
+    p36_future_dated_risk,
+) -> None:
+    """A. A five-role run needs risk, so it runs on the synthetic future-contract
+    fixture. What the run does with five accepted sections is unchanged.
+    """
+
     evidence = _public_calculation_evidence(include_eod=True)
     risk_results = _p36_risk_gate_results()
     public_results = _p36_public_role_results()
@@ -5137,8 +6345,13 @@ def test_p36_k3e_document_scan_rejects_forbidden_words_after_role_acceptance(
         )
 
 
-def test_p36_k3e_f1_five_role_dress_rehearsal_freezes_and_projects_without_rerun() -> None:
-    """Family C/F1: the offline twin of the enabled five-role run."""
+def test_p36_k3e_f1_five_role_dress_rehearsal_freezes_and_projects_without_rerun(
+    p36_future_dated_risk,
+) -> None:
+    """Family C/F1: the offline twin of the enabled five-role run.
+
+    A. Five roles need risk, so this runs on the synthetic future-contract fixture.
+    """
     from app.schemas.reports import _projected_final_synthesis_markdown, _render_frozen_role_section
 
     provider = _P36GateSurvivalLoopProvider()
@@ -5243,15 +6456,34 @@ def test_p36_k3e_f2_partial_lanes_keep_honest_gap_variants_available(partial_lan
 
     roles = {item.role_name: item for item in summary.role_summaries}
     assert roles["technical_analyst"].live_report_markdown is not None
-    assert roles["fundamentals_analyst"].live_report_markdown is not None
     assert roles["news_analyst"].live_report_markdown is not None
-    assert "##### What was reviewed" in roles["fundamentals_analyst"].live_report_markdown
     assert "##### Macro backdrop" not in roles["news_analyst"].live_report_markdown
+    if partial_lane == "profile_only":
+        # Emptying the fundamentals snapshot makes its dominant limitation a Tier-1
+        # "was not reviewed" statement, which names no observation date, so C15 --
+        # its ONLY live anchor -- is undated and no function is eligible. The role
+        # now writes nothing rather than writing around the gap. That is a stronger
+        # form of this test's subject, not a weaker one: the surest way not to
+        # fabricate a live fact is to have no section to put one in.
+        assert roles["fundamentals_analyst"].live_report_markdown is None
+        assert _analysis_status(summary, "fundamentals_analyst") == "no_evidence"
+    else:
+        assert roles["fundamentals_analyst"].live_report_markdown is not None
+        assert "##### What was reviewed" in roles["fundamentals_analyst"].live_report_markdown
     assert summary.tool_run_artifact is not None
     if partial_lane == "missing_technical_calc":
         assert "calc_moving_average_relationships" not in {
             result.tool_name for result in summary.tool_run_artifact.tool_results
         }
+
+
+def _analysis_status(summary, role_name: str) -> str | None:
+    artifact = summary.tool_run_artifact
+    assert artifact is not None
+    return next(
+        (item.analysis_status for item in artifact.audited_findings if item.role_name == role_name),
+        None,
+    )
 
 
 def test_p36_k3e_f3_starved_package_drops_numbers_but_preserves_honest_absence() -> None:
@@ -5268,9 +6500,14 @@ def test_p36_k3e_f3_starved_package_drops_numbers_but_preserves_honest_absence()
 
     roles = {item.role_name: item for item in summary.role_summaries}
     assert roles["risk_management_agent"].live_report_markdown is None
-    assert "analyst_note_no_facts_blocked" in roles["risk_management_agent"].warning_codes
     assert roles["technical_analyst"].live_report_markdown is None
-    assert "analyst_note_no_facts_blocked" in roles["technical_analyst"].warning_codes
+    # BEHAVIOURAL. Both roles now end BEFORE dispatch on an empty basis rather
+    # than reaching a note and having it blocked for carrying no facts. The same
+    # honest absence, reached one step earlier and at zero provider cost. Risk
+    # reaches it on every package, starved or not, because no brokerage result
+    # carries an observation date.
+    assert _analysis_status(summary, "technical_analyst") == "no_evidence"
+    assert _analysis_status(summary, "risk_management_agent") == "no_evidence"
     assert roles["fundamentals_analyst"].live_report_markdown is not None
     assert roles["news_analyst"].live_report_markdown is not None
     assert summary.final_synthesis_authored_by == "deterministic_template"
@@ -5278,7 +6515,11 @@ def test_p36_k3e_f3_starved_package_drops_numbers_but_preserves_honest_absence()
     assert summary.tool_run_artifact.pm_synthesis is None
 
 
-def test_p36_composed_document_does_not_embed_accepted_analyst_sections() -> None:
+def test_p36_composed_document_does_not_embed_accepted_analyst_sections(p36_future_dated_risk) -> None:
+    """A. A five-role run needs risk, so it runs on the synthetic future-contract
+    fixture. What the run does with five accepted sections is unchanged.
+    """
+
     from app.schemas.reports import _projected_final_synthesis_markdown, _render_frozen_role_section
 
     provider = _P36GateSurvivalLoopProvider()
@@ -6030,7 +7271,11 @@ def test_p36_pm_loop_appends_typed_synthesis_and_freezes_without_rerun() -> None
     ]
 
 
-def test_p36_pm_receives_accepted_risk_section_with_only_vocabulary_relaxed() -> None:
+def test_p36_pm_receives_accepted_risk_section_with_only_vocabulary_relaxed(p36_future_dated_risk) -> None:
+    """A. The subject is an ACCEPTED RISK section reaching the PM, so it runs on
+    the synthetic future-contract fixture. The PM assertions are unchanged.
+    """
+
     provider = _P36PmWithRiskProvider()
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -6056,7 +7301,11 @@ def test_p36_pm_receives_accepted_risk_section_with_only_vocabulary_relaxed() ->
     ]
 
 
-def test_p36_all_live_lanes_preflight_freezes_every_role_with_v3_prompts() -> None:
+def test_p36_all_live_lanes_preflight_freezes_every_role_with_v3_prompts(p36_future_dated_risk) -> None:
+    """A. A five-role run needs risk, so it runs on the synthetic future-contract
+    fixture. What the run does with five accepted sections is unchanged.
+    """
+
     provider = _P36PmWithRiskProvider()
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -6167,7 +7416,12 @@ def test_p36_starved_package_drops_unproven_digits_but_keeps_honest_public_gaps(
 
     roles = {role.role_name: role for role in summary.role_summaries}
     assert roles["technical_analyst"].live_report_markdown is None
-    assert "analyst_note_no_facts_blocked" in roles["technical_analyst"].warning_codes
+    # Route changed with the run-owned basis and the subject did not: a starved
+    # package still reaches the reader with no unproven digit. Technical used to
+    # dispatch, write, and be caught by the no-facts content gate; its basis now
+    # has no offerable required function, so it ends as no_evidence BEFORE the
+    # provider call. Earlier, cheaper, and a more accurate reason.
+    assert _analysis_status(summary, "technical_analyst") == "no_evidence"
     assert roles["fundamentals_analyst"].live_report_markdown is not None
     assert roles["news_analyst"].live_report_markdown is not None
     assert "named gap" in roles["fundamentals_analyst"].live_report_markdown

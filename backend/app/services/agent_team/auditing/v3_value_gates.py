@@ -35,15 +35,33 @@ from app.services.reports.source_snapshots import FRED_MACRO_SERIES
 # share one version because they share one contract; earlier versions stay
 # readable for frozen artifacts.
 P36_ROLE_PROMPT_VERSION = "p36-role-analysis-v4"
-_P36_ROLE_PROMPT_VERSIONS = frozenset(
+# The READABLE vocabulary: every analyst prompt version a frozen artifact may
+# carry. It is not the emitted version -- runtime emits P36_ROLE_PROMPT_VERSION
+# alone -- and it is deliberately append-only. An artifact is immutable, so a
+# version dropped from here makes a real saved report unreadable with no way to
+# re-mint it.
+P36_ROLE_PROMPT_VERSIONS = frozenset(
     {
         "p36-role-analysis-v1",
         "p36-role-analysis-v2",
         "p36-role-analysis-v3",
         P36_ROLE_PROMPT_VERSION,
+        # READABLE AHEAD OF EMISSION, and deliberately so. Fetch-first changes the
+        # allowed response FORMS, which the contract says may not vary within one
+        # prompt version, so activation emits v5. Adding it to the readable set
+        # first means the artifact reader is ready before any v5 artifact exists;
+        # adding it after would leave a window in which a freshly minted report
+        # could not be read back. Emission is still v4 -- see
+        # P36_ROLE_PROMPT_VERSION above, which this checkpoint does not move.
+        "p36-role-analysis-v5",
     }
 )
 P36_PM_PROMPT_VERSION = "p36-pm-synthesis-v1"
+# The PM had no such vocabulary: frozen_artifact_gate_version compared against the
+# bare constant, so the approved PM bump would have made every existing PM artifact
+# read as a v2-prompt artifact and fail the v3 contract check. One member today,
+# and the bump adds the second rather than replacing the first.
+P36_PM_PROMPT_VERSIONS = frozenset({P36_PM_PROMPT_VERSION})
 P36_ARTIFACT_SCHEMA_VERSION = "p36_tool_run_freeze_v1"
 V2_ARTIFACT_SCHEMA_VERSION = "p33a_tool_run_freeze_v1"
 
@@ -430,7 +448,7 @@ def frozen_artifact_gate_version(artifact: object) -> str:
         for item in tool_results
     )
     prompt_versions = {str(getattr(item, "prompt_version", "")) for item in provider_runs}
-    supported_prompt_versions = _P36_ROLE_PROMPT_VERSIONS | {P36_PM_PROMPT_VERSION}
+    supported_prompt_versions = P36_ROLE_PROMPT_VERSIONS | P36_PM_PROMPT_VERSIONS
     has_v3_prompt = bool(prompt_versions.intersection(supported_prompt_versions))
     has_v2_prompt = any(version and version not in supported_prompt_versions for version in prompt_versions)
     if has_p36_calc or has_v3_prompt:
@@ -448,14 +466,27 @@ def validate_frozen_artifact_gate_set(artifact: object) -> None:
     gate_version = frozen_artifact_gate_version(artifact)
     all_tool_results = tuple(getattr(artifact, "tool_results", ()) or ())
     provider_runs = tuple(getattr(artifact, "provider_runs", ()) or ())
+    # MEMBERSHIP in the append-only readable vocabulary, never equality with the
+    # currently emitted constant. Equality meant every bump silently downgraded the
+    # previous version's risk sections to the generic value-bearing validator --
+    # measured: a bare risk section frozen under v3 read back clean while the same
+    # section under v4 was rejected, with no error to notice.
+    #
+    # Selecting on role ALONE goes too far the other way: a v3 artifact is
+    # classified v3 by its calculation envelopes as well as by a P36 risk run, so
+    # role-only selection would reinterpret risk prose in artifacts that never had
+    # a P36 risk provider run at all. The run must still be identified; only the
+    # version comparison changes.
     has_p36_risk_live_run = any(
         getattr(item, "role_name", None) == "risk_management_agent"
-        and getattr(item, "prompt_version", None) == P36_ROLE_PROMPT_VERSION
+        and getattr(item, "prompt_version", None) in P36_ROLE_PROMPT_VERSIONS
         for item in provider_runs
     )
+    # Same membership rule, so the PM bump does not silently stop validating every
+    # PM synthesis frozen under v1.
     has_p36_pm_live_run = any(
         getattr(item, "role_name", None) == "portfolio_manager_agent"
-        and getattr(item, "prompt_version", None) == P36_PM_PROMPT_VERSION
+        and getattr(item, "prompt_version", None) in P36_PM_PROMPT_VERSIONS
         for item in provider_runs
     )
     for finding_set in tuple(getattr(artifact, "audited_findings", ()) or ()):

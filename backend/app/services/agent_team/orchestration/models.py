@@ -17,6 +17,7 @@ from app.schemas.reports import (
     SavedAgentTeamRoleSummaryRead,
     SavedAgentTeamSummaryRead,
     SavedEvidencePackageRead,
+    SavedN4RoleEvidenceBasisRead,
     SavedToolMediatedRunArtifactRead,
     validate_saved_tool_freeze_payload,
 )
@@ -275,6 +276,11 @@ class RoleFindingSet:
     # registry contents are deliberately absent -- the audit record needs to know
     # WHICH RULE failed, never what the model wrote when it failed.
     fact_contract_failure_counts: tuple[dict[str, object], ...] = ()
+    # The run-owned N4 basis for this role's final note request. None means this
+    # role did not run the new path -- never that a basis was lost. It is frozen
+    # as computed and is never re-derived at read time: a basis reconstructed from
+    # today's role rules would describe a run that did not happen.
+    evidence_basis: SavedN4RoleEvidenceBasisRead | None = None
 
 
 @dataclass(frozen=True)

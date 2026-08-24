@@ -283,6 +283,11 @@ def audit_findings(
                 # "something about facts failed" -- exactly what per-cause
                 # attribution exists to replace.
                 fact_contract_failure_counts=finding_set.fact_contract_failure_counts,
+                # Same rule, second carrier. The run-owned basis is computed once
+                # by the loop and is not reconstructible afterwards, so dropping it
+                # here would leave the artifact unable to say which functions the
+                # run actually required.
+                evidence_basis=finding_set.evidence_basis,
             )
         )
     contradictions = _detect_contradictions(tuple(audited))

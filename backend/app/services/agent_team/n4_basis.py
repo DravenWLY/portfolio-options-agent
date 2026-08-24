@@ -1,8 +1,10 @@
 """Pure construction and validation for the private N4 evidence basis.
 
-This module is intentionally inert. Lane B will bind its output to the final
-request path; no runner, route, startup hook, provider, or source module imports
-it today.
+ACTIVE. Lane B bound this to the request path: both P36 analyst loops call
+build_n4_role_evidence_basis on every iteration, and the outcome decides whether
+a role has anything to write. The module itself stays PURE -- it reads no runner
+state, no route, no startup hook, no provider and no source module, and the exact
+offered registry is always supplied by the originating run.
 """
 
 from __future__ import annotations

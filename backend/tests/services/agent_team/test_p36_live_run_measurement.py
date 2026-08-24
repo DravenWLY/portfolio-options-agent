@@ -53,6 +53,12 @@ from app.services.agent_team.orchestration.live_run_measurement import (
 )
 
 RISK_ROLE = "risk_management_agent"
+# Risk never dispatches on today's evidence: no brokerage result carries a genuine
+# observation date, so no required function has a dated anchor, the basis is empty
+# and the loop terminates no_evidence BEFORE the first provider call. Tests whose
+# subject is what a dispatching role's attempts look like take a public analyst as
+# their vehicle. The subject is unchanged; only the role that can reach it is.
+DISPATCHING_ROLE = "technical_analyst"
 PUBLIC_TOOL_IDS = {
     "technical_analyst": ("C6", "C7", "C8", "C9", "C10", "C15"),
     "fundamentals_analyst": ("C11", "C12", "C15"),
@@ -134,6 +140,30 @@ def _measured_summary(provider: _MeasuredRunProvider, *, measure_live_run: bool 
     )
 
 
+def _note_attempt_roles(
+    carrier: SavedP36LiveRunMeasurementRead,
+) -> tuple[SavedP36RoleMeasurementRead, ...]:
+    """The measured roles that can produce a note attempt at all.
+
+    Risk is excluded by CONSTRUCTION, not to make a number come out right: it
+    ends before dispatch, so averaging it into a note-attempt or model-behaviour
+    population would count a role that never spoke alongside roles that did. The
+    exclusion cannot hide a regression that stops risk running, because every
+    caller also asserts risk's own outcome through _assert_risk_made_no_attempt.
+    """
+
+    return tuple(role for role in carrier.roles if role.role_name != RISK_ROLE)
+
+
+def _assert_risk_made_no_attempt(carrier: SavedP36LiveRunMeasurementRead) -> None:
+    """Risk reached its terminal state without dispatching, and said so."""
+
+    risk = next(role for role in carrier.roles if role.role_name == RISK_ROLE)
+    assert risk.final_outcome_code == "no_evidence"
+    assert risk.attempts == ()
+    assert risk.final_attempt_index is None
+
+
 def _carrier(summary: SavedAgentTeamSummaryRead) -> SavedP36LiveRunMeasurementRead | None:
     assert summary.tool_run_artifact is not None
     return summary.tool_run_artifact.live_run_measurement
@@ -207,7 +237,9 @@ def test_an_accepted_first_pass_freezes_attempt_number_one_with_its_funnel() -> 
 
     assert carrier is not None
     assert tuple(role.role_name for role in carrier.roles) == P36_MEASURED_ANALYST_ROLE_ORDER
-    for role in carrier.roles:
+    _assert_risk_made_no_attempt(carrier)
+    assert _note_attempt_roles(carrier)
+    for role in _note_attempt_roles(carrier):
         assert role.final_outcome_code == "accepted"
         assert len(role.attempts) == 1
         attempt = role.attempts[0]
@@ -229,16 +261,17 @@ def test_a_failed_first_pass_then_an_accepted_reask_freezes_two_attempts() -> No
     carrier = _carrier(summary)
 
     assert carrier is not None
-    risk = next(role for role in carrier.roles if role.role_name == RISK_ROLE)
-    assert [attempt.role_attempt_number for attempt in risk.attempts] == [1, 2]
-    assert len({attempt.attempt_index for attempt in risk.attempts}) == 2
-    assert risk.attempts[0].outcome_code == "note_unparseable"
-    assert risk.attempts[1].outcome_code == "accepted"
-    assert risk.final_outcome_code == "accepted"
-    assert risk.final_attempt_index == risk.attempts[1].attempt_index
+    role = next(item for item in carrier.roles if item.role_name == DISPATCHING_ROLE)
+    assert [attempt.role_attempt_number for attempt in role.attempts] == [1, 2]
+    assert len({attempt.attempt_index for attempt in role.attempts}) == 2
+    assert role.attempts[0].outcome_code == "note_unparseable"
+    assert role.attempts[1].outcome_code == "accepted"
+    assert role.final_outcome_code == "accepted"
+    assert role.final_attempt_index == role.attempts[1].attempt_index
     # First-pass and eventual-final are now distinguishable, which is the whole
     # reason the carrier exists.
-    assert risk.attempts[0].attempt_index != risk.final_attempt_index
+    assert role.attempts[0].attempt_index != role.final_attempt_index
+    _assert_risk_made_no_attempt(carrier)
 
 
 def test_every_attempt_index_is_unique_across_the_whole_artifact() -> None:
@@ -266,15 +299,16 @@ def test_a_calculation_turn_is_not_a_note_attempt() -> None:
 
     assert carrier is not None
     assert summary.tool_run_artifact is not None
-    risk = next(role for role in carrier.roles if role.role_name == RISK_ROLE)
-    assert len(risk.attempts) == 1
-    assert risk.attempts[0].role_attempt_number == 1
-    assert risk.final_outcome_code == "accepted"
-    risk_runs = [run for run in summary.tool_run_artifact.provider_runs if run.role_name == RISK_ROLE]
+    role = next(item for item in carrier.roles if item.role_name == DISPATCHING_ROLE)
+    assert len(role.attempts) == 1
+    assert role.attempts[0].role_attempt_number == 1
+    assert role.final_outcome_code == "accepted"
+    role_runs = [run for run in summary.tool_run_artifact.provider_runs if run.role_name == DISPATCHING_ROLE]
     # Two provider calls, one measured attempt: the calculation turn's run keeps no
     # join into a room with nothing in it.
-    assert len(risk_runs) == 2
-    assert [run.attempt_index for run in risk_runs] == [None, risk.attempts[0].attempt_index]
+    assert len(role_runs) == 2
+    assert [run.attempt_index for run in role_runs] == [None, role.attempts[0].attempt_index]
+    _assert_risk_made_no_attempt(carrier)
 
 
 def test_instrumentation_on_and_off_produce_identical_reports() -> None:
@@ -333,10 +367,11 @@ def test_provider_health_outcomes_freeze_their_own_class(status: str) -> None:
     carrier = _carrier(summary)
 
     assert carrier is not None
-    risk = next(role for role in carrier.roles if role.role_name == RISK_ROLE)
-    assert risk.attempts[0].outcome_code == status
-    assert risk.attempts[0].outcome_code in P36_MEASUREMENT_RUN_HEALTH_OUTCOME_CODES
-    assert risk.attempts[0].model_reference_consumed_distinct_count == 0
+    role = next(item for item in carrier.roles if item.role_name == DISPATCHING_ROLE)
+    assert role.attempts[0].outcome_code == status
+    assert role.attempts[0].outcome_code in P36_MEASUREMENT_RUN_HEALTH_OUTCOME_CODES
+    assert role.attempts[0].model_reference_consumed_distinct_count == 0
+    _assert_risk_made_no_attempt(carrier)
 
 
 def test_a_pre_response_timeout_freezes_a_request_backed_run_and_one_attempt() -> None:
@@ -349,8 +384,10 @@ def test_a_pre_response_timeout_freezes_a_request_backed_run_and_one_attempt() -
     can stand behind -- the request it constructed itself -- and joins exactly one
     attempt to it.
 
-    Both lanes are covered here: the four measured roles are one risk loop and
-    three public loops, and the invariant is asserted per role rather than once.
+    The invariant is asserted per DISPATCHING role rather than once. Risk cannot
+    time out on today's evidence because it never calls the provider, so it is
+    checked for the outcome it does reach instead of being counted as a role that
+    should have timed out.
     """
 
     summary = _measured_summary(_MeasuredRunProvider(raise_timeout=True))
@@ -358,7 +395,9 @@ def test_a_pre_response_timeout_freezes_a_request_backed_run_and_one_attempt() -
 
     assert carrier is not None
     assert summary.tool_run_artifact is not None
-    for role in carrier.roles:
+    _assert_risk_made_no_attempt(carrier)
+    assert _note_attempt_roles(carrier)
+    for role in _note_attempt_roles(carrier):
         assert role.final_outcome_code == "provider_timeout"
         assert len(role.attempts) == 1
         attempt = role.attempts[0]
@@ -398,9 +437,12 @@ def test_the_static_timeout_record_carries_only_backend_owned_request_context() 
         # is_mock is read from the request identity the backend constructed, never
         # from a response that does not exist.
         assert run.is_mock is False
-    assert {run.role_name for run in summary.tool_run_artifact.provider_runs} == set(
-        P36_MEASURED_ANALYST_ROLE_ORDER
-    )
+    # Every role that CALLED the provider froze a request-backed run -- not every
+    # measured role. Risk constructs no request at all now, so demanding a frozen
+    # run from it would assert a call this lane is designed never to make.
+    assert {run.role_name for run in summary.tool_run_artifact.provider_runs} == {
+        name for name in P36_MEASURED_ANALYST_ROLE_ORDER if name != RISK_ROLE
+    }
 
 
 def test_the_timeout_record_leaves_the_report_exactly_as_it_was() -> None:
@@ -483,9 +525,10 @@ def test_a_truncated_response_is_incomplete_not_unavailable() -> None:
     carrier = _carrier(summary)
 
     assert carrier is not None
-    risk = next(role for role in carrier.roles if role.role_name == RISK_ROLE)
-    assert risk.attempts[0].outcome_code == "note_incomplete_response"
-    assert risk.attempts[0].outcome_code not in P36_MEASUREMENT_RUN_HEALTH_OUTCOME_CODES
+    role = next(item for item in carrier.roles if item.role_name == DISPATCHING_ROLE)
+    assert role.attempts[0].outcome_code == "note_incomplete_response"
+    assert role.attempts[0].outcome_code not in P36_MEASUREMENT_RUN_HEALTH_OUTCOME_CODES
+    _assert_risk_made_no_attempt(carrier)
 
 
 def test_invalid_and_safety_outcomes_are_their_own_populations() -> None:
@@ -1285,9 +1328,10 @@ def test_a_calculation_turn_rewrites_no_frozen_provider_run() -> None:
 
     assert carrier is not None
     assert summary.tool_run_artifact is not None
-    risk_runs = [run for run in summary.tool_run_artifact.provider_runs if run.role_name == RISK_ROLE]
-    risk = next(role for role in carrier.roles if role.role_name == RISK_ROLE)
-    assert [run.attempt_index for run in risk_runs] == [None, risk.attempts[0].attempt_index]
+    role_runs = [run for run in summary.tool_run_artifact.provider_runs if run.role_name == DISPATCHING_ROLE]
+    role = next(item for item in carrier.roles if item.role_name == DISPATCHING_ROLE)
+    assert [run.attempt_index for run in role_runs] == [None, role.attempts[0].attempt_index]
+    _assert_risk_made_no_attempt(carrier)
     # The writeback helper is gone, and the turn freezes ONCE: a second freeze on
     # the same turn cannot re-stamp a record that was already written.
     assert not hasattr(runner, "_release_calculation_turn_attempt")

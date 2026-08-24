@@ -128,6 +128,7 @@ from app.services.agent_team.orchestration.deterministic_figures import (
 )
 from app.services.agent_team.orchestration.calculation_prefix import (
     build_p36_calculation_prefix,
+    p36_canonical_invocation_args,
     p36_calculation_prefix_index,
     p36_prefix_result_for,
 )
@@ -1140,7 +1141,12 @@ def _n4_attempt_reference_counts(
     """
 
     try:
-        offered = n4_offered_facts(role_name, role_results, n4_role_request_alias_registry(role_results))
+        fact_role_results = _p36_identity_unique_role_results(role_results)
+        offered = n4_offered_facts(
+            role_name,
+            fact_role_results,
+            n4_role_request_alias_registry(fact_role_results),
+        )
         submitted = tuple(
             reference for atom in (note.atoms if note is not None else ()) for reference in atom.fact_references
         )
@@ -1148,7 +1154,7 @@ def _n4_attempt_reference_counts(
             reference
             for reference in set(submitted)
             if reference in offered
-            and n4_reference_availability_cause((offered[reference],), role_results) is None
+            and n4_reference_availability_cause((offered[reference],), fact_role_results) is None
         )
     except Exception:  # noqa: BLE001 - observation must never reach the loop
         return None
@@ -1279,20 +1285,26 @@ def _run_p36_risk_loop(
         # anything yet, so an empty basis means "not yet", not "never" -- but the
         # basis still describes what was served, and every exit from here carries
         # it.
+        offered_facts = (
+            None
+            if registrar is None
+            else n4_offered_facts(role_name, role_results, n4_role_request_alias_registry(role_results))
+        )
         basis_build = (
             None
             if registrar is None
             else p36_role_evidence_basis(
                 role_name=role_name,
                 role_results=role_results,
-                offered=n4_offered_facts(
-                    role_name, role_results, n4_role_request_alias_registry(role_results)
-                ),
+                offered=offered_facts or {},
                 registrar=registrar,
             )
         )
         if basis_build is not None and basis_build.basis is not None:
             latest_basis = basis_build.basis
+        current_basis = basis_build.basis if basis_build is not None else None
+        required_functions = current_basis.required_functions if current_basis is not None else None
+        served_role_results = _p36_served_role_results(role_results, current_basis, registrar)
         if not fetch_only and basis_build is not None and basis_build.outcome == "no_evidence":
             # BEFORE dispatch. With today's evidence this is where risk always
             # ends: no brokerage result carries a genuine observation date, so no
@@ -1408,6 +1420,9 @@ def _run_p36_risk_loop(
                     deterministic,
                     note,
                     role_results,
+                    required_functions=required_functions,
+                    offered_facts=offered_facts,
+                    served_role_results=served_role_results,
                 )
                 _record_note_attempt_measurement(
                     measurement,
@@ -1729,6 +1744,81 @@ def p36_role_evidence_basis(
     )
 
 
+def _p36_served_role_results(
+    role_results: tuple[ToolResult, ...],
+    basis: SavedN4RoleEvidenceBasisRead | None,
+    registrar: _P36ToolResultRegistrar | None,
+) -> tuple[ToolResult, ...]:
+    """Project the exact live role results named by the run-owned basis.
+
+    The basis stores artifact-local indices, while the composer receives the
+    original objects so it can render their existing deterministic rows. Mapping
+    through the registrar preserves both identities without reconstructing the
+    basis or choosing results by tool name.
+    """
+
+    if basis is None or registrar is None:
+        return role_results
+    by_index = {
+        index: result
+        for result in role_results
+        if (index := registrar.index_of(result)) is not None
+    }
+    return tuple(by_index[index] for index in basis.served_tool_result_indices if index in by_index)
+
+
+def _p36_identity_unique_role_results(role_results: tuple[ToolResult, ...]) -> tuple[ToolResult, ...]:
+    """Collapse repeated references to one frozen object without merging copies.
+
+    A seeded calculation can be returned by the deterministic prefix and then
+    encountered again when a provider asks for that same calculation. The runner
+    keeps both tuple positions for its audit trail, but the fact resolver must not
+    call one object two live instances. Distinct equal-looking objects remain
+    separate and continue to fail the existing multiply-resolved guard.
+    """
+
+    seen: set[int] = set()
+    unique: list[ToolResult] = []
+    for result in role_results:
+        identity = id(result)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        unique.append(result)
+    return tuple(unique)
+
+
+def _p36_reuse_existing_calculation_result(
+    role_results: tuple[ToolResult, ...],
+    request: ToolRequest,
+) -> ToolResult | None:
+    """Reuse the already frozen calculation for an identical P36 request.
+
+    The deterministic prefix is authoritative.  A model may still ask for one
+    of those calculations during its bounded tool turn, but executing it again
+    would create a second result object for one frozen identity and make the
+    fact resolver report a false multiply-resolved conflict.  Distinct payloads
+    claiming that identity remain fail-closed rather than position-selected.
+    """
+
+    if not request.tool_name.startswith("calc_"):
+        return None
+    invocation_args = tuple(sorted((str(key), str(value)) for key, value in request.args.items()))
+    matches = tuple(
+        result
+        for result in role_results
+        if result.role_name == request.requesting_role
+        and result.tool_name == request.tool_name
+        and p36_canonical_invocation_args(result) == invocation_args
+    )
+    if not matches:
+        return None
+    first = matches[0]
+    if any(result != first for result in matches[1:]):
+        raise ValueError("p36 calculation request has conflicting frozen results")
+    return first
+
+
 def _p36_risk_provider_request(
     role_results: tuple[ToolResult, ...],
     *,
@@ -1897,15 +1987,18 @@ def _run_p36_public_role_loop(
         # OUTCOME -- the role has not been served anything yet, so an empty basis
         # there means "not yet", not "never" -- but the basis still describes what
         # was served, and every exit from this point carries it.
+        offered_facts = (
+            None
+            if registrar is None
+            else n4_offered_facts(role_name, role_results, n4_role_request_alias_registry(role_results))
+        )
         basis_build = (
             None
             if registrar is None
             else p36_role_evidence_basis(
                 role_name=role_name,
                 role_results=role_results,
-                offered=n4_offered_facts(
-                    role_name, role_results, n4_role_request_alias_registry(role_results)
-                ),
+                offered=offered_facts or {},
                 registrar=registrar,
             )
         )
@@ -1923,11 +2016,9 @@ def _run_p36_public_role_loop(
                 tuple(loop_results),
                 tuple(provider_runs),
             )
-        required_functions = (
-            basis_build.basis.required_functions
-            if basis_build is not None and basis_build.basis is not None
-            else ()
-        )
+        current_basis = basis_build.basis if basis_build is not None else None
+        required_functions = current_basis.required_functions if current_basis is not None else None
+        served_role_results = _p36_served_role_results(role_results, current_basis, registrar)
         request: LLMProviderRequest | None = None
         # The turn holds this iteration's provider run until its KIND is known, so
         # the attempt index is final when the run is constructed and no frozen
@@ -2029,6 +2120,9 @@ def _run_p36_public_role_loop(
                     deterministic,
                     note,
                     role_results,
+                    required_functions=required_functions,
+                    offered_facts=offered_facts,
+                    served_role_results=served_role_results,
                 )
                 # Every new-path finding set carries its basis, accepted or not.
                 # Attached once here so each downstream return carries it rather
@@ -2091,14 +2185,25 @@ def _run_p36_public_role_loop(
                         )
                     )
                 else:
-                    loop_results.append(_p36_keep(registrar=registrar, result=execute_tool_request(
-                            validated,
-                            evidence=evidence,
-                            registry=registry,
-                            market_context=market_context,
-                            contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+                    existing = _p36_reuse_existing_calculation_result(
+                        (*role_results, *loop_results), validated
+                    ) if registrar is not None else None
+                    loop_results.append(
+                        _p36_keep(
+                            registrar=registrar,
+                            result=(
+                                existing
+                                if existing is not None
+                                else execute_tool_request(
+                                    validated,
+                                    evidence=evidence,
+                                    registry=registry,
+                                    market_context=market_context,
+                                    contract_version=P36_CALC_TOOL_CONTRACT_VERSION_V2,
+                                )
+                            ),
                         )
-                    ))
+                    )
                 executed += 1
             consecutive_refusals = consecutive_refusals + 1 if executed == 0 else 0
             if consecutive_refusals >= 2:
@@ -2235,11 +2340,22 @@ def _complete_k3_analyst_note_with_outcome(
     deterministic: RoleFindingSet,
     note: AnalystNote,
     role_results: tuple[ToolResult, ...],
+    *,
+    required_functions: tuple[str, ...] | None = None,
+    offered_facts: dict[str, N4OfferedFact] | None = None,
+    served_role_results: tuple[ToolResult, ...] | None = None,
 ) -> tuple[RoleFindingSet, str | None]:
     """Complete a note or return its closed re-ask reason without exposing prose."""
 
     if note.atoms:
-        return _complete_n4_analyst_atoms(deterministic, note.atoms, role_results)
+        return _complete_n4_analyst_atoms(
+            deterministic,
+            note.atoms,
+            role_results,
+            offered_facts=offered_facts,
+            required_functions=required_functions,
+            served_role_results=served_role_results,
+        )
 
     flag, recovery_code = validate_analyst_note_diagnostic(
         note,
@@ -2251,7 +2367,12 @@ def _complete_k3_analyst_note_with_outcome(
             flag,
             analyst_note_failure_code=recovery_code,
         ), recovery_code
-    markdown = _compose_k3_analyst_section(deterministic.role_name, note, role_results)
+    markdown = _compose_k3_analyst_section(
+        deterministic.role_name,
+        note,
+        role_results,
+        served_role_results=served_role_results,
+    )
     if not _k3_composed_length_is_valid(deterministic.role_name, markdown):
         recovery_code = _k3_length_recovery_code(deterministic.role_name, markdown)
         return _k3_note_withheld(
@@ -2266,6 +2387,7 @@ def _complete_k3_analyst_note_with_outcome(
             role_name=deterministic.role_name,
             markdown=markdown,
             role_results=role_results,
+            served_role_results=served_role_results,
         )
     )
     if flag is not None:
@@ -2538,11 +2660,17 @@ def _complete_n4_analyst_atoms(
     atoms: tuple[AnalystAtom, ...],
     role_results: tuple[ToolResult, ...],
     offered_facts: dict[str, N4OfferedFact] | None = None,
+    required_functions: tuple[str, ...] | None = None,
+    served_role_results: tuple[ToolResult, ...] | None = None,
 ) -> tuple[RoleFindingSet, str | None]:
     """Compose retained, same-role atoms without changing the downstream gates."""
 
     role_name = deterministic.role_name
-    recovery_code = check_n4_redundancy_floor(atoms, role_name=role_name)
+    recovery_code = check_n4_redundancy_floor(
+        atoms,
+        role_name=role_name,
+        required_functions=required_functions,
+    )
     if recovery_code is not None:
         return (
             _k3_note_withheld(
@@ -2557,7 +2685,11 @@ def _complete_n4_analyst_atoms(
         role_name=role_name,
         frozen_symbol=_k3_frozen_symbol(role_results),
     )
-    required = N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    required = (
+        frozenset(required_functions)
+        if required_functions is not None
+        else N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    )
     frozen_atom_outcomes = tuple(
         (outcome.function, outcome.claim_type, outcome.outcome_code)
         for outcome in atom_outcomes
@@ -2584,12 +2716,40 @@ def _complete_n4_analyst_atoms(
     # before composition: an atom that failed its own gates never had its
     # references honoured, so attributing a fact-contract cause to it would freeze
     # a cause for a claim that was already gone.
+    fact_role_results = _p36_identity_unique_role_results(role_results)
     resolved_by_atom, fact_cause = n4_validate_atom_fact_contract(
-        role_name, retained, role_results, offered_facts
+        role_name,
+        retained,
+        fact_role_results,
+        offered_facts,
+        required_functions=required_functions,
     )
     if fact_cause is not None:
         return _n4_fact_contract_withheld(deterministic, fact_cause, frozen_atom_outcomes)
-    markdown = _compose_n4_analyst_section(role_name, retained, role_results)
+    if required_functions is not None:
+        grounded_functions = {
+            atom.function
+            for index, atom in enumerate(retained)
+            if atom.claim_type == "evidential"
+            and resolved_by_atom is not None
+            and resolved_by_atom.get(f"{index}:{atom.function}")
+        }
+        if not set(required).issubset(grounded_functions):
+            return (
+                _k3_note_withheld(
+                    deterministic,
+                    ANALYST_NOTE_STRUCTURE_FLAG,
+                    analyst_note_failure_code="note_field_empty",
+                    analyst_atom_outcomes=frozen_atom_outcomes,
+                ),
+                "note_field_empty",
+            )
+    markdown = _compose_n4_analyst_section(
+        role_name,
+        retained,
+        role_results,
+        served_role_results=served_role_results,
+    )
     consumption_cause = n4_fact_consumption_cause(role_name, retained, resolved_by_atom or {}, markdown)
     if consumption_cause is not None:
         return _n4_fact_contract_withheld(deterministic, consumption_cause, frozen_atom_outcomes)
@@ -2607,7 +2767,12 @@ def _complete_n4_analyst_atoms(
     flag = (
         validate_p36_risk_analysis_section(markdown=markdown, role_results=role_results)
         if role_name == "risk_management_agent"
-        else validate_p36_public_analysis_section(role_name=role_name, markdown=markdown, role_results=role_results)
+        else validate_p36_public_analysis_section(
+            role_name=role_name,
+            markdown=markdown,
+            role_results=role_results,
+            served_role_results=served_role_results,
+        )
     )
     if flag is not None:
         return _k3_note_withheld(
@@ -2977,6 +3142,8 @@ def n4_validate_atom_fact_contract(
     atoms: tuple[AnalystAtom, ...],
     role_results: tuple[ToolResult, ...],
     offered: dict[str, N4OfferedFact] | None = None,
+    *,
+    required_functions: tuple[str, ...] | None = None,
 ) -> tuple[dict[str, tuple[N4OfferedFact, ...]] | None, str | None]:
     """Validate every atom's references against the offered set for this request.
 
@@ -2993,11 +3160,15 @@ def n4_validate_atom_fact_contract(
     # across the note, and the redundancy floor operates per required function, so
     # a note can pile every reference it has on one function and still leave the
     # rest of its required set resting on nothing.
-    required_functions = N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    required = (
+        frozenset(required_functions)
+        if required_functions is not None
+        else N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    )
     grounded_functions = {
         atom.function
         for atom in atoms
-        if atom.function in required_functions
+        if atom.function in required
         and any(reference in offered for reference in atom.fact_references)
     }
     # Measured BEFORE the loop, which returns early on the first closed cause. Yield
@@ -3013,7 +3184,7 @@ def n4_validate_atom_fact_contract(
             1 for atom in atoms for reference in atom.fact_references if reference in offered
         ),
         grounded_required_count=len(grounded_functions),
-        required_function_count=len(required_functions),
+        required_function_count=len(required),
     )
 
     resolved_by_atom: dict[str, tuple[N4OfferedFact, ...]] = {}
@@ -3185,6 +3356,8 @@ def _compose_n4_analyst_section(
     role_name: str,
     atoms: tuple[AnalystAtom, ...],
     role_results: tuple[ToolResult, ...],
+    *,
+    served_role_results: tuple[ToolResult, ...] | None = None,
 ) -> str:
     """Render N4 atoms with one terminal deterministic evidence table."""
 
@@ -3206,7 +3379,11 @@ def _compose_n4_analyst_section(
         "fundamentals_analyst": "#### Company context — ",
         "news_analyst": "#### Events and macro context — ",
     }[role_name]
-    content_headings = p36_public_content_headings(role_name=role_name, role_results=role_results)
+    content_headings = p36_public_content_headings(
+        role_name=role_name,
+        role_results=role_results,
+        served_role_results=served_role_results,
+    )
     grouped = _n4_sentences_by_section(role_name, atoms, role_results, len(content_headings))
     body = [f"{title_prefix}{symbol or 'unavailable'}"]
     for heading, sentences in zip(content_headings, grouped):
@@ -3304,6 +3481,8 @@ def _compose_k3_analyst_section(
     role_name: str,
     note: AnalystNote,
     role_results: tuple[ToolResult, ...],
+    *,
+    served_role_results: tuple[ToolResult, ...] | None = None,
 ) -> str:
     """Compose all factual prose, labels, tables, and references backend-side."""
 
@@ -3336,7 +3515,11 @@ def _compose_k3_analyst_section(
         "news_analyst": "#### Events and macro context — ",
     }
     title = f"{title_prefixes[role_name]}{symbol}" if symbol else f"{title_prefixes[role_name]}unavailable"
-    headings = p36_public_content_headings(role_name=role_name, role_results=role_results)
+    headings = p36_public_content_headings(
+        role_name=role_name,
+        role_results=role_results,
+        served_role_results=served_role_results,
+    )
     prose_groups = (observations, matters)
     sections: list[str] = [title]
     for index, heading in enumerate(headings):

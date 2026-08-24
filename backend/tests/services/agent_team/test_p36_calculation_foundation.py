@@ -2484,6 +2484,8 @@ class _P36RiskLoopProvider:
         execution_phrase: bool = False,
         note_override: dict[str, list[str]] | None = None,
         note_sequence: tuple[str, ...] = (),
+        attach_fact_references: bool = False,
+        skip_initial_fetch: bool = False,
         role_name: str = "risk_management_agent",
     ) -> None:
         self.calls = []
@@ -2502,6 +2504,8 @@ class _P36RiskLoopProvider:
         self.execution_phrase = execution_phrase
         self.note_override = note_override
         self.note_sequence = list(note_sequence)
+        self.attach_fact_references = attach_fact_references
+        self.skip_initial_fetch = skip_initial_fetch
 
     def _tool_request_content(self, role_name: str) -> str:
         return json.dumps(
@@ -2544,12 +2548,14 @@ class _P36RiskLoopProvider:
                     ]
                 }
             )
-        elif self.request_forever or self._turns_for(self.role_name) == 1:
+        elif self.request_forever or (self._turns_for(self.role_name) == 1 and not self.skip_initial_fetch):
             content = self._tool_request_content(self.role_name)
         elif self.note_sequence:
             content = self.note_sequence.pop(0)
         else:
             content = json.dumps(self.note_override or _p36_k3_note(include_forbidden_digit=self.mutated_numeric))
+        if self.attach_fact_references:
+            content = _attach_p36_test_fact_references(self.role_name, content)
         return self._response(request, content, finish_reason="length" if self.truncate else "stop")
 
     def _response(self, request, content: str | None, *, finish_reason: str) -> LLMProviderResponse:
@@ -2564,6 +2570,50 @@ class _P36RiskLoopProvider:
             is_mock=True,
             finish_reason=finish_reason,
         )
+
+
+_P36_TEST_FACT_REFERENCE_BY_FUNCTION = {
+    "risk_management_agent": {
+        "scope_coverage": "C1I1F5",
+        "input_vintage": "C15I1F2",
+        "verification": "C3I1F1",
+        "dominant_limitation": "C2I1F3",
+    },
+    "technical_analyst": {
+        "window_adequacy": "C7I1F2",
+        "recency_against_review": "C15I1F5",
+        "verification": "C10I1F1",
+        "dominant_limitation": "C8I1F3",
+        "range_context": "C6I1F4",
+    },
+    "fundamentals_analyst": {
+        "dominant_limitation": "C15I1F1",
+    },
+    "news_analyst": {
+        "record_composition": "C14I1F1",
+        "verification": "C14I1F1",
+        "timing_against_review": "C14I1F3",
+        "dominant_limitation": "C15I1F1",
+    },
+}
+
+
+def _attach_p36_test_fact_references(role_name: str, content: str) -> str:
+    """Add only the synthetic references deliberately offered by this fixture."""
+
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+    if not isinstance(payload, dict) or not isinstance(payload.get("atoms"), list):
+        return content
+    references = _P36_TEST_FACT_REFERENCE_BY_FUNCTION.get(role_name, {})
+    for atom in payload["atoms"]:
+        if isinstance(atom, dict) and "fact_references" not in atom:
+            reference = references.get(atom.get("function"))
+            if reference is not None:
+                atom["fact_references"] = [reference]
+    return json.dumps(payload)
 
 
 def _p36_k3_note(
@@ -3217,7 +3267,9 @@ def test_p36_n4_risk_runtime_path_accepts_the_atom_contract(p36_future_dated_ris
                 {"function": atom.function, "claim_type": atom.claim_type, "text": atom.text}
                 for atom in atoms
             ]
-        }
+        },
+        attach_fact_references=True,
+        skip_initial_fetch=True,
     )
     summary = build_tool_mediated_agent_team_summary(
         _public_calculation_evidence(include_eod=True),
@@ -3504,7 +3556,12 @@ def test_p36_n4_redundancy_floor_reasks_with_static_instruction_then_withholds()
             ]
         }
     )
-    provider = _P36RiskLoopProvider(role_name=DISPATCHING_ROLE, note_sequence=(under_supplied, recovered))
+    provider = _P36RiskLoopProvider(
+        role_name=DISPATCHING_ROLE,
+        note_sequence=(under_supplied, recovered),
+        attach_fact_references=True,
+        skip_initial_fetch=True,
+    )
 
     summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
 
@@ -3512,7 +3569,7 @@ def test_p36_n4_redundancy_floor_reasks_with_static_instruction_then_withholds()
     assert role.analysis_status == "accepted"
     assert role.analyst_note_failure_code is None
     calls = _p36_calls_for(provider)
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert calls[-1].messages[-1].content == runner._N4_RECOVERY_INSTRUCTIONS["note_redundancy_floor"]
 
 
@@ -3725,6 +3782,8 @@ def test_p36_n4_invalid_optional_atom_freezes_only_its_closed_outcome() -> None:
                 for atom in atoms
             ]
         },
+        attach_fact_references=True,
+        skip_initial_fetch=True,
     )
     summary = _p36_public_lane_summary(provider, report_generated_at=datetime(2026, 7, 22, tzinfo=UTC))
 

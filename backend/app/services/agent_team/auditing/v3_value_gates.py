@@ -334,6 +334,7 @@ def validate_p36_public_analysis_section(
     role_name: str,
     markdown: str,
     role_results: tuple[_ToolResultLike, ...],
+    served_role_results: tuple[_ToolResultLike, ...] | None = None,
 ) -> str | None:
     """Apply F-4 through F-11 to one P36 public analyst surface."""
 
@@ -345,7 +346,12 @@ def validate_p36_public_analysis_section(
     advice_flag = _advice_boundary_flag(markdown, role_name=role_name)
     if advice_flag is not None:
         return advice_flag
-    structure_flag = _public_structure_flag(role_name=role_name, markdown=markdown, role_results=role_results)
+    structure_flag = _public_structure_flag(
+        role_name=role_name,
+        markdown=markdown,
+        role_results=role_results,
+        served_role_results=served_role_results,
+    )
     if structure_flag is not None:
         return structure_flag
     verified_flag = _what_was_verified_flag(markdown=markdown, role_results=role_results)
@@ -871,6 +877,7 @@ def _public_structure_flag(
     role_name: str,
     markdown: str,
     role_results: tuple[_ToolResultLike, ...],
+    served_role_results: tuple[_ToolResultLike, ...] | None = None,
 ) -> str | None:
     symbol = _frozen_symbol(role_results)
     title_prefix = P36_PUBLIC_TITLE_PREFIXES[role_name]
@@ -878,7 +885,12 @@ def _public_structure_flag(
         return STRUCTURE_CONTRACT_FLAG
     title = f"{title_prefix}{symbol}"
     headings = [line.strip() for line in markdown.splitlines() if line.strip().startswith("#")]
-    expected = _public_expected_headings(role_name=role_name, role_results=role_results, title=title)
+    expected = _public_expected_headings(
+        role_name=role_name,
+        role_results=role_results,
+        title=title,
+        served_role_results=served_role_results,
+    )
     if headings != list(expected):
         return STRUCTURE_CONTRACT_FLAG
     if markdown.count(P36_RISK_TABLE_HEADER) != 1 or markdown.find(P36_RISK_TABLE_HEADER) < markdown.find("##### What was verified"):
@@ -897,6 +909,7 @@ def p36_public_content_headings(
     *,
     role_name: str,
     role_results: tuple[_ToolResultLike, ...],
+    served_role_results: tuple[_ToolResultLike, ...] | None = None,
 ) -> tuple[str, ...]:
     """The content headings between the title and "What was verified".
 
@@ -906,14 +919,17 @@ def p36_public_content_headings(
     record", withholding the section precisely when the tool resolved.
     """
 
+    # The live path supplies the exact role projection selected by the frozen
+    # basis. Direct historical callers omit it and retain the prior behavior.
+    heading_results = role_results if served_role_results is None else served_role_results
     tails = P36_PUBLIC_HEADING_TAILS[role_name]
     if role_name == "technical_analyst":
         return tails[:-1]
     if role_name == "fundamentals_analyst":
-        statement_available = _result_is_available(role_results, "calc_financial_ratios")
+        statement_available = _result_is_available(heading_results, "calc_financial_ratios")
         second = "##### Reported record" if statement_available else "##### What was reviewed"
         return (second, *tails[:-1])
-    macro_available = _result_is_available(role_results, "calc_macro_series_change")
+    macro_available = _result_is_available(heading_results, "calc_macro_series_change")
     macro = ("##### Macro backdrop",) if macro_available else ()
     return (tails[0], *macro, *tails[1:-1])
 
@@ -923,10 +939,15 @@ def _public_expected_headings(
     role_name: str,
     role_results: tuple[_ToolResultLike, ...],
     title: str,
+    served_role_results: tuple[_ToolResultLike, ...] | None = None,
 ) -> tuple[str, ...]:
     return (
         title,
-        *p36_public_content_headings(role_name=role_name, role_results=role_results),
+        *p36_public_content_headings(
+            role_name=role_name,
+            role_results=role_results,
+            served_role_results=served_role_results,
+        ),
         "##### What was verified",
     )
 

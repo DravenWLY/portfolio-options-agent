@@ -116,6 +116,8 @@ class _MeasuredRunProvider:
                     ]
                 }
             )
+        if isinstance(content, str):
+            content = foundation._attach_p36_test_fact_references(role_name, content)
         return LLMProviderResponse(
             request_id=request.request_id,
             role_name=role_name,
@@ -245,11 +247,13 @@ def test_an_accepted_first_pass_freezes_attempt_number_one_with_its_funnel() -> 
         attempt = role.attempts[0]
         assert attempt.role_attempt_number == 1
         assert role.final_attempt_index == attempt.attempt_index
-        # The offer is observed, not assumed: these roles were offered facts and
-        # the model cited none of them, so every eligible fact is omitted.
+        # The offer is observed, not assumed: each accepted role now cites the
+        # synthetic references required by the frozen basis.
         assert attempt.model_reference_eligible_count > 0
-        assert attempt.model_reference_submitted_occurrence_count == 0
-        assert attempt.model_reference_omitted_distinct_count == attempt.model_reference_eligible_count
+        assert attempt.model_reference_submitted_occurrence_count > 0
+        assert attempt.model_reference_resolved_distinct_count > 0
+        assert attempt.model_reference_consumed_distinct_count == attempt.model_reference_resolved_distinct_count
+        assert attempt.model_reference_omitted_distinct_count < attempt.model_reference_eligible_count
 
 
 def test_a_failed_first_pass_then_an_accepted_reask_freezes_two_attempts() -> None:

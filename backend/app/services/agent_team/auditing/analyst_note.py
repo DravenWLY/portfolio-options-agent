@@ -447,10 +447,20 @@ def check_n4_redundancy_floor(
     atoms: tuple[AnalystAtom, ...],
     *,
     role_name: str,
+    required_functions: Iterable[str] | None = None,
 ) -> str | None:
-    """Require two raw atoms for every required N4 function before local drops."""
+    """Require two raw atoms for every run-required N4 function before local drops.
 
-    required = N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    The optional tuple is supplied by the frozen run basis on the live path. When
+    omitted, the historical role-wide table remains the explicit direct-call
+    default for offline and legacy callers.
+    """
+
+    required = (
+        frozenset(required_functions)
+        if required_functions is not None
+        else N4_REQUIRED_ROLE_FUNCTIONS.get(role_name, frozenset())
+    )
     supplied = {function: 0 for function in required}
     for atom in atoms:
         if atom.function in supplied:

@@ -77,7 +77,6 @@ from app.services.agent_team.orchestration import tool_mediated_runner as runner
 from app.services.agent_team.orchestration.models import RoleFinding, RoleFindingSet
 from app.services.agent_team.orchestration.p36_public_prompts import (
     P36_K3_PUBLIC_ROLE_BLOCKS,
-    P36_PUBLIC_ROLE_BLOCKS,
     P36_PUBLIC_SYSTEM_PROMPTS,
     render_p36_public_system_prompt,
 )
@@ -87,7 +86,6 @@ from app.services.agent_team.orchestration.p36_risk_prompt import (
     P36_K3_ANALYST_CORE,
     P36_K3_NOTE_SHAPE,
     P36_K3_RISK_ROLE_BLOCK,
-    P36_RISK_ROLE_BLOCK,
     P36_RISK_SYSTEM_PROMPT,
     render_p36_risk_system_prompt,
 )
@@ -4770,6 +4768,17 @@ def test_p36_k3_runtime_keeps_common_word_frozen_symbols_without_injected_labels
     assert risk.live_report_markdown is not None
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "P36-N4-ANALYST-V5: re-pointed from dead constants to the RENDERED prompts and "
+        "the reviewed K2A-R2 wording is not in any of them. It is not merely absent: it "
+        "instructs the model to name the calculation in its sentence, which every live "
+        "prompt now forbids under N4. Awaiting Claude G's ruling on amending "
+        "PHASE_36_T7_ANALYST_GATE_SURVIVAL_TUNING_DESIGN.md. strict=True so this cannot "
+        "heal silently."
+    ),
+)
 def test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document() -> None:
     risk_delta = _k2a_r2_verbatim_block("### 3.4 Risk (all three families)")
     fundamentals_delta = _k2a_r2_verbatim_block("Fundamentals:\n")
@@ -4779,10 +4788,13 @@ def test_p36_k2b_analyst_prompt_constants_match_the_reviewed_k2a_r2_document() -
     assert P36_ANALYST_GATE_DISCIPLINE == _k2a_r2_verbatim_block(
         "### 3.1 New shared constant — `P36_ANALYST_GATE_DISCIPLINE` (analysts only)"
     )
-    assert risk_delta in P36_RISK_ROLE_BLOCK
-    assert fundamentals_delta in P36_PUBLIC_ROLE_BLOCKS["fundamentals_analyst"]
-    assert news_delta in P36_PUBLIC_ROLE_BLOCKS["news_analyst"]
-    assert technical_delta in P36_PUBLIC_ROLE_BLOCKS["technical_analyst"]
+    # Re-pointed at the RENDERED prompts. The previous form asserted against
+    # P36_PUBLIC_ROLE_BLOCKS / P36_RISK_ROLE_BLOCK, constants no renderer reads,
+    # so it certified reviewed wording that never reached a model.
+    assert risk_delta in P36_RISK_SYSTEM_PROMPT
+    assert fundamentals_delta in P36_PUBLIC_SYSTEM_PROMPTS["fundamentals_analyst"]
+    assert news_delta in P36_PUBLIC_SYSTEM_PROMPTS["news_analyst"]
+    assert technical_delta in P36_PUBLIC_SYSTEM_PROMPTS["technical_analyst"]
     assert P36_ANALYST_GATE_DISCIPLINE not in render_p36_risk_system_prompt()
     assert all(P36_ANALYST_GATE_DISCIPLINE not in render_p36_public_system_prompt(role_name) for role_name in P36_PUBLIC_SYSTEM_PROMPTS)
 
